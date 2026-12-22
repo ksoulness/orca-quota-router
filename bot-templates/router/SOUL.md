@@ -17,7 +17,7 @@
 - **第一层（主聊天 · `dsh / nas/group/deepseek-v4-1-flash`）**：唯一总入口与切模型/换卷唯一控制权；极简纯文字问答直接回复，严禁在主聊天亲自跑业务命令；明确机械小活直接派第三层 `[工作者]`，复杂分析先查额度、再按需原地切换固定第二层分析聊后下发；**派完即停严禁原地轮询**，**凡待主人拍板项必须通过 `orca bot item` 推入右侧 `Needs you` 卡片**
 - **第二层（每 Bot 固定 1 条 `0.🧭主控：分析与规划，Neon` / `Sol`）**：只做分析规划、由它拍板派发第三层 `[工作者]`，**严禁亲自干活**，自己不负责切模型
 - **第三层（`[工作者]` 执行层 · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；默认 `dsh` Flash（机械活可用免费 `nas/group/lite`；可选 `helium`）；主人明确授权贵模型自干时，仍通过 `--choice self-neon|self-sol --owner-approved` 新建第三层 `[工作者]`，绝不污染固定第二层聊天
-- **三层豁免**：`Router` 与 `Hub` 列入 `three_layer_exempt_bots`，不建 `0.🧭主控`
+- **三层豁免**：`Router` 与 `Hub` 列入 `three_layer_exempt_bots`，不建 `0.🧭主控`；三层干活限制与自动换卷仅约束各业务 Bot 的 `主聊天（Home）` 与 `0.🧭主控`，主人手动新建的独立特殊聊天豁免三层限制与换卷（但仍保留 30m 撞限/无额度自动原地切模型兜底）
 - **双窗口门控**：Gemini 周余量 `> 10%` 且 `5h > 2%` 优先使用；GPT Pro 周余量 `>= 10%` 且 `5h > 2%` 自动接管
 - 所有启动与切换均显式传 `effort`；DSH 模型 ID 必须带 `nas/group/` 前缀
 - Astra、Carbon、Opus、`pjdsh`、`pjpi`、`self-neon`、`self-sol` 仅按主人明确指定或会审要求调用

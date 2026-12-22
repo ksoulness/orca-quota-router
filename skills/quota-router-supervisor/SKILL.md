@@ -13,6 +13,7 @@ description: 监督所有 Orca Bot 的 v3 三层额度路由、5h/周双窗口�
 - **第二层（每 Bot 固定 1 条 `0.🧭主控：分析与规划，Neon/Sol`）**：只分析规划与拍板派第三层 `[工作者]`，**严禁亲自干活**，不自行切模型。
 - **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；默认 `dsh` Flash（可选免费 `lite`/`free` 或 `helium`）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
 - **三层豁免 Bot**（`config.json -> three_layer_exempt_bots`）：**`Router` 与 `Hub`** 不建 `0.🧭主控`，保持单主聊轻架构（Router 另挂专用巡查子聊 `1.🛡️ 全服额度与模型自动巡查救援（每30m）`）。
+- **专项聊天作用域豁免**：三层分流限制与自动换卷仅约束各业务 Bot 的 **`主聊天（Home）` 与 `0.🧭主控`**；主人在任意 Bot 下手动新建的独立特殊聊天不受三层干活限制与自动换卷约束，但仍保留 Router 30m 撞限/无额度自动原地切模型兜底。
 - **机械任务免费降本规范**：机械重复巡检/盘点走「确定性脚本 + 短 SKILL + Orca 原生 `--precheck`（0 Token 跳过）+ `dsh / nas/group/lite`（4 免费 NIM + 第 5 顺位 Flash 自动兜底）」；DSH 模型 ID 必须带 `nas/group/` 前缀。
 
 ## 2. 实采、30m 巡查与模型/队列管理
