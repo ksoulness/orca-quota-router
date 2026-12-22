@@ -52,7 +52,8 @@ orca-quota-router/
 │   ├── ARCHITECTURE.md                    # v3 三层架构、双窗口路由、防膨胀换卷与自动巡查详解
 │   ├── ROUTER-BOT-GUIDE.md                # Router 监督 Bot 完整实现指南
 │   ├── SIDECAR-CLI.md                     # 原地跨 Agent 切模型与队列清理原理（PR #67731 旁路 CLI）
-│   └── COST-OPTIMIZATION.md               # 动脑/机械分离：免费 group/lite 兜底 + --precheck 0-Token 实战
+│   ├── COST-OPTIMIZATION.md               # 动脑/机械分离：免费 group/lite 兜底 + --precheck 0-Token 实战
+│   └── UPSTREAM-RESET-MONITOR.md          # 上游重置监控（Muse / 外部 Agent）配置与接入指南（消息模板 / 时间三档 / 状态升级 / 两种接入方式）
 ├── bot-templates/router/
 │   ├── SOUL.md                            # Router Bot SOUL 模板
 │   ├── MEMORY.example.md                  # Router Bot 记忆模板
@@ -238,6 +239,7 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
 - 存储：`out/reset-signals.json`（运行态文件，不入库）。
 - 事件去重：按 `event_id`（如 `reset-watch-161`）；同一事件从 `possible` / `estimated` 升级到 `exact` / `completed` 会覆盖更新，同级或更低状态才被去重忽略。
 - `ingest` 兼容 Muse 转发中文原文：`直接重置` / `重置卡` / 类型未说明、`已重置` / `已确认预告` / `可能重置（未确认落地）`、`Codex/GPT` vs `Gemini`、`精确时间：YYYY-MM-DD HH:MM 北京时间`（`+08:00` 自动转 UTC ISO）、`约 / 估算` vs `未给具体时间` / `原文未给重置时间`、`reset-watch-<ID>`。
+- **上游 Agent 接入指南**：给 Muse / 云端 Agent 直接复制用的配置说明模板、4 条可照抄的标准消息示例、时间三档与状态升级规则、两种接入方式（中转 thread `handoff` 直转 `bot:Router` + 30m 巡查 0-Token 收件箱兜底 / 外部脚本 Webhook 直调 `ingest`·`record`）见 **[docs/UPSTREAM-RESET-MONITOR.md](docs/UPSTREAM-RESET-MONITOR.md)**。
 
 ### 3. 联动
 
@@ -304,3 +306,4 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
 - [docs/ROUTER-BOT-GUIDE.md](docs/ROUTER-BOT-GUIDE.md) — Router 监督 Bot 的完整落地方式
 - [docs/SIDECAR-CLI.md](docs/SIDECAR-CLI.md) — 原地切模型、清队列与停对话旁路 CLI 说明
 - [docs/COST-OPTIMIZATION.md](docs/COST-OPTIMIZATION.md) — 动脑/机械分离 + `group/lite` 免费池 + `--precheck` 降本指南
+- [docs/UPSTREAM-RESET-MONITOR.md](docs/UPSTREAM-RESET-MONITOR.md) — 上游重置监控（Muse / 外部 Agent）配置与接入指南：消息模板、时间三档、状态升级与两种接入方式
