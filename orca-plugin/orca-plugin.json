@@ -1,0 +1,62 @@
+{
+  "manifestVersion": 2,
+  "id": "quota-router",
+  "name": "Quota Router",
+  "version": "0.3.0",
+  "description": "v3 三层实时额度路由、Magpie GPT 状态栏监控、全服模型切换与 0-Token 队列清理控制台。",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "quota-router",
+        "title": "Quota Router",
+        "icon": "zap",
+        "entry": "panel/index.html",
+        "ui": "html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "open",
+        "title": "Quota Router：打开实时控制台",
+        "when": "global"
+      },
+      {
+        "id": "refresh",
+        "title": "Quota Router：刷新实时额度",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "route",
+        "text": "GPT: 读取中",
+        "icon": "zap",
+        "tone": "neutral",
+        "tooltip": "Magpie GPT 实时额度 · 点击打开 Quota Router 面板",
+        "command": "open"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ]
+}

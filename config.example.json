@@ -1,0 +1,231 @@
+{
+  "schema_version": 1,
+  "threshold_percent": 10.0,
+  "routing_policy": {
+    "neon_main_weekly_min_remaining_percent": 10.0,
+    "sol_weekly_min_remaining_percent": 10.0,
+    "short_window_min_remaining_percent": 2.0,
+    "sol_allowed_plans": [
+      "pro"
+    ],
+    "plus_disabled": true,
+    "all_unavailable_action": "ask_owner_force_or_schedule"
+  },
+  "diy": {
+    "quota_fields": {
+      "neon_20x_weekly_min_remaining_percent": 10.0,
+      "gpt_pro_weekly_min_remaining_percent": 10.0
+    },
+    "layers": {
+      "router": {
+        "label": "第一层主聊天 Router",
+        "default_choice": "dsh",
+        "choices": {
+          "dsh": {
+            "agent": "dsh",
+            "model": "nas/group/deepseek-v4-1-flash",
+            "effort": "low",
+            "display": "dsh-DeepSeekv4.1flash"
+          }
+        }
+      },
+      "analysis": {
+        "label": "第二层分析",
+        "default_choice": "auto",
+        "choices": {
+          "sol": {
+            "agent": "codex",
+            "model": "nas/group/gpt-6-2-sol",
+            "effort": "medium",
+            "display": "codex-sol6.2"
+          },
+          "neon": {
+            "agent": "antigravity",
+            "model": "gemini-4-neon",
+            "effort": "high",
+            "display": "agy-neon"
+          }
+        }
+      },
+      "execution": {
+        "label": "第三层执行（[工作者]子聊天）",
+        "default_choice": "dsh",
+        "choices": {
+          "dsh": {
+            "agent": "dsh",
+            "model": "nas/group/deepseek-v4-1-flash",
+            "effort": "high",
+            "display": "dsh-DeepSeekv4.1flash"
+          },
+          "lite": {
+            "agent": "dsh",
+            "model": "nas/group/lite",
+            "effort": "high",
+            "display": "dsh-lite（免费NVIDIA NIM顺序池 + Flash兜底）"
+          },
+          "free": {
+            "agent": "dsh",
+            "model": "nas/group/free",
+            "effort": "default",
+            "display": "dsh-free（免费轮询池）"
+          },
+          "helium": {
+            "agent": "antigravity",
+            "model": "gemini-helium",
+            "effort": "medium",
+            "display": "agy-GeminiHelium"
+          },
+          "self-neon": {
+            "agent": "antigravity",
+            "model": "gemini-4-neon",
+            "effort": "high",
+            "display": "agy-neon（主人授权自干工作者）",
+            "owner_approved_only": true
+          },
+          "self-sol": {
+            "agent": "codex",
+            "model": "nas/group/gpt-6-2-sol",
+            "effort": "medium",
+            "display": "codex-sol6.2（主人授权自干工作者）",
+            "owner_approved_only": true
+          }
+        }
+      },
+      "reviews": {
+        "bilateral": {
+          "label": "双方会审",
+          "reviewers": [
+            {
+              "name": "Carbon",
+              "agent": "antigravity",
+              "model": "gemini-4-carbon",
+              "effort": "high"
+            },
+            {
+              "name": "Astra 6.3",
+              "agent": "codex",
+              "model": "nas/group/gpt-6-3-astra",
+              "effort": "medium"
+            }
+          ]
+        },
+        "trilateral": {
+          "label": "三方会审",
+          "reviewers": [
+            {
+              "name": "Carbon",
+              "agent": "antigravity",
+              "model": "gemini-4-carbon",
+              "effort": "high"
+            },
+            {
+              "name": "Astra 6.3",
+              "agent": "codex",
+              "model": "nas/group/gpt-6-3-astra",
+              "effort": "medium"
+            },
+            {
+              "name": "Opus",
+              "agent": "antigravity",
+              "model": "claude-opus-5-5",
+              "effort": "high"
+            }
+          ]
+        }
+      },
+      "special_workers": {
+        "label": "特殊指定 Worker",
+        "choices": {
+          "pjdsh": {
+            "label": "pjdsh",
+            "prompt_id": "pjdsh",
+            "agent": "dsh",
+            "model": "nas/armor/group-deepseek-v4-1-flash",
+            "effort": "high",
+            "display": "dsh · DeepSeek V4.1 Flash · Remote magpie › Armor"
+          },
+          "pjpi": {
+            "label": "pjpi",
+            "prompt_id": "pjpi",
+            "agent": "pi",
+            "model": "nas/armor/group-deepseek-v4-1-flash",
+            "effort": "high",
+            "display": "pi · DeepSeek V4.1 Flash · Remote magpie › Armor"
+          }
+        }
+      }
+    }
+  },
+  "neon": {
+    "provider": "gemini-neon",
+    "model": "Gemini Neon",
+    "email_hint_for_main": "main-account",
+    "mapping_note": "Replace account_id with your Antigravity account UUID from `orca account list --json`. Emails are never stored or emitted.",
+    "roles": {
+      "main": {
+        "account": "gemini-main",
+        "account_id": "00000000-0000-0000-0000-000000000001",
+        "tier": "20x"
+      }
+    }
+  },
+  "sol": {
+    "provider": "gpt-sol",
+    "model": "GPT/Codex Sol",
+    "ssh_host": "your-magpie-host",
+    "ssh_connect_timeout_seconds": 8,
+    "quota_command": "docker exec magpie magpie quota --json",
+    "enabled_plans": [
+      "pro"
+    ],
+    "window_aliases": {
+      "5 hours": "5h",
+      "5 hour": "5h",
+      "5h": "5h",
+      "7 days": "weekly",
+      "7 day": "weekly",
+      "weekly": "weekly",
+      "week": "weekly",
+      "30 days": "monthly",
+      "30 day": "monthly",
+      "monthly": "monthly"
+    }
+  },
+  "fallback": {
+    "provider": "deepseek",
+    "account": "deepseek-fallback",
+    "model": "DeepSeek"
+  },
+  "chat_switch": {
+    "mode": "in_place_first",
+    "sidecar_cli": "",
+    "prefer_official_when_supported": true,
+    "fallback_to_new_branch": true
+  },
+  "auto_rollover": {
+    "enabled": true,
+    "interval_minutes": 120,
+    "cooldown_hours": 6,
+    "require_idle": true
+  },
+  "home_rollover": {
+    "warn_messages": 60,
+    "warn_chars": 80000,
+    "max_messages": 100,
+    "max_chars": 140000,
+    "warn_dsh_mb": 3.0,
+    "max_dsh_mb": 5.0
+  },
+  "analysis_rollover": {
+    "default_title": "0.🧭主控：分析与规划",
+    "warn_messages": 30,
+    "warn_chars": 45000,
+    "max_messages": 40,
+    "max_chars": 60000
+  },
+  "three_layer_exempt_bots": [
+    "Router",
+    "Hub"
+  ],
+  "analysis_chats": {}
+}

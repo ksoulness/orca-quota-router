@@ -1,0 +1,587 @@
+#!/usr/bin/env python3
+"""0-token precheck + automated in-place rescue patrol across all local Orca Bots.
+
+Usage:
+  python auto_patrol_rescue.py precheck   # Exit 0 ONLY when actionable/unknown issues exist; exit 1 when clean (0-token skip)
+  python auto_patrol_rescue.py execute    # Execute rule-covered auto-switches & queue clears, and list items needing owner
+"""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from quota_router import CONFIG_PATH, load_config
+import collect_quota
+import manage_queues
+import scan_model_chats
+import supervise_bots
+import switch_chat
+
+HERE = Path(__file__).resolve().parent
+OUT_DIR = HERE / "out"
+FINDINGS_PATH = OUT_DIR / "patrol-findings-live.json"
+STATE_PATH = OUT_DIR / "auto-rescue-state.json"
+COOLDOWN_HOURS = 2.0
+
+PROTECTED_MODELS = ("astra", "carbon", "opus", "claude", "sonnet")
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def utc_now_iso() -> str:
+    return utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_state(path: Path = STATE_PATH) -> dict[str, Any]:
+    if not path.is_file():
+        return {"rescued": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("rescued", {})
+            return data
+    except Exception:
+        pass
+    return {"rescued": {}}
+
+
+def save_state(state: dict[str, Any], path: Path = STATE_PATH) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def in_cooldown(state: dict[str, Any], session_id: str, now: datetime | None = None) -> bool:
+    rec = (state.get("rescued") or {}).get(session_id)
+    if not isinstance(rec, dict) or not rec.get("at"):
+        return False
+    try:
+        prev = datetime.fromisoformat(str(rec["at"]).replace("Z", "+00:00"))
+        ref = now or utc_now()
+        return (ref - prev) < timedelta(hours=COOLDOWN_HOURS)
+    except Exception:
+        return False
+
+
+def recent_rescue_count_24h(state: dict[str, Any], session_id: str, now: datetime | None = None) -> int:
+    rec = (state.get("rescued") or {}).get(session_id)
+    if not isinstance(rec, dict):
+        return 0
+    ref = now or utc_now()
+    history = rec.get("history_24h") if isinstance(rec.get("history_24h"), list) else []
+    valid = []
+    for ts in history:
+        try:
+            dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            if (ref - dt) < timedelta(hours=24):
+                valid.append(ts)
+        except Exception:
+            pass
+    return len(valid)
+
+
+def record_rescue(state: dict[str, Any], session_id: str, action: str, now: datetime | None = None) -> None:
+    ref = now or utc_now()
+    iso = ref.strftime("%Y-%m-%dT%H:%M:%SZ")
+    rescued = state.setdefault("rescued", {})
+    prev = rescued.get(session_id) if isinstance(rescued.get(session_id), dict) else {}
+    hist = prev.get("history_24h") if isinstance(prev.get("history_24h"), list) else []
+    kept = []
+    for ts in hist:
+        try:
+            dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            if (ref - dt) < timedelta(hours=24):
+                kept.append(ts)
+        except Exception:
+            pass
+    kept.append(iso)
+    rescued[session_id] = {"at": iso, "action": action, "history_24h": kept}
+
+
+def _run_json(cmd: list[str], timeout: int = 120) -> dict[str, Any]:
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"cmd failed ({proc.returncode}): {(proc.stderr or proc.stdout).strip()[:240]}")
+    return json.loads(proc.stdout)
+
+
+def classify_patrol(
+    *,
+    quota: dict[str, Any],
+    supervise: dict[str, Any],
+    model_chats: dict[str, Any],
+    failed_queues: dict[str, Any],
+    state: dict[str, Any],
+    config: dict[str, Any],
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Classify all detected issues into auto_switchable, auto_clearable_queues, and needs_owner_items."""
+    ref = now or utc_now()
+    decision = (quota.get("routing") or {}).get("decision") or {}
+    route_ok = decision.get("status") == "ok"
+    target_provider = decision.get("provider") if route_ok else None
+    target_preset = (
+        "neon" if target_provider == "gemini-neon" else ("sol" if target_provider == "gpt-sol" else None)
+    )
+
+    by_sid = {c["session_id"]: c for c in (model_chats.get("chats") or [])}
+    auto_switchable: list[dict[str, Any]] = []
+    auto_clearable_queues: list[dict[str, Any]] = []
+    needs_owner_items: list[dict[str, Any]] = []
+    seen_sids: set[str] = set()
+
+    # 1. Process supervise_bots failures (model/quota failures)
+    for issue in supervise.get("issues") or []:
+        kind = str(issue.get("kind") or "")
+        sid = str(issue.get("chat_id") or issue.get("session_id") or "").strip()
+        bot = str(issue.get("bot") or issue.get("workspace") or "")
+        title = str(issue.get("title") or sid[:8])
+        if kind != "model_or_quota_failure" or not sid:
+            continue
+        if in_cooldown(state, sid, ref):
+            continue
+        seen_sids.add(sid)
+        chat = by_sid.get(sid)
+        model_l = str((chat or {}).get("model") or "").lower()
+        agent_l = str((chat or {}).get("agent") or "").lower()
+        snippet = str(issue.get("snippet") or issue.get("lastSaid") or issue.get("reason") or "")
+
+        if any(k in model_l for k in PROTECTED_MODELS):
+            needs_owner_items.append({
+                "category": "protected_model_failure",
+                "bot": bot,
+                "session_id": sid,
+                "title": title,
+                "model": (chat or {}).get("model_short") or model_l,
+                "reason": f"受保护/主人指定模型出错，禁止自动改切：{snippet[:140]}",
+            })
+            continue
+
+        if recent_rescue_count_24h(state, sid, ref) >= 2:
+            needs_owner_items.append({
+                "category": "repeated_failure",
+                "bot": bot,
+                "session_id": sid,
+                "title": title,
+                "model": (chat or {}).get("model_short") or agent_l,
+                "reason": f"24 小时内已自动救援 >=2 次仍失败，需人工排查：{snippet[:140]}",
+            })
+            continue
+
+        if "enoent" in snippet.lower() or "no such file" in snippet.lower():
+            needs_owner_items.append({
+                "category": "session_corrupted",
+                "bot": bot,
+                "session_id": sid,
+                "title": title,
+                "model": (chat or {}).get("model_short") or agent_l,
+                "reason": f"底层会话文件缺失/损坏（ENOENT），需人工确认重建：{snippet[:140]}",
+            })
+            continue
+
+        # Quota / rate limit on Gemini or GPT
+        if agent_l in ("antigravity", "codex"):
+            if not route_ok or not target_preset:
+                needs_owner_items.append({
+                    "category": "both_quotas_below_threshold",
+                    "bot": bot,
+                    "session_id": sid,
+                    "title": title,
+                    "model": (chat or {}).get("model_short") or agent_l,
+                    "reason": "Gemini 与 GPT Pro 周额度均低于阈值，无法自动切换，请老大拍板强行使用或切免费 lite。",
+                })
+                continue
+            target_agent = "antigravity" if target_preset == "neon" else "codex"
+            if agent_l == target_agent:
+                # Same provider failed despite quota ok -> likely auth/network/unknown error -> ask owner
+                needs_owner_items.append({
+                    "category": "same_provider_unknown_failure",
+                    "bot": bot,
+                    "session_id": sid,
+                    "title": title,
+                    "model": (chat or {}).get("model_short") or agent_l,
+                    "reason": f"当前可用主力通道（{target_preset}）自身报错且并非跨通道额度枯竭，需核查：{snippet[:140]}",
+                })
+                continue
+            auto_switchable.append({
+                "bot": bot,
+                "session_id": sid,
+                "title": title,
+                "from_model": (chat or {}).get("model_short") or agent_l,
+                "to_preset": target_preset,
+                "busy": bool((chat or {}).get("busy")),
+                "reason": f"检测到额度/模型失败（{snippet[:90]}），按实时额度切换至 {target_preset}",
+            })
+        else:
+            needs_owner_items.append({
+                "category": "non_routed_agent_failure",
+                "bot": bot,
+                "session_id": sid,
+                "title": title,
+                "model": (chat or {}).get("model_short") or agent_l,
+                "reason": f"非 Neon/Sol 聊天报错（不在自动互切范围内），需确认处置：{snippet[:140]}",
+            })
+
+    # 2. Check chats stranded on an exhausted/unavailable Gemini or GPT provider (including 5h window exhaustion)
+    entries = quota.get("entries") or []
+    neon_weekly = next((e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "weekly"), None)
+    neon_5h = next((e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "5h" and e.get("status") == "ok"), None)
+    gpt_weekly = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "weekly" and e.get("plan") == "pro"), None)
+    gpt_5h = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "5h" and e.get("plan") == "pro" and e.get("status") == "ok"), None)
+    qf = (config.get("diy") or {}).get("quota_fields") or {}
+    rp = config.get("routing_policy") or {}
+    neon_min = float(qf.get("neon_20x_weekly_min_remaining_percent", 10.0))
+    gpt_min = float(qf.get("gpt_pro_weekly_min_remaining_percent", 10.0))
+    h5_min = float(rp.get("short_window_min_remaining_percent", 2.0))
+
+    neon_5h_exhausted = neon_5h is not None and neon_5h.get("remaining_percent") is not None and float(neon_5h["remaining_percent"]) <= h5_min
+    gpt_5h_exhausted = gpt_5h is not None and gpt_5h.get("remaining_percent") is not None and float(gpt_5h["remaining_percent"]) <= h5_min
+    neon_exhausted = (
+        (neon_weekly is not None and neon_weekly.get("remaining_percent") is not None and float(neon_weekly["remaining_percent"]) <= neon_min)
+        or neon_5h_exhausted
+    )
+    gpt_exhausted = (
+        (gpt_weekly is not None and gpt_weekly.get("remaining_percent") is not None and float(gpt_weekly["remaining_percent"]) < gpt_min)
+        or gpt_5h_exhausted
+    )
+    neon_reason_detail = (
+        f"Gemini 5h 窗口已耗尽（{neon_5h.get('remaining_percent')}% <= {h5_min:g}%）"
+        if neon_5h_exhausted
+        else f"Gemini 周余量已达阈值（{neon_weekly.get('remaining_percent') if neon_weekly else 'N/A'}%）"
+    )
+    gpt_reason_detail = (
+        f"GPT Pro 5h 窗口已耗尽（{gpt_5h.get('remaining_percent')}% <= {h5_min:g}%）"
+        if gpt_5h_exhausted
+        else f"GPT Pro 周余量已低于阈值（{gpt_weekly.get('remaining_percent') if gpt_weekly else 'N/A'}%）"
+    )
+
+    for c in model_chats.get("chats") or []:
+        sid = c["session_id"]
+        if sid in seen_sids or in_cooldown(state, sid, ref):
+            continue
+        if c["bot"] == "Router":
+            continue
+        fam = c.get("family")
+        model_l = str(c.get("model") or "").lower()
+        if any(k in model_l for k in PROTECTED_MODELS):
+            continue
+        if fam == "gemini" and neon_exhausted:
+            if target_preset == "sol":
+                auto_switchable.append({
+                    "bot": c["bot"],
+                    "session_id": sid,
+                    "title": c["title"],
+                    "from_model": c.get("model_short"),
+                    "to_preset": "sol",
+                    "busy": bool(c.get("busy")),
+                    "reason": f"{neon_reason_detail}，自动切往 GPT Pro Sol",
+                })
+                seen_sids.add(sid)
+            else:
+                needs_owner_items.append({
+                    "category": "both_quotas_below_threshold",
+                    "bot": c["bot"],
+                    "session_id": sid,
+                    "title": c["title"],
+                    "model": c.get("model_short"),
+                    "reason": f"{neon_reason_detail}且 GPT Pro 也不可用，无法自动切换，请老大拍板。",
+                })
+                seen_sids.add(sid)
+        elif fam == "gpt" and gpt_exhausted:
+            if target_preset == "neon":
+                auto_switchable.append({
+                    "bot": c["bot"],
+                    "session_id": sid,
+                    "title": c["title"],
+                    "from_model": c.get("model_short"),
+                    "to_preset": "neon",
+                    "busy": bool(c.get("busy")),
+                    "reason": f"{gpt_reason_detail}，自动切回 Gemini Neon",
+                })
+                seen_sids.add(sid)
+            else:
+                needs_owner_items.append({
+                    "category": "both_quotas_below_threshold",
+                    "bot": c["bot"],
+                    "session_id": sid,
+                    "title": c["title"],
+                    "model": c.get("model_short"),
+                    "reason": f"{gpt_reason_detail}且 Gemini 也不可用，无法自动切换，请老大拍板。",
+                })
+                seen_sids.add(sid)
+
+    # 3. Check stuck failed queued messages
+    for row in failed_queues.get("chats") or []:
+        sid = row["session_id"]
+        cards = row.get("cards") or []
+        reasons = [str(c.get("reason") or "") for c in cards]
+        kinds = [str(c.get("kind") or "") for c in cards]
+        # Known transient auth/network unreachable or usage limit cards -> auto-clearable (and if quota-driven, switch handles it)
+        all_known_transient = all(
+            any(k in (r.lower() + " " + kd.lower()) for k in ("antigravityauthunreachable", "couldn't reach google", "usage limit", "rate limit", "429", "用量上限"))
+            for r, kd in zip(reasons, kinds)
+        )
+        if all_known_transient and cards:
+            auto_clearable_queues.append({
+                "bot": row["bot"],
+                "session_id": sid,
+                "title": row["title"],
+                "failed_count": row["failed_count"],
+                "reasons": reasons[:3],
+            })
+        elif cards:
+            needs_owner_items.append({
+                "category": "unknown_failed_queue",
+                "bot": row["bot"],
+                "session_id": sid,
+                "title": row["title"],
+                "failed_count": row["failed_count"],
+                "reason": f"发现未定义类型的失败排队消息：{'；'.join(reasons[:2])[:160]}",
+            })
+
+    # Deduplicate both_quotas_below_threshold into a single consolidated owner item if >1 chat affected
+    both_low = [x for x in needs_owner_items if x["category"] == "both_quotas_below_threshold"]
+    if len(both_low) > 1:
+        others = [x for x in needs_owner_items if x["category"] != "both_quotas_below_threshold"]
+        affected_bots = sorted({x["bot"] for x in both_low})
+        others.append({
+            "category": "both_quotas_below_threshold",
+            "bot": "全服",
+            "session_id": "",
+            "title": f"共 {len(both_low)} 条聊天（{', '.join(affected_bots)}）",
+            "reason": f"Gemini（{neon_weekly.get('remaining_percent') if neon_weekly else 'N/A'}%）与 GPT Pro（{gpt_weekly.get('remaining_percent') if gpt_weekly else 'N/A'}%）均低于阈值，请老大拍板：强行继续、切免费 lite 还是暂停等待重置。",
+        })
+        needs_owner_items = others
+
+    has_action = bool(auto_switchable or auto_clearable_queues or needs_owner_items)
+    return {
+        "checked_at": utc_now_iso(),
+        "has_action": has_action,
+        "quota_decision": decision,
+        "summary": {
+            "auto_switchable": len(auto_switchable),
+            "auto_clearable_queues": len(auto_clearable_queues),
+            "needs_owner_items": len(needs_owner_items),
+        },
+        "auto_switchable": auto_switchable,
+        "auto_clearable_queues": auto_clearable_queues,
+        "needs_owner_items": needs_owner_items,
+    }
+
+
+def _scan_runs_in_new_automations(quota: dict[str, Any], config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Find enabled `runsIn: new` automations bound to an exhausted Gemini/GPT provider."""
+    entries = quota.get("entries") or []
+    qf = (config.get("diy") or {}).get("quota_fields") or {}
+    rp = config.get("routing_policy") or {}
+    neon_min = float(qf.get("neon_20x_weekly_min_remaining_percent", 10.0))
+    gpt_min = float(qf.get("gpt_pro_weekly_min_remaining_percent", 10.0))
+    h5_min = float(rp.get("short_window_min_remaining_percent", 2.0))
+
+    neon_w = next((e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "weekly"), None)
+    neon_5h = next((e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "5h" and e.get("status") == "ok"), None)
+    gpt_w = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "weekly" and e.get("plan") == "pro"), None)
+    gpt_5h = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "5h" and e.get("plan") == "pro" and e.get("status") == "ok"), None)
+
+    neon_bad = (
+        (neon_w is not None and neon_w.get("remaining_percent") is not None and float(neon_w["remaining_percent"]) <= neon_min)
+        or (neon_5h is not None and neon_5h.get("remaining_percent") is not None and float(neon_5h["remaining_percent"]) <= h5_min)
+    )
+    gpt_bad = (
+        (gpt_w is not None and gpt_w.get("remaining_percent") is not None and float(gpt_w["remaining_percent"]) < gpt_min)
+        or (gpt_5h is not None and gpt_5h.get("remaining_percent") is not None and float(gpt_5h["remaining_percent"]) <= h5_min)
+    )
+    if not (neon_bad or gpt_bad):
+        return []
+
+    try:
+        autos = _run_json(["orca", "automations", "list", "--json"], timeout=30).get("result", {})
+        if isinstance(autos, dict):
+            autos = autos.get("automations", [])
+    except Exception:
+        return []
+
+    hits: list[dict[str, Any]] = []
+    for a in autos or []:
+        if not a.get("enabled"):
+            continue
+        bot_meta = a.get("bot") or {}
+        if bot_meta.get("runsIn") != "new":
+            continue
+        setup = bot_meta.get("agentSetup") or {}
+        ag = str(setup.get("agent") or a.get("agentId") or "").lower()
+        mod = str(((setup.get("launch") or {}).get("model")) or "").lower()
+        if any(k in mod for k in PROTECTED_MODELS):
+            continue
+        fam = scan_model_chats.classify_family(ag, mod)
+        if (fam == "gemini" and neon_bad) or (fam == "gpt" and gpt_bad):
+            target = "sol" if (fam == "gemini" and not gpt_bad) else ("neon" if (fam == "gpt" and not neon_bad) else None)
+            cmd_hint = ""
+            if target:
+                res = switch_chat.resolve_preset(target, config)
+                cmd_hint = f"orca automations edit {a.get('id')} --agent {res['agent']} --model {res['model']} --effort {res.get('effort') or 'medium'}"
+            hits.append({
+                "category": "runs_in_new_automation_stranded",
+                "bot": str(a.get("name") or a.get("id") or "")[:40],
+                "session_id": str(a.get("id") or ""),
+                "title": str(a.get("name") or ""),
+                "model": mod or ag,
+                "suggested_command": cmd_hint,
+                "reason": f"runsIn=new 定时任务「{a.get('name')}」绑定在已耗尽通道（{fam}），下次触发仍会撞限"
+                + (f"，建议切往 {target}：`{cmd_hint}`" if cmd_hint else "，且双通道均不可用，请老大拍板。"),
+            })
+    return hits
+
+
+def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
+    t0 = time.monotonic()
+    config = load_config(config_path)
+
+    # Run all 4 independent scans concurrently (cuts wall-clock latency from ~61s down to ~12-18s).
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_quota = pool.submit(collect_quota.collect, config, timeout=60.0)
+        f_sup = pool.submit(supervise_bots.scan)
+        f_models = pool.submit(scan_model_chats.scan_all_bot_chats, config_path)
+        f_queues = pool.submit(manage_queues.scan_failed_queues, config_path)
+        quota = f_quota.result()
+        supervise = f_sup.result()
+        model_chats = f_models.result()
+        failed_queues = f_queues.result()
+
+    state = load_state()
+    findings = classify_patrol(
+        quota=quota,
+        supervise=supervise,
+        model_chats=model_chats,
+        failed_queues=failed_queues,
+        state=state,
+        config=config,
+    )
+    extra_autos = _scan_runs_in_new_automations(quota, config)
+    if extra_autos:
+        findings["needs_owner_items"].extend(extra_autos)
+        findings["summary"]["needs_owner_items"] = len(findings["needs_owner_items"])
+        findings["has_action"] = True
+    findings["duration_ms"] = int((time.monotonic() - t0) * 1000)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    FINDINGS_PATH.write_text(json.dumps(findings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return findings
+
+
+def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False) -> dict[str, Any]:
+    config = load_config(config_path)
+    if fresh or not FINDINGS_PATH.is_file():
+        findings = run_patrol_scan(config_path)
+    else:
+        findings = json.loads(FINDINGS_PATH.read_text(encoding="utf-8"))
+
+    state = load_state()
+    cli_info = switch_chat.resolve_chat_model_cli(config)
+    switched: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    extra_owner_items: list[dict[str, Any]] = []
+
+    for item in findings.get("auto_switchable") or []:
+        sid = item["session_id"]
+        if item.get("busy"):
+            skipped.append({**item, "skip_reason": "busy_running"})
+            extra_owner_items.append({
+                "category": "busy_chat_needs_switch",
+                "bot": item["bot"],
+                "session_id": sid,
+                "title": item["title"],
+                "reason": f"该聊天正在运行中但命中切换条件（{item['reason']}），未强停，请确认是否停止并切换。",
+            })
+            continue
+        preset = item["to_preset"]
+        try:
+            resolved = switch_chat.resolve_preset(preset, config)
+            res = switch_chat.switch_chat(
+                sid,
+                target_agent=resolved["agent"],
+                target_model=resolved["model"],
+                target_effort=resolved.get("effort"),
+                text=f"Router 定时巡查检测到当前通道受限，已自动原地切换至 {resolved['agent']} / {resolved['model']}。请承接上下文继续未完成事项，无未完成事项则仅回复「已就绪」。",
+                config=config,
+                config_path=config_path,
+                cli_info=cli_info,
+            )
+            record_rescue(state, sid, f"switch:{preset}")
+            switched.append({
+                "bot": item["bot"],
+                "session_id": sid,
+                "title": (res.get("title_sync") or {}).get("title") or item["title"],
+                "from": res.get("from"),
+                "to": res.get("to"),
+                "mode": res.get("mode"),
+            })
+        except Exception as exc:
+            extra_owner_items.append({
+                "category": "switch_execution_failed",
+                "bot": item["bot"],
+                "session_id": sid,
+                "title": item["title"],
+                "reason": f"自动切往 {preset} 失败：{str(exc)[:180]}",
+            })
+
+    cleared_queues: list[dict[str, Any]] = []
+    queue_sids = [q["session_id"] for q in (findings.get("auto_clearable_queues") or [])]
+    if queue_sids:
+        clr = manage_queues.clear_failed_queues(session_ids=queue_sids, config_path=config_path)
+        cleared_queues = clr.get("results") or []
+
+    save_state(state)
+    all_owner_items = list(findings.get("needs_owner_items") or []) + extra_owner_items
+    return {
+        "executed_at": utc_now_iso(),
+        "quota_decision": findings.get("quota_decision"),
+        "switched": switched,
+        "skipped": skipped,
+        "cleared_queues": cleared_queues,
+        "needs_owner_items": all_owner_items,
+    }
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    parser = argparse.ArgumentParser(description="0-token precheck + auto-rescue patrol for all Orca Bots.")
+    parser.add_argument("--config", default=str(CONFIG_PATH))
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("precheck", help="Run 0-token scan; exit 0 if issues found, exit 1 if clean.")
+    p_exec = sub.add_parser("execute", help="Execute auto-switches & queue clears, return owner items.")
+    p_exec.add_argument("--fresh", action="store_true")
+
+    args = parser.parse_args()
+    if args.command == "precheck":
+        findings = run_patrol_scan(args.config)
+        if not findings["has_action"]:
+            print("ALL_CLEAN")
+            return 1
+        print(json.dumps(findings["summary"], ensure_ascii=False))
+        return 0
+
+    result = execute_patrol(args.config, fresh=args.fresh)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

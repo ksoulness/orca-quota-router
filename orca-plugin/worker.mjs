@@ -1,0 +1,476 @@
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { delimiter, dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(PLUGIN_DIR, '..')
+const CONFIG_FILE = existsSync(join(ROOT, 'config.json')) ? join(ROOT, 'config.json') : join(ROOT, 'config.example.json')
+const QUOTA_OUT = join(ROOT, 'out', 'unified-quota-live.json')
+const SUPERVISE_OUT = join(ROOT, 'out', 'supervise-bots-live.json')
+const MODEL_CHATS_OUT = join(ROOT, 'out', 'model-chats-live.json')
+const FAILED_QUEUES_OUT = join(ROOT, 'out', 'failed-queues-live.json')
+const PATROL_OUT = join(ROOT, 'out', 'patrol-findings-live.json')
+const AUTO_ROLLOVER_OUT = join(ROOT, 'out', 'auto-rollover-state.json')
+
+function resolveOrcaBinDir() {
+  const candidates = [
+    join(dirname(process.execPath), 'resources', 'bin'),
+    join(dirname(process.execPath), '..', 'bin'),
+    'D:\\Agent-Trials\\Orca\\resources\\bin',
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Orca', 'resources', 'bin') : ''
+  ].filter(Boolean)
+  for (const dir of candidates) {
+    if (existsSync(join(dir, 'orca.exe')) || existsSync(join(dir, 'orca'))) {
+      return dir
+    }
+  }
+  return ''
+}
+
+const ORCA_BIN_DIR = resolveOrcaBinDir()
+const ORCA_EXE = ORCA_BIN_DIR && existsSync(join(ORCA_BIN_DIR, 'orca.exe'))
+  ? join(ORCA_BIN_DIR, 'orca.exe')
+  : 'orca'
+
+function childEnv() {
+  const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH'
+  const existing = process.env[pathKey] || ''
+  const nextPath = ORCA_BIN_DIR && !existing.toLowerCase().includes(ORCA_BIN_DIR.toLowerCase())
+    ? `${ORCA_BIN_DIR}${delimiter}${existing}`
+    : existing
+  return { ...process.env, [pathKey]: nextPath, PYTHONIOENCODING: 'utf-8' }
+}
+
+let stopTimer = null
+
+function cleanError(err) {
+  if (!err) return 'unknown error'
+  const stderr = typeof err.stderr === 'string' ? err.stderr.trim() : ''
+  const stdout = typeof err.stdout === 'string' ? err.stdout.trim() : ''
+  const msg = stderr || err.message || stdout || String(err)
+  return msg.slice(0, 400)
+}
+
+async function runPython(scriptName, args = [], timeoutMs = 180_000) {
+  const scriptPath = join(ROOT, scriptName)
+  const { stdout } = await execFileAsync('python', [scriptPath, ...args], {
+    cwd: ROOT,
+    timeout: timeoutMs,
+    maxBuffer: 8 * 1024 * 1024,
+    windowsHide: true,
+    env: childEnv()
+  })
+  return stdout
+}
+
+async function runOrca(args = [], timeoutMs = 30_000) {
+  const { stdout } = await execFileAsync(ORCA_EXE, args, {
+    cwd: ROOT,
+    timeout: timeoutMs,
+    maxBuffer: 4 * 1024 * 1024,
+    windowsHide: true,
+    env: childEnv()
+  })
+  return stdout
+}
+
+async function readJsonSafe(filePath) {
+  try {
+    const raw = await readFile(filePath, 'utf-8')
+    return JSON.parse(raw.replace(/^\uFEFF/, ''))
+  } catch {
+    return null
+  }
+}
+
+async function loadState() {
+  const [config, quota, supervise, modelChats, failedQueues, patrol, autoRollover] = await Promise.all([
+    readJsonSafe(CONFIG_FILE),
+    readJsonSafe(QUOTA_OUT),
+    readJsonSafe(SUPERVISE_OUT),
+    readJsonSafe(MODEL_CHATS_OUT),
+    readJsonSafe(FAILED_QUEUES_OUT),
+    readJsonSafe(PATROL_OUT),
+    readJsonSafe(AUTO_ROLLOVER_OUT)
+  ])
+  return {
+    root: ROOT,
+    config,
+    quota,
+    supervise,
+    modelChats,
+    failedQueues,
+    patrol,
+    autoRollover,
+    loadedAt: new Date().toISOString()
+  }
+}
+
+function formatShortTime(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
+
+function summarizeStatusBar(state) {
+  const entries = Array.isArray(state?.quota?.entries) ? state.quota.entries : []
+  const qf = state?.config?.diy?.quota_fields || {}
+  const rp = state?.config?.routing_policy || {}
+  const gptThreshold = Number(
+    qf.gpt_pro_weekly_min_remaining_percent ?? rp.sol_weekly_min_remaining_percent ?? state?.quota?.threshold_percent ?? 10
+  )
+
+  const allProSol = entries.filter(
+    (e) => e && e.provider === 'gpt-sol' && String(e.plan || '').toLowerCase() === 'pro' && e.status === 'ok'
+  )
+  const activeProSol = allProSol.filter((e) => e.active !== false)
+  const solEntries = activeProSol.length > 0 ? activeProSol : allProSol
+  const solWeekly = solEntries.find((e) => e.window === 'weekly') || solEntries[0] || null
+  const sol5h = solEntries.find((e) => e.window === '5h') || null
+
+  const gemWeekly = entries.find((e) => e && e.provider === 'gemini-neon' && e.window === 'weekly' && e.status === 'ok') || null
+  const genTime = formatShortTime(state?.quota?.generated_at)
+
+  if (!solWeekly || solWeekly.remaining_percent == null) {
+    return {
+      text: 'GPT: 待刷新',
+      tone: 'neutral',
+      tooltip: 'Magpie GPT 额度未采集 · 点击打开 Quota Router 面板（0 Token）'
+    }
+  }
+
+  const wRem = Math.round(Number(solWeekly.remaining_percent))
+  const h5Part = sol5h && sol5h.remaining_percent != null ? ` · 5h ${Math.round(Number(sol5h.remaining_percent))}%` : ''
+  const unavailable = wRem < gptThreshold
+  const text = unavailable ? `GPT 周${wRem}% · 不可用` : `GPT 周${wRem}%${h5Part}`
+  const tone = unavailable ? 'danger' : wRem < 30 ? 'warning' : 'success'
+
+  const resetStr = formatShortTime(solWeekly.reset_at)
+  const gemStr = gemWeekly && gemWeekly.remaining_percent != null ? ` | Gemini 周${Math.round(Number(gemWeekly.remaining_percent))}%` : ''
+  const timeStr = genTime ? ` | 更新 ${genTime}` : ''
+  const tooltip = `Magpie GPT 周余量 ${wRem}%${h5Part}${resetStr ? `（重置 ${resetStr}）` : ''}${unavailable ? ` < 阈值 ${gptThreshold}%` : ''}${gemStr}${timeStr} · 点击打开面板`
+
+  return { text: text.slice(0, 64), tone, tooltip: tooltip.slice(0, 256) }
+}
+
+export default function activate(orca) {
+  let refreshingQuota = null
+  let scanningBots = null
+  let scanningModelChats = null
+  let switchingChats = null
+  let scanningQueues = null
+  let clearingQueues = null
+
+  async function pushStatusBar(state) {
+    if (!orca.host.has('statusBar.update')) return
+    const bar = summarizeStatusBar(state)
+    try {
+      await orca.host.call('statusBar.update', {
+        id: 'route',
+        text: bar.text,
+        icon: 'zap',
+        tone: bar.tone,
+        tooltip: bar.tooltip
+      })
+    } catch (err) {
+      orca.log(`statusBar.update failed: ${cleanError(err)}`)
+    }
+  }
+
+  async function refreshQuota() {
+    if (refreshingQuota) return refreshingQuota
+    refreshingQuota = (async () => {
+      await runPython('collect_quota.py', ['--out', QUOTA_OUT], 180_000)
+      const state = await loadState()
+      await pushStatusBar(state)
+      orca.panels.post('qr.updated', state)
+      return state
+    })().finally(() => {
+      refreshingQuota = null
+    })
+    return refreshingQuota
+  }
+
+  async function scanBots() {
+    if (scanningBots) return scanningBots
+    scanningBots = (async () => {
+      await runPython('supervise_bots.py', ['--out', SUPERVISE_OUT], 180_000)
+      const state = await loadState()
+      orca.panels.post('qr.updated', state)
+      return state
+    })().finally(() => {
+      scanningBots = null
+    })
+    return scanningBots
+  }
+
+  async function scanModelChats() {
+    if (scanningModelChats) return scanningModelChats
+    scanningModelChats = (async () => {
+      await runPython('scan_model_chats.py', ['scan', '--out', MODEL_CHATS_OUT], 120_000)
+      const state = await loadState()
+      orca.panels.post('qr.updated', state)
+      return state
+    })().finally(() => {
+      scanningModelChats = null
+    })
+    return scanningModelChats
+  }
+
+  async function batchSwitchChats(input) {
+    if (switchingChats) {
+      throw Object.assign(new Error('已有批量切换任务正在进行中，请稍候'), { code: 'busy' })
+    }
+    const target = typeof input?.target === 'string' ? input.target.trim().toLowerCase() : ''
+    if (!['gemini', 'neon', 'gpt', 'sol', 'lite', 'free', 'dsh'].includes(target)) {
+      throw Object.assign(new Error('目标仅支持 gemini、gpt、lite、free 或 dsh'), { code: 'invalid_params' })
+    }
+    const sessionIds = Array.isArray(input?.sessionIds)
+      ? input.sessionIds.map((s) => String(s || '').trim()).filter(Boolean)
+      : []
+    const fromFamily = typeof input?.fromFamily === 'string' ? input.fromFamily.trim().toLowerCase() : ''
+    if (sessionIds.length === 0 && !['gpt', 'gemini', 'claude', 'dsh', 'lite', 'free'].includes(fromFamily)) {
+      throw Object.assign(new Error('请先勾选聊天或指定切换来源家族'), { code: 'invalid_params' })
+    }
+
+    const args = ['batch-switch', '--to', target]
+    if (sessionIds.length > 0) {
+      args.push('--sessions', sessionIds.join(','))
+    } else {
+      args.push('--from-family', fromFamily)
+    }
+
+    switchingChats = (async () => {
+      const out = await runPython('scan_model_chats.py', args, 600_000)
+      const switchResult = JSON.parse(out)
+      // Re-scan live models after batch switch so panel immediately reflects updated state.
+      await runPython('scan_model_chats.py', ['scan', '--out', MODEL_CHATS_OUT], 120_000)
+      const state = await loadState()
+      orca.panels.post('qr.updated', state)
+      return { switchResult, state }
+    })().finally(() => {
+      switchingChats = null
+    })
+    return switchingChats
+  }
+
+  orca.panels.handle('qr.state', async () => {
+    const state = await loadState()
+    await pushStatusBar(state)
+    return state
+  })
+
+  orca.panels.handle('qr.refreshQuota', async () => refreshQuota())
+
+  orca.panels.handle('qr.scanBots', async () => scanBots())
+
+  async function scanFailedQueues() {
+    if (scanningQueues) return scanningQueues
+    scanningQueues = (async () => {
+      await runPython('manage_queues.py', ['scan', '--out', FAILED_QUEUES_OUT], 120_000)
+      const state = await loadState()
+      orca.panels.post('qr.updated', state)
+      return state
+    })().finally(() => {
+      scanningQueues = null
+    })
+    return scanningQueues
+  }
+
+  async function clearFailedQueues(input) {
+    if (clearingQueues) {
+      throw Object.assign(new Error('正在清理失败队列，请稍候'), { code: 'busy' })
+    }
+    const sessionIds = Array.isArray(input?.sessionIds)
+      ? input.sessionIds.map((s) => String(s || '').trim()).filter(Boolean)
+      : []
+    const allFailed = Boolean(input?.allFailed)
+    if (sessionIds.length === 0 && !allFailed) {
+      throw Object.assign(new Error('缺少 sessionIds 或 allFailed 参数'), { code: 'invalid_params' })
+    }
+    const args = ['clear']
+    if (sessionIds.length > 0) args.push('--sessions', sessionIds.join(','))
+    else args.push('--all-failed')
+
+    clearingQueues = (async () => {
+      const out = await runPython('manage_queues.py', args, 120_000)
+      const clearResult = JSON.parse(out)
+      await runPython('manage_queues.py', ['scan', '--out', FAILED_QUEUES_OUT], 120_000)
+      const state = await loadState()
+      orca.panels.post('qr.updated', state)
+      return { clearResult, state }
+    })().finally(() => {
+      clearingQueues = null
+    })
+    return clearingQueues
+  }
+
+  orca.panels.handle('qr.scanModelChats', async () => scanModelChats())
+
+  orca.panels.handle('qr.batchSwitchChats', async (input) => batchSwitchChats(input))
+
+  orca.panels.handle('qr.scanFailedQueues', async () => scanFailedQueues())
+
+  orca.panels.handle('qr.clearFailedQueues', async (input) => clearFailedQueues(input))
+
+  orca.panels.handle('qr.contextLevels', async (input) => {
+    const bot = typeof input?.bot === 'string' ? input.bot.trim() : ''
+    const args = ['levels']
+    if (bot) args.push('--bot', bot)
+    const out = await runPython('rollover_analysis.py', args, 120_000)
+    return JSON.parse(out)
+  })
+
+  orca.panels.handle('qr.inspectChat', async (input) => {
+    const sessionId = typeof input?.sessionId === 'string' ? input.sessionId.trim() : ''
+    if (!sessionId) {
+      throw Object.assign(new Error('缺少 sessionId'), { code: 'invalid_params' })
+    }
+    const out = await runPython('switch_chat.py', ['inspect', '--session', sessionId], 45_000)
+    return JSON.parse(out)
+  })
+
+  orca.panels.handle('qr.openChat', async (input) => {
+    const chatId = typeof input?.chatId === 'string' ? input.chatId.trim() : ''
+    const bot = typeof input?.bot === 'string' ? input.bot.trim() : ''
+    if (!chatId) {
+      throw Object.assign(new Error('缺少 chatId'), { code: 'invalid_params' })
+    }
+    const args = ['bot', 'chats', 'open', chatId, '--focus', '--json']
+    if (bot) args.push('--bot', bot)
+    const out = await runOrca(args, 20_000)
+    return JSON.parse(out)
+  })
+
+  orca.panels.handle('qr.saveQuota', async (input) => {
+    const neon = Number(input?.neonWeekly)
+    const sol = Number(input?.solWeekly)
+    if (!Number.isFinite(neon) || neon < 0 || neon > 100 || !Number.isFinite(sol) || sol < 0 || sol > 100) {
+      throw Object.assign(new Error('阈值必须是 0–100 之间的数字'), { code: 'invalid_params' })
+    }
+    await runPython('configure_router.py', [
+      'set-quota',
+      '--neon-20x-weekly', String(neon),
+      '--gpt-pro-weekly', String(sol)
+    ], 30_000)
+    const state = await loadState()
+    orca.panels.post('qr.updated', state)
+    return state
+  })
+
+  orca.panels.handle('qr.saveLayers', async (input) => {
+    const layers = Array.isArray(input?.updates) ? input.updates : []
+    if (layers.length === 0) {
+      throw Object.assign(new Error('缺少分层配置参数'), { code: 'invalid_params' })
+    }
+    for (const item of layers) {
+      const args = ['set-layer', String(item.layer)]
+      if (item.choice) args.push('--choice', String(item.choice))
+      if (item.agent) args.push('--agent', String(item.agent))
+      if (item.model) args.push('--model', String(item.model))
+      if (item.effort) args.push('--effort', String(item.effort))
+      await runPython('configure_router.py', args, 30_000)
+    }
+    const state = await loadState()
+    orca.panels.post('qr.updated', state)
+    return state
+  })
+
+  orca.commands.register('open', async () => {
+    try {
+      await runOrca(['plugin', 'open', 'local.quota-router', '--panel', 'quota-router'], 15_000)
+      return '已打开 Quota Router 面板。'
+    } catch (err) {
+      orca.log(`plugin open failed: ${cleanError(err)}`)
+      if (orca.host.has('commands.run')) {
+        await orca.host.call('commands.run', { action: 'sidebar.right.toggle' })
+      }
+      return 'Quota Router 位于右侧边栏。'
+    }
+  })
+
+  orca.commands.register('refresh', async () => {
+    const state = await refreshQuota()
+    return summarizeStatusBar(state).text
+  })
+
+  let autoTimer = null
+  let autoRunning = false
+
+  async function runAutoRolloverCycle() {
+    if (autoRunning) return
+    autoRunning = true
+    try {
+      const cfg = await readJsonSafe(CONFIG_FILE)
+      if (cfg?.auto_rollover?.enabled === false) return
+      const out = await runPython('rollover_analysis.py', ['auto'], 120_000)
+      const res = JSON.parse(out)
+      if (Array.isArray(res?.triggered) && res.triggered.length > 0) {
+        orca.log(`auto-rollover triggered: ${res.triggered.map((t) => `${t.bot}:${t.layer}`).join(', ')}`)
+      }
+    } catch (err) {
+      orca.log(`auto-rollover failed: ${cleanError(err)}`)
+    } finally {
+      autoRunning = false
+    }
+  }
+
+  function scheduleAutoRollover(delayMs) {
+    autoTimer = setTimeout(async () => {
+      await runAutoRolloverCycle()
+      const cfg = await readJsonSafe(CONFIG_FILE)
+      const mins = Math.max(15, Number(cfg?.auto_rollover?.interval_minutes ?? 120))
+      scheduleAutoRollover(mins * 60 * 1000)
+    }, delayMs)
+  }
+
+  let quotaTimer = null
+
+  function scheduleQuotaRefresh(delayMs) {
+    quotaTimer = setTimeout(async () => {
+      try {
+        await refreshQuota()
+      } catch (err) {
+        orca.log(`auto quota refresh failed: ${cleanError(err)}`)
+      }
+      scheduleQuotaRefresh(15 * 60 * 1000)
+    }, delayMs)
+  }
+
+  const initTimer = setTimeout(() => {
+    void loadState().then(async (state) => {
+      await pushStatusBar(state)
+      const genAt = state?.quota?.generated_at ? Date.parse(state.quota.generated_at) : 0
+      const ageMs = genAt ? Date.now() - genAt : Infinity
+      scheduleQuotaRefresh(ageMs > 10 * 60 * 1000 ? 4000 : 15 * 60 * 1000)
+    }).catch((err) => {
+      orca.log(`init loadState failed: ${cleanError(err)}`)
+      scheduleQuotaRefresh(10_000)
+    })
+  }, 800)
+
+  // First silent 0-token watermark check 3 minutes after plugin start, then every interval_minutes (default 120m).
+  scheduleAutoRollover(3 * 60 * 1000)
+
+  stopTimer = () => {
+    clearTimeout(initTimer)
+    if (quotaTimer) clearTimeout(quotaTimer)
+    quotaTimer = null
+    if (autoTimer) clearTimeout(autoTimer)
+    autoTimer = null
+  }
+}
+
+export function deactivate() {
+  stopTimer?.()
+  stopTimer = null
+}

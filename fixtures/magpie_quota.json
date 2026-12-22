@@ -1,0 +1,108 @@
+[
+  {
+    "provider": "cursor",
+    "name": "Cursor",
+    "kind": "subscription",
+    "plan": "Premium",
+    "user": "cursor-user@example.invalid",
+    "windows": [
+      {
+        "name": "Weekly",
+        "used": 4.702058504875406,
+        "remaining": 95.29794149512459,
+        "resetsAt": "2026-12-21T10:17:31.397Z",
+        "aside": true
+      }
+    ],
+    "readAt": "2026-12-21T04:44:11.845842618Z",
+    "pin": "cursor/fe13610981cb7c76"
+  },
+  {
+    "provider": "codex",
+    "name": "ChatGPT",
+    "kind": "subscription",
+    "plan": "pro",
+    "user": "codex-pro@example.invalid",
+    "windows": [
+      {
+        "name": "7 days",
+        "used": 49,
+        "remaining": 51,
+        "resetsAt": "2026-12-26T22:21:23Z",
+        "holds": {
+          "tokens": 9944186,
+          "cost": 56.49122857142853,
+          "used": 49
+        }
+      }
+    ],
+    "readAt": "2026-12-21T04:44:08.666872652Z",
+    "until": "2027-01-08T15:19:42Z",
+    "lastServedAt": "2026-12-21T04:44:10.849870637Z",
+    "last": true,
+    "pin": "codex/pro-demo-0001"
+  },
+  {
+    "provider": "codex",
+    "name": "ChatGPT",
+    "kind": "subscription",
+    "plan": "plus",
+    "user": "codex-plus@example.invalid",
+    "windows": [
+      {
+        "name": "5 hours",
+        "used": 79,
+        "remaining": 21,
+        "resetsAt": "2026-12-21T06:04:46Z",
+        "holds": {
+          "tokens": 1525341,
+          "cost": 5.314272151898735,
+          "used": 79
+        }
+      },
+      {
+        "name": "7 days",
+        "used": 46,
+        "remaining": 54,
+        "resetsAt": "2026-12-27T01:00:40Z",
+        "holds": {
+          "tokens": 7765004,
+          "cost": 30.740221304347838,
+          "used": 46
+        }
+      }
+    ],
+    "readAt": "2026-12-21T04:44:08.695939486Z",
+    "lastServedAt": "2026-12-21T03:22:21.522388409Z",
+    "pin": "codex/plus-demo-0002"
+  },
+  {
+    "provider": "codex",
+    "name": "ChatGPT",
+    "kind": "subscription",
+    "plan": "free",
+    "user": "codex-free@example.invalid",
+    "windows": [
+      {
+        "name": "30 days",
+        "used": 0,
+        "remaining": 100,
+        "resetsAt": "2027-01-20T04:44:08Z",
+        "holdsWhy": "low"
+      }
+    ],
+    "readAt": "2026-12-21T04:44:09.791611Z",
+    "lastServedAt": "2026-12-10T13:15:02.854147576Z",
+    "pin": "codex/free-demo-0003"
+  },
+  {
+    "provider": "agnes",
+    "name": "Agnes",
+    "kind": "subscription",
+    "plan": "Agnes API",
+    "user": "API key …3JAk",
+    "windows": [],
+    "error": "Agnes plan usage needs the console token; add one to this account",
+    "pin": "agnes/2ffe6192eb437d4b"
+  }
+]

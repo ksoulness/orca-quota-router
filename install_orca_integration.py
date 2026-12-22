@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Install the v3 quota-router skill and strict Chinese SOUL policy into every local business Orca Bot."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+
+BOT_ROOT = Path(os.environ.get("ORCA_BOTS_ROOT", str(Path.home() / ".orca" / "bots")))
+HERE = Path(__file__).resolve().parent
+CONFIG_PATH = HERE / "config.json"
+SOURCE_SKILL = HERE / "skills" / "quota-router" / "SKILL.md"
+SOURCE_SUPERVISOR_SKILL = HERE / "skills" / "quota-router-supervisor" / "SKILL.md"
+OLD_MARKER = "## Quota Router · automatic branch policy"
+MARKER = "## Quota Router · v3 三层强分流铁律（最高优先级）"
+TOP_GUARD_MARKER = "## ⛔ 第一层主聊天工具硬禁令（高于本文件其余所有规则）"
+DEFAULT_EXEMPT_BOTS = {"router", "hub"}
+
+
+def load_exempt_bots() -> set[str]:
+    if not CONFIG_PATH.is_file():
+        return set(DEFAULT_EXEMPT_BOTS)
+    try:
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        raw = cfg.get("three_layer_exempt_bots")
+        if isinstance(raw, list):
+            return {str(x).strip().lower() for x in raw if str(x).strip()}
+    except Exception:
+        pass
+    return set(DEFAULT_EXEMPT_BOTS)
+
+
+def build_top_guard(bot_name: str) -> str:
+    return f"""{TOP_GUARD_MARKER}
+
+你当前运行在 **第一层主聊天（`dsh` Flash，纯前台总控）**，**不是业务执行终端**：
+- **仅允许在主聊天直接调用的工具**：极简纯文字问答 + 路由/换卷/回执/建单（`dispatch_branch.py`、`dispatch_execution.py`、`rollover_analysis.py`、`orca orchestration reply/send`、`orca bot item/new-chat`、`orca bot chats`）。
+- **绝对禁止在第一层主聊天里亲自运行**：任何业务 `pwsh`/`ssh`/`curl`、查 SQLite/账本/日志、跑回测/数据分析、改配置文件、杀进程/重启服务、写业务脚本或代码！
+  - 凡涉及**故障排查、数据分析、策略/参数评估、配置/架构方案或需要多步判断**，**严禁自己查数或直接干**，必须立刻跑 `python {HERE}\\dispatch_branch.py --bot "{bot_name}" --workspace current --task "<原始任务>"` 交给 **`0.🧭主控：分析与规划`**。
+  - 凡属于**明确机械小活或跨 Bot 只读取证**（无需深度分析），也**禁止在主聊天亲自敲命令**，必须用 `dispatch_execution.py --choice dsh`（或 `--choice lite`）派第三层 **`[工作者]`**（干完 2 分钟自动关闭归档）。
+- 下文若出现「一步闭环免问直做」「当轮实查」等表述，**仅指由你往下派给 `0.🧭主控` 或第三层 `[工作者]` 一步闭环完成**，绝不授权第一层主聊天亲自下场干活！"""
+
+
+def build_policy(bot_name: str) -> str:
+    return f"""
+
+{MARKER}
+
+本规则高于通用多 worker 续派习惯；每轮接单前必须先判断任务属于哪一类：
+
+1. **第一层（你的主聊天 · `dsh` Flash）——唯一入口 + 额度/切换/换卷控制权**：
+   - **极简一句话问答**（`hi`、问当前模型、问天气、不用查库就能直接答的小问题）：直接在主聊天回答，不惊动第二层，也不开子聊天。
+   - **严禁越级绕过 `0.🧭主控`**：凡涉及**故障排查、原因定位（如“为什么模拟有单实盘为 0”）、日志/配置深查、策略分析、架构/代码改造规划或需要多步判断的事项**，第一层主聊天**绝对禁止自己动手查、也绝对禁止直接 reopen/续派旧 worker 绕过第二层**！必须立即运行下面命令路由给本 Bot 唯一的固定第二层 **`0.🧭主控：分析与规划`**（自动按实时额度原地切换 Gemini/GPT 并联动改名）：
+     `python {HERE}\\dispatch_branch.py --bot "{bot_name}" --workspace current --task "<原始任务>"`
+   - **严禁对 `handoff` 直接 `NO_REPLY` 吞单**：收到子聊（如 `1.🧠 进化主控`）、定时任务或其他 Bot 发来的 `handoff`（带 `[Payload: {{"botRequest": ...}}]`），**哪怕正文末尾写了“无需回复致谢”也严禁直接回 `NO_REPLY` 吞掉**！凡涉及故障根因、排查或需立项/决策的事项，先按上面规则转交 `0.🧭主控` 或记入 Item/汇报老大，并**必须执行一次 `orca orchestration reply --id <原消息ID> --body '已收悉并转交处理'` 关掉原 `handoff` 单**（否则 Orca 会判拒收并向发送方弹「无法接收此请求」红框），之后再静音。
+   - **明确且无需任何分析的纯机械小活**：仅当老大明确给出确定步骤、无需排查分析时，才由第一层直接 `dispatch_execution.py --choice dsh`（或免费 `--choice lite`）派第三层 `[工作者]`。机械定时任务优先「确定性脚本 + 短 SKILL + Orca `--precheck` 0-Token 门控 + `dsh / nas/group/lite`（4 免费 NIM + Flash 兜底）」；DSH 模型 ID 必须带 `nas/group/` 前缀。
+   - **双窗口额度顺序**：`config.json`（Gemini 周余量 `> 10%` 且 `5h > 2%` 优先，其次 GPT Pro 周余量 `>= 10%` 且 `5h > 2%`）；全不满足返回 `owner_decision_required`，汇报余量与重置时间等老大拍板。
+   - **双水位换卷**：主聊天超线（`100` 条/`14 万` 字）时先落盘 `memory/handover-YYYY-MM-DD.md` + `MEMORY.md` 再自跑 `orca bot new-chat --json`；第二层超线（`40` 条/`6 万` 字）时等其空闲后提炼 <=500 字摘要并跑 `rollover_analysis.py rebuild --bot "{bot_name}" --summary-file <文件>`（自动新建 `0.🧭主控` 并把旧聊改名归档）。
+
+2. **第二层（固定 `0.🧭主控：分析与规划，Neon/Sol`）——只分析规划，绝对不亲自 work**：
+   - 严禁在 `0.🧭主控` 里直接写代码、跑长命令或改线上，也不自己切模型。
+   - 分析出方案后，**由 `0.🧭主控` 直接拍板调用 `dispatch_execution.py`**（底层 `orca orchestration worker-start`，完成后 2 分钟自动关闭归档）派发第三层 `[工作者]`：默认 `--choice dsh`（可选 `--choice helium`）；仅老大明确授权“用 Neon/Sol 自己干”时，才用 `--choice self-neon|self-sol --owner-approved` 开第三层 `[工作者]`。
+
+3. **第三层（`[工作者]` · `orca orchestration worker-start`）**：
+   - 全部具体执行、授权贵模型自干、双/三方会审（`dispatch_review.py`）和 `pjdsh`/`pjpi`（`dispatch_worker.py`）一律以自动关闭归档的 `[工作者]` 运行，严禁裸跑 `orca agent launch` 在侧边栏堆永久聊天。
+"""
+
+
+def update_policy_section(path: Path, bot_name: str) -> bool:
+    if not path.exists():
+        return False
+    text = path.read_text(encoding="utf-8")
+    top_block = build_top_guard(bot_name).strip()
+    policy_block = build_policy(bot_name).strip() + "\n\n"
+    updated = text
+
+    # 1. Remove any existing top guard so we can place it cleanly right after the `# Title` line.
+    top_section = rf"(?ms)\n*^{re.escape(TOP_GUARD_MARKER)}\n.*?(?=^## |\Z)"
+    updated = re.sub(top_section, "\n\n", updated)
+
+    # Insert top guard immediately after first `# ...` heading (or at file top if none).
+    m_title = re.match(r"^(# [^\r\n]*\r?\n)", updated)
+    if m_title:
+        rest = updated[m_title.end():].lstrip("\r\n")
+        updated = f"{m_title.group(1)}\n{top_block}\n\n{rest}"
+    else:
+        updated = f"{top_block}\n\n{updated.lstrip()}"
+
+    # 2. Replace or append the full v3 policy block.
+    replaced = False
+    for m in (MARKER, OLD_MARKER):
+        section = rf"(?ms)^{re.escape(m)}\n.*?(?=^## |\Z)"
+        updated, count = re.subn(section, lambda _: policy_block, updated, count=1)
+        if count > 0:
+            replaced = True
+    if not replaced:
+        updated = updated.rstrip() + "\n\n" + policy_block
+    updated = re.sub(r"\n{3,}", "\n\n", updated).rstrip() + "\n"
+    if updated != text:
+        path.write_text(updated, encoding="utf-8")
+        return True
+    return False
+
+
+def remove_policy_section(path: Path) -> bool:
+    if not path.exists():
+        return False
+    text = path.read_text(encoding="utf-8")
+    updated = text
+    for m in (TOP_GUARD_MARKER, MARKER, OLD_MARKER):
+        section = rf"(?ms)\n*^{re.escape(m)}\n.*?(?=^## |\Z)"
+        updated = re.sub(section, "\n\n", updated)
+    updated = re.sub(r"\n{3,}", "\n\n", updated).rstrip() + "\n"
+    if updated != text:
+        path.write_text(updated, encoding="utf-8")
+        return True
+    return False
+
+
+def reconcile_analysis_chat_keys(bot_id_to_name: dict[str, str]) -> list[str]:
+    """Keep config.json -> analysis_chats keys synced when any Bot is renamed in Orca."""
+    if not CONFIG_PATH.is_file() or not bot_id_to_name:
+        return []
+    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    analysis_chats = cfg.get("analysis_chats")
+    if not isinstance(analysis_chats, dict):
+        return []
+    migrated: list[str] = []
+    updated: dict[str, dict] = {}
+    for key, rec in analysis_chats.items():
+        if not isinstance(rec, dict):
+            continue
+        bid = str(rec.get("bot_id") or "").strip()
+        target_name = bot_id_to_name.get(bid) if bid else None
+        if target_name and target_name != key:
+            updated[target_name] = rec
+            migrated.append(f"{key}->{target_name}")
+        else:
+            updated[key] = rec
+    if migrated:
+        cfg["analysis_chats"] = updated
+        CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return migrated
+
+
+def main() -> int:
+    skill_text = SOURCE_SKILL.read_text(encoding="utf-8")
+    supervisor_text = SOURCE_SUPERVISOR_SKILL.read_text(encoding="utf-8")
+    exempt_bots = load_exempt_bots()
+    synced: list[str] = []
+    bot_id_to_name: dict[str, str] = {}
+
+    for bot_dir in sorted(BOT_ROOT.iterdir()):
+        bot_json = bot_dir / "bot.json"
+        if not bot_json.is_file():
+            continue
+        meta = json.loads(bot_json.read_text(encoding="utf-8"))
+        name = str(meta.get("name") or bot_dir.name)
+        bid = str(meta.get("id") or "").strip()
+        if bid:
+            bot_id_to_name[bid] = name
+
+        if name.lower() == "router" or bot_dir.name.lower() == "router":
+            for sup_dir in (
+                bot_dir / "skills" / "quota-router-supervisor",
+                bot_dir / ".agents" / "skills" / "quota-router-supervisor",
+            ):
+                sup_dir.mkdir(parents=True, exist_ok=True)
+                (sup_dir / "SKILL.md").write_text(supervisor_text, encoding="utf-8")
+            synced.append(f"{name}(supervisor)")
+            continue
+
+        if name.lower() in exempt_bots or bot_dir.name.lower() in exempt_bots:
+            remove_policy_section(bot_dir / "SOUL.md")
+            synced.append(f"{name}(exempt)")
+            continue
+
+        skill_dir = bot_dir / "skills" / "quota-router"
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        (skill_dir / "SKILL.md").write_text(skill_text, encoding="utf-8")
+        update_policy_section(bot_dir / "SOUL.md", name)
+        synced.append(name)
+
+    migrated = reconcile_analysis_chat_keys(bot_id_to_name)
+    print(json.dumps({"synced_bots": synced, "count": len(synced), "migrated_analysis_keys": migrated}, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

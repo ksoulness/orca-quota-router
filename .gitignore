@@ -1,0 +1,13 @@
+__pycache__/
+.pytest_cache/
+.coverage
+*.py[cod]
+config.json
+out/*-live.json
+out/*-state.json
+!out/.gitkeep
+orca-plugin/.orca/
+.venv/
+dist/
+build/
+*.egg-info/

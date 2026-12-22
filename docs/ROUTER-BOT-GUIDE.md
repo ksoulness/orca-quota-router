@@ -1,0 +1,101 @@
+# Router 监督 Bot 实现指南
+
+本文档完整记录 **Router Bot** 本身在 Orca 中是如何设计、配置并稳定运行的，包含目录结构、人设（`SOUL.md`）、记忆（`MEMORY.md`）、专用 30m 巡查子聊天与异常处理边界。
+
+---
+
+## 1. 角色定位与绝对边界
+
+Router 是 Orca 里的**独立监督 Bot**，与其他业务 Bot 严格隔离：
+
+- **只管路由、额度、换卷、队列、插件与技能漂移**；
+- **绝不替业务 Bot 干具体业务活**，不改业务代码/服务器/交易策略；
+- **列入 `three_layer_exempt_bots`**：Router 自身不建 `0.🧭主控`，避免「监督者自己套三层」造成过度复杂；
+- **不存不读任何凭据**：所有查询均通过只读脱敏脚本完成。
+
+---
+
+## 2. Bot 目录结构
+
+位于 `~/.orca/bots/router/`（Windows 默认 `C:\Users\<YourUser>\.orca\bots\router\`）：
+
+```text
+~/.orca/bots/router/
+├── SOUL.md                                      # 见 bot-templates/router/SOUL.md
+├── MEMORY.md                                    # 长期稳定事实（仅 1 行 1 条，删改用 orca bot memory forget）
+├── memory/                                      # 按主题拆分的长笔记
+├── skills/
+│   └── quota-router-supervisor/SKILL.md         # Router 监督技能主路径
+└── .agents/
+    └── skills/
+        └── quota-router-supervisor/SKILL.md     # 与 skills/ 由 install_orca_integration.py 同步保持同 SHA-256
+```
+
+> **踩坑经验（双路径漂移）**：某些 Agent 运行时会同时从 `.agents/skills/` 与 `skills/` 发现技能。如果只更新其中一处，Router 会读到旧版技能。`install_orca_integration.py` 已把 Router 的两处路径统一写入同一份源文件。
+
+---
+
+## 3. Router 聊天与定时任务布局
+
+Router 侧边栏保持极简，仅留 **2 条常驻聊天**：
+
+1. **`主聊天（Home）`**：与主人直接对话、处理临时全服巡查/切换/插件开发/规则同步（可用强推理模型，如 `antigravity / gemini-4-neon (high)`）。
+2. **`1.🛡️ 全服额度与模型自动巡查救援（每30m）`**（专用子聊天）：
+   - **为什么要单独建子聊天？** 不污染主聊天对话流，每次巡查轨迹集中留档。
+   - **为什么巡查子聊天选用 `dsh / nas/group/deepseek-v4-1-flash (low)` 而不用 Gemini / GPT？**
+     1. 平时全绿时 `--precheck` 返回 `exit 1`，**0 Token 不唤醒**；
+     2. 真出异常（尤其是 **Gemini 与 GPT 同时额度归零**）时，如果巡查自己也挂在 Gemini/GPT 上，巡查本身就会撞限瘫痪！挂在廉价独立的 `dsh Flash` 上，任何时候都能稳定拉起并给主人建 `Needs you` 卡片。
+
+### 一键创建巡查子聊天与 30m 自动化
+
+```bash
+# 1. 启动专用子聊天
+orca agent launch \
+  --worktree <ROUTER_FOLDER_WORKTREE_ID> \
+  --agent dsh \
+  --model nas/group/deepseek-v4-1-flash \
+  --effort low \
+  --prompt "你是 Router 的 30 分钟全服巡查自动救援专用子聊天。请只回复「已就绪」三个字，不要调用任何工具。" \
+  --json
+
+# 2. 重命名子聊天（记下上一步返回的 sessionId）
+orca chat rename --session <SUBCHAT_ID> --name "1.🛡️ 全服额度与模型自动巡查救援（每30m）"
+
+# 3. 绑定每 30m 0-Token --precheck 自动化（具体 prompt 见 bot-templates/router/patrol-automation.example.json）
+orca automations create --bot Router \
+  --name "🛡️ 全服 Bot 额度与模型自动巡查救援（每30m）" \
+  --trigger "*/30 * * * *" \
+  --timezone Asia/Shanghai \
+  --runs-in chat:<SUBCHAT_ID> \
+  --results-to chat \
+  --precheck "python <QUOTA_ROUTER_DIR>/auto_patrol_rescue.py precheck" \
+  --precheck-timeout 120 \
+  --prompt "<见模板>"
+```
+
+---
+
+## 4. 自动处置 vs 必须建 `Needs you` 事项的清晰边界
+
+当 `precheck` 检出异常（`exit 0`）唤醒子聊天后，子聊天只执行一条确定性命令：
+
+```bash
+python <QUOTA_ROUTER_DIR>/auto_patrol_rescue.py execute
+```
+
+然后严格按 JSON 输出分流：
+
+| 分类 | 典型场景 | Router 动作 |
+| :--- | :--- | :--- |
+| **规则内自动完成** | Gemini 5h/周耗尽且 GPT Pro 可用（或反向）且目标聊天空闲；瞬态授权/429 过期失败排队 | 自动原地切换模型 / 清理队列，仅向主聊天发 1 条精炼汇总 |
+| **规则外必建 `Needs you`** | ① 双通道同时不可用；② **其他未约定模型**（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude 等）报错无替代；③ 受保护模型（Astra/Carbon/Opus）出错；④ `ENOENT` 底层会话损坏；⑤ 运行中聊天需确认强停；⑥ 24h 内连续救援 ≥2 次仍失败；⑦ `runsIn=new` 定时任务绑在耗尽通道 | 严禁擅自猜测或越界切换；先查 `orca bot item list` 去重，再为每类问题单独建一条带选项的 `Needs you` 事项 |
+| **无实效动作** | 0 切换、0 清理且 0 `needs_owner_items` | 直接回 `NO_REPLY`，零打扰 |
+
+---
+
+## 5. 与业务 Bot 协作的防吞单纪律
+
+Orca 的跨 Bot `handoff` 要求接收方显式调用 `orca orchestration reply --id <msg_id>` 关单，否则发送方会弹出红色「无法接收此请求」卡片。
+
+- 业务 Bot 第一层 `SOUL.md`（由 `install_orca_integration.py` 统一写入）强制要求：收到任何 `handoff`，先转交 `0.🧭主控` 或记录，再必须回执 `已收悉并转交处理` 关单；
+- Router 收到业务 Bot 的完成回执卡片（`botAnswer`）后，若无冲突或待答问题，严格回复 `NO_REPLY`，绝不发无意义的“收到谢谢”造成回音循环。

@@ -1,0 +1,1184 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root {
+        --ink: #091014;
+        --panel: #101a20;
+        --panel-2: #0d161b;
+        --line: #233740;
+        --text: #eaf2f3;
+        --muted: #8ea3a8;
+        --cyan: #72e0e8;
+        --cyan-dim: #173d46;
+        --amber: #f3bc72;
+        --green: #85e0a8;
+        --red: #f28b82;
+      }
+
+      * { box-sizing: border-box; }
+
+      body {
+        margin: 0;
+        min-width: 300px;
+        padding: 14px;
+        color: var(--text);
+        background:
+          radial-gradient(circle at 100% 0, #16333c 0, transparent 36%),
+          linear-gradient(155deg, var(--ink), #0c151a 60%, #0a1115);
+        font: 12.5px/1.45 "Segoe UI", system-ui, sans-serif;
+      }
+
+      button, input, select { font: inherit; }
+
+      button {
+        color: var(--ink);
+        background: var(--cyan);
+        border: 0;
+        border-radius: 5px;
+        padding: 6px 10px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: background 120ms ease, opacity 120ms ease;
+      }
+
+      button:hover:not(:disabled) { background: #9fecf0; }
+      button:disabled { opacity: 0.5; cursor: wait; }
+
+      button.secondary {
+        color: var(--cyan);
+        background: transparent;
+        border: 1px solid var(--line);
+      }
+
+      button.secondary:hover:not(:disabled) { background: var(--cyan-dim); }
+      button.small { padding: 4px 7px; font-size: 11px; }
+
+      input, select {
+        width: 100%;
+        color: var(--text);
+        background: #0a1317;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        padding: 6px 8px;
+        outline: none;
+      }
+
+      input:focus, select:focus, button:focus-visible {
+        border-color: var(--cyan);
+        box-shadow: 0 0 0 2px #72e0e833;
+      }
+
+      code { font: 11px/1.45 Consolas, "Cascadia Mono", monospace; }
+
+      .topbar {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+
+      .eyebrow, .section-label {
+        color: var(--muted);
+        font: 10px/1.2 Consolas, monospace;
+        letter-spacing: 0.11em;
+        text-transform: uppercase;
+      }
+
+      h1 { margin: 3px 0 0; font-size: 20px; line-height: 1.1; }
+
+      .badges { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 7px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        font: 10px Consolas, monospace;
+        color: var(--muted);
+        background: var(--panel);
+      }
+      .badge.ok { color: var(--green); border-color: #2c5b43; }
+      .badge.warn { color: var(--amber); border-color: #66502c; }
+      .badge.err { color: var(--red); border-color: #693432; }
+      .badge.cyan { color: var(--cyan); border-color: #1f5360; }
+
+      .tabs-bar { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+      .tab-btn {
+        color: var(--muted);
+        background: var(--panel-2);
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .tab-btn.active {
+        color: var(--ink);
+        background: var(--cyan);
+        border-color: var(--cyan);
+      }
+
+      .batch-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin: 8px 0;
+        padding-bottom: 8px;
+        border-bottom: 1px solid #1b2d35;
+      }
+
+      .chat-row {
+        padding: 7px 8px;
+        background: var(--panel-2);
+        border: 1px solid #1d3139;
+        border-radius: 5px;
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 4px 8px;
+        align-items: start;
+      }
+      .chat-row input[type="checkbox"] {
+        width: 14px;
+        height: 14px;
+        margin-top: 2px;
+        accent-color: var(--cyan);
+        cursor: pointer;
+      }
+      .chat-row-body { display: grid; gap: 4px; min-width: 0; }
+      .chat-meta { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+
+      .actions-bar { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }
+
+      .card {
+        padding: 11px;
+        margin-bottom: 12px;
+        background: rgba(16, 26, 32, 0.9);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+      }
+
+      .card.hero { border-left: 3px solid var(--cyan); }
+      .card-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+
+      .decision-title { font-size: 16px; font-weight: 700; margin: 2px 0; }
+      .muted { color: var(--muted); font-size: 11px; }
+
+      .quota-list { display: grid; gap: 6px; margin-top: 8px; }
+      .quota-item {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 4px 10px;
+        align-items: center;
+        padding: 8px 10px;
+        background: var(--panel-2);
+        border: 1px solid #1b2d35;
+        border-radius: 5px;
+      }
+      .quota-item.over-limit {
+        border-color: #693432;
+        background: rgba(58, 22, 24, 0.45);
+      }
+      .quota-pct { font: 700 17px Consolas, monospace; color: var(--cyan); text-align: right; }
+      .quota-pct.zero { color: var(--red); }
+
+      .issue-list { display: grid; gap: 6px; margin-top: 8px; max-height: 260px; overflow: auto; }
+      .issue-item {
+        padding: 7px 8px;
+        background: var(--panel-2);
+        border: 1px solid #1d3139;
+        border-radius: 5px;
+        display: grid;
+        gap: 5px;
+      }
+      .issue-head { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+      .issue-title { font-weight: 600; overflow-wrap: anywhere; }
+      .issue-btns { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+
+      .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+      .model-row {
+        display: grid;
+        grid-template-columns: 60px 1fr;
+        gap: 7px;
+        align-items: center;
+        padding: 7px;
+        background: var(--panel-2);
+        border: 1px solid #1d3139;
+        border-radius: 5px;
+      }
+      .model-row > strong { color: var(--amber); font: 10.5px Consolas, monospace; }
+      .model-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+      .model-fields input, .model-fields select { padding: 4px 6px; font-size: 11px; }
+
+      details summary { cursor: pointer; color: var(--cyan); font-weight: 700; }
+
+      .toast { margin-top: 6px; font-size: 11px; color: var(--green); min-height: 16px; }
+      .toast.err { color: var(--red); }
+
+      @media (max-width: 380px) {
+        .two-col, .model-row { grid-template-columns: 1fr; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <div class="eyebrow">QUOTA ROUTER</div>
+        <h1>实时额度</h1>
+      </div>
+      <div class="badges">
+        <span class="badge ok">巡检 0 TOKEN</span>
+        <span id="routeBadge" class="badge">读取中</span>
+      </div>
+    </header>
+
+    <div class="actions-bar">
+      <button id="btnRefresh">刷新额度</button>
+      <button id="btnScanModels" class="secondary">核查 GPT/Gemini</button>
+      <button id="btnScanQueues" class="secondary">查失败队列</button>
+      <button id="btnLevels" class="secondary">查双水位</button>
+      <button id="btnScan" class="secondary">巡查异常</button>
+    </div>
+
+    <section class="card hero">
+      <div class="card-head">
+        <span class="section-label">QUOTA</span>
+        <span id="quotaTime" class="muted">未采集</span>
+      </div>
+      <div id="decisionTitle" class="decision-title">正在读取…</div>
+      <div id="patrolHeartbeat" class="muted" style="margin-bottom:4px;"></div>
+      <div id="quotaList" class="quota-list"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="section-label">全服聊天模型核查 &amp; 切换（含 Hub / Router）</span>
+        <span id="modelScanTime" class="muted">未检测</span>
+      </div>
+      <div id="modelScanSummary" class="muted">点击「核查 GPT/Gemini」扫描全部 Bot 在线聊天（0 Token）</div>
+      <div id="modelTabs" class="tabs-bar"></div>
+      <div class="batch-bar">
+        <button id="btnSelectPage" class="secondary small">全选空闲</button>
+        <button id="btnClearSel" class="secondary small">取消勾选</button>
+        <button id="btnSwitchSelGemini" class="small">勾选切 Gemini</button>
+        <button id="btnSwitchSelGpt" class="secondary small">勾选切 GPT</button>
+        <button id="btnSwitchSelLite" class="secondary small">勾选切 Lite(免)</button>
+        <button id="btnSwitchSelFree" class="secondary small">勾选切 Free(免)</button>
+        <button id="btnSwitchSelDsh" class="secondary small">勾选切 DSH</button>
+        <button id="btnAllGptToGemini" class="secondary small">全换 GPT→Gemini</button>
+        <button id="btnAllGeminiToGpt" class="secondary small">全换 Gemini→GPT</button>
+      </div>
+      <div id="modelChatList" class="issue-list" style="max-height:320px;"></div>
+      <div id="modelSwitchToast" class="toast"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="section-label">失败排队消息清理（0 Token）</span>
+        <span id="queueScanTime" class="muted">未扫描</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+        <span id="queueScanSummary" class="muted">点击「查失败队列」扫描全服聊天里卡住的失败自动化排队项</span>
+        <button id="btnClearAllQueues" class="secondary small">一键清全部失败队列</button>
+      </div>
+      <div id="failedQueueList" class="issue-list" style="max-height:220px;"></div>
+      <div id="queueToast" class="toast"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="section-label">BOT 主控 &amp; 上下文水位（超线自动换卷）</span>
+        <span id="analysisCount" class="muted">0 Bot</span>
+      </div>
+      <div id="levelsSummary" class="muted"></div>
+      <div id="analysisList" class="issue-list"></div>
+      <div id="inspectToast" class="toast"></div>
+    </section>
+
+    <section class="card">
+      <details>
+        <summary>巡查异常清单 <span id="scanSummary" class="muted" style="font-weight:400"></span></summary>
+        <div id="issueList" class="issue-list"></div>
+      </details>
+    </section>
+
+    <section class="card">
+      <details>
+        <summary>DIY 阈值与模型设置（直改 config.json）</summary>
+        <div class="two-col" style="margin-top:8px">
+          <div>
+            <label class="muted" for="mainQuota">Gemini 周阈值 (%)</label>
+            <input id="mainQuota" type="number" min="0" max="100" step="0.5" value="10" />
+          </div>
+          <div>
+            <label class="muted" for="solQuota">GPT 周阈值 (%)</label>
+            <input id="solQuota" type="number" min="0" max="100" step="0.5" value="10" />
+          </div>
+        </div>
+        <div style="margin-top:8px; display:flex; gap:7px; align-items:center;">
+          <button id="btnSaveQuota" class="secondary small">保存阈值</button>
+          <span id="quotaSaveToast" class="toast" style="margin:0"></span>
+        </div>
+
+        <div style="display:grid; gap:6px; margin-top:10px;">
+          <div class="model-row">
+            <strong>L1</strong>
+            <div class="model-fields">
+              <input id="routerAgent" aria-label="L1 Agent" />
+              <input id="routerModel" aria-label="L1 Model" />
+            </div>
+          </div>
+          <div class="model-row">
+            <strong>NEON</strong>
+            <div class="model-fields">
+              <input id="neonAgent" aria-label="Neon Agent" />
+              <input id="neonModel" aria-label="Neon Model" />
+              <select id="neonEffort" aria-label="Neon Effort">
+                <option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option>
+              </select>
+              <span class="muted" style="align-self:center">L2 分析</span>
+            </div>
+          </div>
+          <div class="model-row">
+            <strong>SOL</strong>
+            <div class="model-fields">
+              <input id="solAgent" aria-label="Sol Agent" />
+              <input id="solModel" aria-label="Sol Model" />
+              <select id="solEffort" aria-label="Sol Effort">
+                <option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option>
+              </select>
+              <span class="muted" style="align-self:center">L2 接管</span>
+            </div>
+          </div>
+          <div class="model-row">
+            <strong>L3</strong>
+            <div class="model-fields">
+              <select id="execChoice" aria-label="L3 Choice">
+                <option value="dsh">dsh · DeepSeek</option>
+                <option value="lite">lite · 免费NIM顺序池</option>
+                <option value="free">free · 免费轮询池</option>
+                <option value="helium">helium · AGY</option>
+              </select>
+              <input id="execAgent" aria-label="L3 Agent" />
+              <input id="execModel" aria-label="L3 Model" />
+              <select id="execEffort" aria-label="L3 Effort">
+                <option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="max">max</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div style="margin-top:8px; display:flex; gap:7px; align-items:center;">
+          <button id="btnSaveLayers" class="secondary small">保存模型映射</button>
+          <span id="layerSaveToast" class="toast" style="margin:0"></span>
+        </div>
+      </details>
+    </section>
+
+    <script>
+      const $ = (id) => document.getElementById(id)
+      let currentState = null
+      let contextLevelsMap = {}
+      let activeModelTab = 'gpt'
+      const selectedSessions = new Set()
+      let switchingBusy = false
+
+      function familyBadgeInfo(family) {
+        if (family === 'gpt') return { text: 'GPT', cls: 'warn' }
+        if (family === 'gemini') return { text: 'Gemini', cls: 'cyan' }
+        if (family === 'lite') return { text: 'Lite(免)', cls: 'ok' }
+        if (family === 'free') return { text: 'Free(免)', cls: 'ok' }
+        if (family === 'dsh') return { text: 'DSH', cls: 'cyan' }
+        if (family === 'claude') return { text: 'Claude', cls: '' }
+        return { text: '其他', cls: '' }
+      }
+
+      function getFilteredModelChats() {
+        const all = currentState?.modelChats?.chats || []
+        if (activeModelTab === 'all') return all
+        return all.filter((c) => c.family === activeModelTab)
+      }
+
+      function setSwitchButtonsDisabled(disabled) {
+        switchingBusy = disabled
+        for (const id of [
+          'btnScanModels',
+          'btnSwitchSelGemini',
+          'btnSwitchSelGpt',
+          'btnSwitchSelLite',
+          'btnSwitchSelFree',
+          'btnSwitchSelDsh',
+          'btnAllGptToGemini',
+          'btnAllGeminiToGpt'
+        ]) {
+          const el = $(id)
+          if (el) el.disabled = disabled
+        }
+      }
+
+      async function runBatchSwitch(payload, label) {
+        if (switchingBusy) return
+        setSwitchButtonsDisabled(true)
+        setToast('modelSwitchToast', `正在执行：${label}（请稍候，每个跨 Agent 聊天需几秒）…`)
+        try {
+          const res = await orca.plugin.request('qr.batchSwitchChats', payload)
+          const sum = res?.switchResult?.summary || {}
+          const failedItems = (res?.switchResult?.items || []).filter((x) => x.status === 'failed')
+          selectedSessions.clear()
+          if (res?.state) render(res.state)
+          const detail = failedItems.length > 0
+            ? ` · 失败项：${failedItems.map((x) => `${x.bot}/${x.title}: ${x.error}`).join('；')}`
+            : ''
+          setToast(
+            'modelSwitchToast',
+            `${label} 完成：成功 ${sum.switched || 0} / 跳过 ${sum.skipped || 0} / 失败 ${sum.failed || 0}${detail}`,
+            (sum.failed || 0) > 0
+          )
+        } catch (err) {
+          setToast('modelSwitchToast', `${label} 失败：${err.message || err}`, true)
+        } finally {
+          setSwitchButtonsDisabled(false)
+          if (currentState) renderModelChats(currentState.modelChats)
+        }
+      }
+
+      function renderFailedQueues(fq) {
+        const listEl = $('failedQueueList')
+        listEl.innerHTML = ''
+        if (!fq || !Array.isArray(fq.chats)) {
+          $('queueScanTime').textContent = '未扫描'
+          $('queueScanSummary').textContent = '点击「查失败队列」扫描全服聊天里卡住的失败自动化排队项'
+          $('btnClearAllQueues').textContent = '一键清全部失败队列'
+          return
+        }
+        const s = fq.summary || {}
+        $('queueScanTime').textContent = formatLocalTime(fq.scanned_at)
+        $('queueScanSummary').textContent =
+          `共扫 ${fq.scanned_chats || 0} 聊 · ${s.chats_with_failed || 0} 聊有失败队列（共 ${s.failed_cards || 0} 条）`
+        $('btnClearAllQueues').textContent = `一键清全部失败队列 (${s.failed_cards || 0})`
+        if (fq.chats.length === 0) {
+          listEl.innerHTML = '<div class="muted">全服无卡住的失败排队消息</div>'
+          return
+        }
+        for (const row of fq.chats) {
+          const el = document.createElement('div')
+          el.className = 'issue-item'
+          const reasons = (row.cards || [])
+            .map((c) => `• ${c.label}：${c.reason}`)
+            .join('<br/>')
+          el.innerHTML = `
+            <div class="issue-head">
+              <span class="badge ok">${row.bot}</span>
+              <span class="badge err">失败×${row.failed_count}</span>
+            </div>
+            <div class="issue-title">${row.title}</div>
+            <div class="muted">${reasons}</div>
+            <div class="issue-btns"></div>
+          `
+          const btns = el.querySelector('.issue-btns')
+          const openBtn = document.createElement('button')
+          openBtn.className = 'secondary small'
+          openBtn.textContent = '打开'
+          openBtn.onclick = async () => {
+            try {
+              await orca.plugin.request('qr.openChat', { chatId: row.session_id, bot: row.bot })
+            } catch (err) {
+              setToast('queueToast', `打开失败：${err.message}`, true)
+            }
+          }
+          btns.appendChild(openBtn)
+
+          const clearBtn = document.createElement('button')
+          clearBtn.className = 'small'
+          clearBtn.textContent = `清理 ${row.failed_count} 条`
+          clearBtn.onclick = async () => {
+            clearBtn.disabled = true
+            setToast('queueToast', `正在清理 ${row.bot} · ${row.title}…`)
+            try {
+              const res = await orca.plugin.request('qr.clearFailedQueues', { sessionIds: [row.session_id] })
+              const cs = res?.clearResult?.summary || {}
+              if (res?.state) render(res.state)
+              setToast('queueToast', `已清理 ${cs.messages_deleted || 0} 条失败排队消息（失败 ${cs.failed || 0}）`, (cs.failed || 0) > 0)
+            } catch (err) {
+              setToast('queueToast', `清理失败：${err.message || err}`, true)
+              clearBtn.disabled = false
+            }
+          }
+          btns.appendChild(clearBtn)
+          listEl.appendChild(el)
+        }
+      }
+
+      function renderModelChats(mc) {
+        const tabsEl = $('modelTabs')
+        const listEl = $('modelChatList')
+        tabsEl.innerHTML = ''
+        listEl.innerHTML = ''
+
+        if (!mc || !Array.isArray(mc.chats)) {
+          $('modelScanTime').textContent = '未检测'
+          $('modelScanSummary').textContent = '点击「核查 GPT/Gemini」扫描全部 Bot 在线聊天（0 Token，含 Hub / Router）'
+          $('btnSwitchSelGemini').textContent = '勾选切 Gemini'
+          $('btnSwitchSelGpt').textContent = '勾选切 GPT'
+          return
+        }
+
+        const counts = mc.counts || {}
+        $('modelScanTime').textContent = formatLocalTime(mc.scanned_at)
+        $('modelScanSummary').textContent =
+          `共 ${counts.total_bots || 0} Bot / ${counts.total_live_chats || 0} 在线聊 · GPT ${counts.gpt || 0} · Gemini ${counts.gemini || 0} · Lite(免) ${counts.lite || 0} · Free(免) ${counts.free || 0} · DSH ${counts.dsh || 0} · Claude ${counts.claude || 0}`
+
+        // Prune selected IDs that are no longer live or became busy.
+        const liveIdleIds = new Set(mc.chats.filter((c) => !c.busy).map((c) => c.session_id))
+        for (const sid of Array.from(selectedSessions)) {
+          if (!liveIdleIds.has(sid)) selectedSessions.delete(sid)
+        }
+
+        const tabs = [
+          { id: 'gpt', label: `GPT (${counts.gpt || 0})` },
+          { id: 'gemini', label: `Gemini (${counts.gemini || 0})` },
+          { id: 'lite', label: `Lite免 (${counts.lite || 0})` },
+          { id: 'free', label: `Free免 (${counts.free || 0})` },
+          { id: 'dsh', label: `DSH (${counts.dsh || 0})` },
+          { id: 'claude', label: `Claude (${counts.claude || 0})` },
+          { id: 'other', label: `其他 (${counts.other || 0})` },
+          { id: 'all', label: `全部 (${counts.total_live_chats || 0})` }
+        ]
+        for (const t of tabs) {
+          const btn = document.createElement('button')
+          btn.className = `tab-btn${activeModelTab === t.id ? ' active' : ''}`
+          btn.textContent = t.label
+          btn.onclick = () => {
+            activeModelTab = t.id
+            renderModelChats(currentState?.modelChats)
+          }
+          tabsEl.appendChild(btn)
+        }
+
+        const selCount = selectedSessions.size
+        $('btnSwitchSelGemini').textContent = selCount > 0 ? `勾选切 Gemini (${selCount})` : '勾选切 Gemini'
+        $('btnSwitchSelGpt').textContent = selCount > 0 ? `勾选切 GPT (${selCount})` : '勾选切 GPT'
+        $('btnSwitchSelLite').textContent = selCount > 0 ? `勾选切 Lite(免) (${selCount})` : '勾选切 Lite(免)'
+        $('btnSwitchSelFree').textContent = selCount > 0 ? `勾选切 Free(免) (${selCount})` : '勾选切 Free(免)'
+        $('btnSwitchSelDsh').textContent = selCount > 0 ? `勾选切 DSH (${selCount})` : '勾选切 DSH'
+        $('btnAllGptToGemini').textContent = `全换 GPT→Gemini (${counts.gpt_idle || 0})`
+        $('btnAllGeminiToGpt').textContent = `全换 Gemini→GPT (${counts.gemini_idle || 0})`
+
+        const shown = getFilteredModelChats()
+        if (shown.length === 0) {
+          listEl.innerHTML = '<div class="muted">当前分类无在线聊天</div>'
+          return
+        }
+
+        for (const item of shown) {
+          const row = document.createElement('div')
+          row.className = 'chat-row'
+          const cb = document.createElement('input')
+          cb.type = 'checkbox'
+          cb.disabled = Boolean(item.busy || switchingBusy)
+          cb.checked = selectedSessions.has(item.session_id)
+          cb.onchange = () => {
+            if (cb.checked) selectedSessions.add(item.session_id)
+            else selectedSessions.delete(item.session_id)
+            renderModelChats(currentState?.modelChats)
+          }
+
+          const body = document.createElement('div')
+          body.className = 'chat-row-body'
+          const fb = familyBadgeInfo(item.family)
+          const extraBadges = [
+            item.is_analysis ? '<span class="badge ok">主控</span>' : '',
+            item.is_home ? '<span class="badge">Home</span>' : '',
+            item.busy ? `<span class="badge err">运行中</span>` : '',
+            (item.automations && item.automations.length > 0)
+              ? `<span class="badge">定时×${item.automations.length}</span>`
+              : ''
+          ].filter(Boolean).join('')
+
+          body.innerHTML = `
+            <div class="chat-meta">
+              <span class="badge ok">${item.bot}</span>
+              <span class="badge ${fb.cls}">${fb.text}</span>
+              ${extraBadges}
+            </div>
+            <div class="issue-title">${item.title}</div>
+            <div class="muted">${item.model_short || item.agent || ''}</div>
+            <div class="issue-btns"></div>
+          `
+
+          const btns = body.querySelector('.issue-btns')
+          const openBtn = document.createElement('button')
+          openBtn.className = 'secondary small'
+          openBtn.textContent = '打开'
+          openBtn.onclick = async () => {
+            try {
+              await orca.plugin.request('qr.openChat', { chatId: item.session_id, bot: item.bot })
+            } catch (err) {
+              setToast('modelSwitchToast', `打开失败：${err.message}`, true)
+            }
+          }
+          btns.appendChild(openBtn)
+
+          if (!item.busy && item.family !== 'gemini') {
+            const toGem = document.createElement('button')
+            toGem.className = 'small'
+            toGem.textContent = '切 Gemini'
+            toGem.disabled = switchingBusy
+            toGem.onclick = () => runBatchSwitch(
+              { target: 'gemini', sessionIds: [item.session_id] },
+              `${item.bot} · ${item.title} → Gemini`
+            )
+            btns.appendChild(toGem)
+          }
+
+          if (!item.busy && item.family !== 'gpt') {
+            const toGpt = document.createElement('button')
+            toGpt.className = 'secondary small'
+            toGpt.textContent = '切 GPT'
+            toGpt.disabled = switchingBusy
+            toGpt.onclick = () => runBatchSwitch(
+              { target: 'gpt', sessionIds: [item.session_id] },
+              `${item.bot} · ${item.title} → GPT`
+            )
+            btns.appendChild(toGpt)
+          }
+
+          if (!item.busy && !(item.model_short || '').startsWith('lite')) {
+            const toLite = document.createElement('button')
+            toLite.className = 'secondary small'
+            toLite.textContent = '切 Lite(免)'
+            toLite.disabled = switchingBusy
+            toLite.onclick = () => runBatchSwitch(
+              { target: 'lite', sessionIds: [item.session_id] },
+              `${item.bot} · ${item.title} → Lite(免费)`
+            )
+            btns.appendChild(toLite)
+          }
+
+          row.appendChild(cb)
+          row.appendChild(body)
+          listEl.appendChild(row)
+        }
+      }
+
+      function setToast(id, text, isErr = false) {
+        const el = $(id)
+        el.textContent = text
+        el.className = isErr ? 'toast err' : 'toast'
+      }
+
+      function formatPct(v) {
+        if (v === null || v === undefined) return 'N/A'
+        return `${Number(v).toFixed(0)}%`
+      }
+
+      function levelBadgeClass(level) {
+        if (level === 'rollover') return 'err'
+        if (level === 'warn') return 'warn'
+        if (level === 'ok') return 'ok'
+        return ''
+      }
+
+      function levelText(prefix, h) {
+        if (!h || !h.checked) return `${prefix}: 未测`
+        const k = h.chars >= 1000 ? `${(h.chars / 1000).toFixed(1)}k` : `${h.chars}字`
+        return `${prefix}: ${h.messages}条/${k}`
+      }
+
+      function formatLocalTime(iso) {
+        if (!iso) return ''
+        const d = new Date(iso)
+        if (Number.isNaN(d.getTime())) return iso
+        const pad = (n) => String(n).padStart(2, '0')
+        return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+      }
+
+      function cleanAccountLabel(e, gptIndex, gptTotal) {
+        if (e.provider === 'gemini-neon') return e.window === '5h' ? 'Gemini · 5h' : 'Gemini · 周'
+        if (e.provider === 'gpt-sol') {
+          const prefix = gptTotal > 1 ? `GPT #${gptIndex + 1}` : 'GPT'
+          return `${prefix} · 周`
+        }
+        return `${e.model} · ${e.window}`
+      }
+
+      function renderExecFields(choice) {
+        const exec = currentState?.config?.diy?.layers?.execution?.choices?.[choice]
+        if (!exec) return
+        $('execAgent').value = exec.agent || ''
+        $('execModel').value = exec.model || ''
+        $('execEffort').value = exec.effort || 'high'
+      }
+
+      function render(state) {
+        currentState = state
+        const quota = state?.quota
+        const dec = quota?.routing?.decision
+        const routeBadge = $('routeBadge')
+
+        if (!quota || !dec) {
+          $('quotaTime').textContent = '暂无快照'
+          $('decisionTitle').textContent = '点击「刷新额度」读取'
+          routeBadge.textContent = '待刷新'
+          routeBadge.className = 'badge'
+        } else {
+          $('quotaTime').textContent = formatLocalTime(quota.generated_at)
+          if (dec.status === 'ok') {
+            const name = dec.provider === 'gemini-neon' ? 'Gemini' : 'GPT'
+            $('decisionTitle').textContent = `当前在用：${name}（周 ${formatPct(dec.remaining_percent)}）`
+            routeBadge.textContent = `${name} ${formatPct(dec.remaining_percent)}`
+            routeBadge.className = 'badge ok'
+          } else {
+            $('decisionTitle').textContent = 'Gemini 与 GPT 均低于阈值'
+            routeBadge.textContent = '额度不足'
+            routeBadge.className = 'badge warn'
+          }
+        }
+
+        // 30m Patrol & Auto-Rollover heartbeat strip
+        const patrol = state?.patrol
+        const ar = state?.autoRollover
+        const hbParts = []
+        if (patrol?.checked_at) {
+          const ps = patrol.summary || {}
+          const tot = (ps.auto_switchable || 0) + (ps.auto_clearable_queues || 0) + (ps.needs_owner_items || 0)
+          const sec = patrol.duration_ms ? ` · ${(patrol.duration_ms / 1000).toFixed(1)}s` : ''
+          hbParts.push(`30m巡查 ${formatLocalTime(patrol.checked_at)}（${tot === 0 ? '全绿' : `待处 ${tot}`}${sec}）`)
+        }
+        if (ar?.last_run_at) {
+          hbParts.push(`换卷巡检 ${formatLocalTime(ar.last_run_at)}`)
+        }
+        $('patrolHeartbeat').textContent = hbParts.join(' ｜ ')
+
+        // Quota entries: Gemini (5h / weekly) + GPT (weekly)
+        const list = $('quotaList')
+        list.innerHTML = ''
+        const entries = (quota?.entries || []).filter((e) => {
+          if (e.provider === 'gemini-neon') return e.window === 'weekly' || e.window === '5h'
+          if (e.provider === 'gpt-sol') return e.window === 'weekly' && e.plan === 'pro'
+          return false
+        })
+        const qf = state?.config?.diy?.quota_fields || {}
+        const rp = state?.config?.routing_policy || {}
+        const geminiThreshold = Number(qf.neon_20x_weekly_min_remaining_percent ?? 10)
+        const gptThreshold = Number(qf.gpt_pro_weekly_min_remaining_percent ?? 10)
+        const shortMin = Number(rp.short_window_min_remaining_percent ?? 2)
+        const gptTotal = entries.filter((e) => e.provider === 'gpt-sol').length
+        let gptIdx = 0
+        for (const e of entries) {
+          const div = document.createElement('div')
+          const rem = e.remaining_percent !== null && e.remaining_percent !== undefined ? Number(e.remaining_percent) : null
+          const breached = rem !== null && (
+            e.window === '5h'
+              ? rem <= shortMin
+              : e.provider === 'gemini-neon'
+                ? rem <= geminiThreshold
+                : e.provider === 'gpt-sol'
+                  ? rem < gptThreshold
+                  : rem <= 0
+          )
+          div.className = breached ? 'quota-item over-limit' : 'quota-item'
+          const resetStr = e.reset_at ? `重置 ${formatLocalTime(e.reset_at)}` : (e.status || '')
+          const label = cleanAccountLabel(e, gptIdx, gptTotal)
+          if (e.provider === 'gpt-sol') gptIdx += 1
+          const displayLabel = (breached || e.status !== 'ok') ? `${label}（不可用）` : label
+          div.innerHTML = `
+            <div>
+              <div><strong>${displayLabel}</strong></div>
+              <div class="muted">${resetStr}</div>
+            </div>
+            <div class="quota-pct ${breached ? 'zero' : ''}">${formatPct(e.remaining_percent)}</div>
+          `
+          list.appendChild(div)
+        }
+
+        // Config DIY fields
+        const cfg = state?.config
+        if (cfg) {
+          const qf = cfg.diy?.quota_fields || {}
+          if (qf.neon_20x_weekly_min_remaining_percent != null) $('mainQuota').value = qf.neon_20x_weekly_min_remaining_percent
+          if (qf.gpt_pro_weekly_min_remaining_percent != null) $('solQuota').value = qf.gpt_pro_weekly_min_remaining_percent
+          const layers = cfg.diy?.layers || {}
+          const r = layers.router?.choices?.dsh || {}
+          $('routerAgent').value = r.agent || 'dsh'
+          $('routerModel').value = r.model || 'nas/group/deepseek-v4-1-flash'
+          const n = layers.analysis?.choices?.neon || {}
+          $('neonAgent').value = n.agent || 'antigravity'
+          $('neonModel').value = n.model || 'gemini-4-neon'
+          $('neonEffort').value = n.effort || 'high'
+          const s = layers.analysis?.choices?.sol || {}
+          $('solAgent').value = s.agent || 'codex'
+          $('solModel').value = s.model || 'nas/group/gpt-6-2-sol'
+          $('solEffort').value = s.effort || 'medium'
+          renderExecFields($('execChoice').value)
+        }
+
+        // Fixed Layer 2 chats & L1/L2 watermarks (strictly 0-token actions only)
+        const analysisMap = cfg?.analysis_chats || {}
+        const analysisKeys = Object.keys(analysisMap).sort()
+        const exemptList = Array.isArray(cfg?.three_layer_exempt_bots) ? cfg.three_layer_exempt_bots : []
+        $('analysisCount').textContent = exemptList.length > 0
+          ? `${analysisKeys.length} Bot（豁免：${exemptList.join('/')}）`
+          : `${analysisKeys.length} Bot`
+        const analysisList = $('analysisList')
+        analysisList.innerHTML = ''
+        for (const botName of analysisKeys) {
+          const rec = analysisMap[botName] || {}
+          const sid = rec.session_id || ''
+          const lv = contextLevelsMap[botName]
+          const el = document.createElement('div')
+          el.className = 'issue-item'
+          const lvlHtml = lv
+            ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">
+                 <span class="badge ${levelBadgeClass(lv.home?.level)}">${levelText('L1', lv.home)}</span>
+                 <span class="badge ${levelBadgeClass(lv.analysis?.level)}">${levelText('L2', lv.analysis)}</span>
+               </div>`
+            : ''
+          el.innerHTML = `
+            <div class="issue-head">
+              <span class="badge ok">${botName}</span>
+              <span class="muted">${rec.title || '0.🧭主控：分析与规划，Neon'}</span>
+            </div>
+            ${lvlHtml}
+            <div class="issue-btns"></div>
+          `
+          const btns = el.querySelector('.issue-btns')
+          const inspectBtn = document.createElement('button')
+          inspectBtn.className = 'secondary small'
+          inspectBtn.textContent = '看模型'
+          inspectBtn.onclick = async () => {
+            try {
+              const res = await orca.plugin.request('qr.inspectChat', { sessionId: sid })
+              setToast('inspectToast', `${botName} L2：${res.agent} / ${res.model} (${res.effort || 'default'})`)
+            } catch (err) {
+              setToast('inspectToast', `${botName} 探测失败：${err.message}`, true)
+            }
+          }
+          btns.appendChild(inspectBtn)
+          const openBtn = document.createElement('button')
+          openBtn.className = 'secondary small'
+          openBtn.textContent = '打开'
+          openBtn.onclick = async () => {
+            try {
+              await orca.plugin.request('qr.openChat', { chatId: sid, bot: botName })
+            } catch (err) {
+              setToast('inspectToast', `打开失败：${err.message}`, true)
+            }
+          }
+          btns.appendChild(openBtn)
+          analysisList.appendChild(el)
+        }
+
+        // Supervise issues (read-only + open chat)
+        renderModelChats(state?.modelChats)
+        renderFailedQueues(state?.failedQueues)
+
+        const sup = state?.supervise
+        const issueList = $('issueList')
+        issueList.innerHTML = ''
+        if (!sup) {
+          $('scanSummary').textContent = '（未扫描）'
+        } else {
+          const sum = sup.summary || {}
+          $('scanSummary').textContent = `· 失败 ${sum.model_or_quota_failures || 0} / 活动Neon ${sum.active_neon_candidates || 0}`
+          const issues = sup.issues || []
+          if (issues.length === 0) {
+            issueList.innerHTML = '<div class="muted">无异常</div>'
+          }
+          for (const item of issues) {
+            const botName = item.bot || item.workspace || ''
+            const el = document.createElement('div')
+            el.className = 'issue-item'
+            el.innerHTML = `
+              <div class="issue-head">
+                <span class="badge ${item.kind === 'model_or_quota_failure' ? 'err' : 'warn'}">${item.kind}</span>
+                <span class="muted">${botName}</span>
+              </div>
+              <div class="issue-title">${item.title || item.chat_id || item.session_id || ''}</div>
+              <div class="issue-btns"></div>
+            `
+            if (item.chat_id && item.bot) {
+              const openBtn = document.createElement('button')
+              openBtn.className = 'secondary small'
+              openBtn.textContent = '打开聊天'
+              openBtn.onclick = async () => {
+                try {
+                  await orca.plugin.request('qr.openChat', { chatId: item.chat_id, bot: item.bot })
+                } catch (err) {
+                  setToast('inspectToast', `打开失败：${err.message}`, true)
+                }
+              }
+              el.querySelector('.issue-btns').appendChild(openBtn)
+            }
+            issueList.appendChild(el)
+          }
+        }
+      }
+
+      $('execChoice').addEventListener('change', () => renderExecFields($('execChoice').value))
+
+      $('btnRefresh').addEventListener('click', async () => {
+        const btn = $('btnRefresh')
+        btn.disabled = true
+        btn.textContent = '刷新中…'
+        try {
+          render(await orca.plugin.request('qr.refreshQuota', {}))
+        } catch (err) {
+          setToast('inspectToast', `刷新失败：${err.message || err}`, true)
+        } finally {
+          btn.disabled = false
+          btn.textContent = '刷新额度'
+        }
+      })
+
+      $('btnLevels').addEventListener('click', async () => {
+        const btn = $('btnLevels')
+        btn.disabled = true
+        btn.textContent = '检测中…'
+        try {
+          const data = await orca.plugin.request('qr.contextLevels', {})
+          contextLevelsMap = {}
+          for (const row of (data.bots || [])) {
+            contextLevelsMap[row.bot] = row
+          }
+          const s = data.summary || {}
+          $('levelsSummary').textContent = `L1 预警 ${s.home_warn || 0} / 换卷 ${s.home_rollover || 0} · L2 预警 ${s.analysis_warn || 0} / 换卷 ${s.analysis_rollover || 0}`
+          if (currentState) render(currentState)
+        } catch (err) {
+          setToast('inspectToast', `水位检测失败：${err.message || err}`, true)
+        } finally {
+          btn.disabled = false
+          btn.textContent = '查双水位'
+        }
+      })
+
+      $('btnScanModels').addEventListener('click', async () => {
+        const btn = $('btnScanModels')
+        btn.disabled = true
+        btn.textContent = '核查中…'
+        setToast('modelSwitchToast', '正在 0-Token 扫描全部 Bot（含 Hub / Router）…')
+        try {
+          const state = await orca.plugin.request('qr.scanModelChats', {})
+          render(state)
+          const c = state?.modelChats?.counts || {}
+          setToast('modelSwitchToast', `扫描完成：GPT ${c.gpt || 0} 条 · Gemini ${c.gemini || 0} 条 · Claude ${c.claude || 0} 条 · 其他 ${c.other || 0} 条`)
+        } catch (err) {
+          setToast('modelSwitchToast', `核查失败：${err.message || err}`, true)
+        } finally {
+          btn.disabled = false
+          btn.textContent = '核查 GPT/Gemini'
+        }
+      })
+
+      $('btnSelectPage').addEventListener('click', () => {
+        for (const item of getFilteredModelChats()) {
+          if (!item.busy) selectedSessions.add(item.session_id)
+        }
+        renderModelChats(currentState?.modelChats)
+      })
+
+      $('btnClearSel').addEventListener('click', () => {
+        selectedSessions.clear()
+        renderModelChats(currentState?.modelChats)
+      })
+
+      $('btnSwitchSelGemini').addEventListener('click', () => {
+        const ids = Array.from(selectedSessions)
+        if (ids.length === 0) {
+          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
+          return
+        }
+        void runBatchSwitch({ target: 'gemini', sessionIds: ids }, `勾选 ${ids.length} 条 → Gemini`)
+      })
+
+      $('btnSwitchSelGpt').addEventListener('click', () => {
+        const ids = Array.from(selectedSessions)
+        if (ids.length === 0) {
+          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
+          return
+        }
+        void runBatchSwitch({ target: 'gpt', sessionIds: ids }, `勾选 ${ids.length} 条 → GPT`)
+      })
+
+      $('btnSwitchSelLite').addEventListener('click', () => {
+        const ids = Array.from(selectedSessions)
+        if (ids.length === 0) {
+          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
+          return
+        }
+        void runBatchSwitch({ target: 'lite', sessionIds: ids }, `勾选 ${ids.length} 条 → Lite(免费)`)
+      })
+
+      $('btnSwitchSelFree').addEventListener('click', () => {
+        const ids = Array.from(selectedSessions)
+        if (ids.length === 0) {
+          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
+          return
+        }
+        void runBatchSwitch({ target: 'free', sessionIds: ids }, `勾选 ${ids.length} 条 → Free(免费)`)
+      })
+
+      $('btnSwitchSelDsh').addEventListener('click', () => {
+        const ids = Array.from(selectedSessions)
+        if (ids.length === 0) {
+          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
+          return
+        }
+        void runBatchSwitch({ target: 'dsh', sessionIds: ids }, `勾选 ${ids.length} 条 → DSH(Flash)`)
+      })
+
+      let pendingAllConfirm = null
+      let pendingAllTimer = null
+
+      function armOrRunAllSwitch(key, btnId, count, label, payload) {
+        if (count === 0) {
+          setToast('modelSwitchToast', '当前没有可切换的空闲聊天（请先点「核查 GPT/Gemini」）', true)
+          return
+        }
+        if (pendingAllConfirm === key) {
+          pendingAllConfirm = null
+          if (pendingAllTimer) clearTimeout(pendingAllTimer)
+          pendingAllTimer = null
+          void runBatchSwitch(payload, label)
+          return
+        }
+        pendingAllConfirm = key
+        if (pendingAllTimer) clearTimeout(pendingAllTimer)
+        const btn = $(btnId)
+        if (btn) btn.textContent = `再点确认：${label}`
+        setToast('modelSwitchToast', `防误触确认：5 秒内再次点击按钮将执行「${label}」`)
+        pendingAllTimer = setTimeout(() => {
+          pendingAllConfirm = null
+          pendingAllTimer = null
+          if (currentState) renderModelChats(currentState.modelChats)
+        }, 5000)
+      }
+
+      $('btnAllGptToGemini').addEventListener('click', () => {
+        const n = currentState?.modelChats?.counts?.gpt_idle || 0
+        armOrRunAllSwitch(
+          'gpt-to-gemini',
+          'btnAllGptToGemini',
+          n,
+          `全部 ${n} 条 GPT→Gemini`,
+          { target: 'gemini', fromFamily: 'gpt' }
+        )
+      })
+
+      $('btnAllGeminiToGpt').addEventListener('click', () => {
+        const n = currentState?.modelChats?.counts?.gemini_idle || 0
+        armOrRunAllSwitch(
+          'gemini-to-gpt',
+          'btnAllGeminiToGpt',
+          n,
+          `全部 ${n} 条 Gemini→GPT`,
+          { target: 'gpt', fromFamily: 'gemini' }
+        )
+      })
+
+      $('btnScanQueues').addEventListener('click', async () => {
+        const btn = $('btnScanQueues')
+        btn.disabled = true
+        btn.textContent = '扫描中…'
+        setToast('queueToast', '正在 0-Token 扫描全服失败排队消息…')
+        try {
+          const state = await orca.plugin.request('qr.scanFailedQueues', {})
+          render(state)
+          const s = state?.failedQueues?.summary || {}
+          setToast('queueToast', `扫描完成：${s.chats_with_failed || 0} 个聊天共 ${s.failed_cards || 0} 条失败排队消息`)
+        } catch (err) {
+          setToast('queueToast', `扫描失败：${err.message || err}`, true)
+        } finally {
+          btn.disabled = false
+          btn.textContent = '查失败队列'
+        }
+      })
+
+      $('btnClearAllQueues').addEventListener('click', async () => {
+        const n = currentState?.failedQueues?.summary?.failed_cards || 0
+        if (n === 0) {
+          setToast('queueToast', '当前没有需要清理的失败排队消息（可先点「查失败队列」）')
+          return
+        }
+        const btn = $('btnClearAllQueues')
+        btn.disabled = true
+        setToast('queueToast', `正在清理全部 ${n} 条失败排队消息…`)
+        try {
+          const res = await orca.plugin.request('qr.clearFailedQueues', { allFailed: true })
+          const cs = res?.clearResult?.summary || {}
+          if (res?.state) render(res.state)
+          setToast('queueToast', `清理完成：删除 ${cs.messages_deleted || 0} 条失败排队消息（失败 ${cs.failed || 0}）`, (cs.failed || 0) > 0)
+        } catch (err) {
+          setToast('queueToast', `清理失败：${err.message || err}`, true)
+        } finally {
+          btn.disabled = false
+        }
+      })
+
+      $('btnScan').addEventListener('click', async () => {
+        const btn = $('btnScan')
+        btn.disabled = true
+        btn.textContent = '巡查中…'
+        try {
+          render(await orca.plugin.request('qr.scanBots', {}))
+        } catch (err) {
+          setToast('inspectToast', `巡查失败：${err.message || err}`, true)
+        } finally {
+          btn.disabled = false
+          btn.textContent = '巡查异常'
+        }
+      })
+
+      $('btnSaveQuota').addEventListener('click', async () => {
+        try {
+          const state = await orca.plugin.request('qr.saveQuota', {
+            neonWeekly: Number($('mainQuota').value),
+            solWeekly: Number($('solQuota').value)
+          })
+          render(state)
+          setToast('quotaSaveToast', '已保存')
+        } catch (err) {
+          setToast('quotaSaveToast', err.message || String(err), true)
+        }
+      })
+
+      $('btnSaveLayers').addEventListener('click', async () => {
+        try {
+          const state = await orca.plugin.request('qr.saveLayers', {
+            updates: [
+              { layer: 'router', choice: 'dsh', agent: $('routerAgent').value.trim(), model: $('routerModel').value.trim() },
+              { layer: 'analysis', choice: 'neon', agent: $('neonAgent').value.trim(), model: $('neonModel').value.trim(), effort: $('neonEffort').value },
+              { layer: 'analysis', choice: 'sol', agent: $('solAgent').value.trim(), model: $('solModel').value.trim(), effort: $('solEffort').value },
+              { layer: 'execution', choice: $('execChoice').value, agent: $('execAgent').value.trim(), model: $('execModel').value.trim(), effort: $('execEffort').value }
+            ]
+          })
+          render(state)
+          setToast('layerSaveToast', '已保存')
+        } catch (err) {
+          setToast('layerSaveToast', err.message || String(err), true)
+        }
+      })
+
+      orca.plugin.on('qr.updated', (state) => render(state))
+
+      async function boot() {
+        try {
+          render(await orca.plugin.request('qr.state', {}))
+        } catch (err) {
+          $('decisionTitle').textContent = `连接失败：${err.message || err}`
+        }
+      }
+
+      void boot()
+    </script>
+  </body>
+</html>

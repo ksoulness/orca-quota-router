@@ -1,0 +1,152 @@
+{
+  "id": "63f2fb3b-ed4f-42f5-aab5-b535673ca7a7",
+  "ok": true,
+  "result": {
+    "antigravity": {
+      "accounts": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "email": "main-account@example.invalid",
+          "subject": "100000000000000000001",
+          "authMethod": "consumer",
+          "createdAt": 1797138621852,
+          "updatedAt": 1797821714301
+        },
+        {
+          "id": "09215b77-ba84-4048-b26a-6ba99a36f1ff",
+          "email": "sub-2x@example.invalid",
+          "subject": "100000000000000000002",
+          "authMethod": "consumer",
+          "createdAt": 1797735946083,
+          "updatedAt": 1797828119480
+        }
+      ],
+      "activeAccountId": "09215b77-ba84-4048-b26a-6ba99a36f1ff",
+      "selectedAccountId": "09215b77-ba84-4048-b26a-6ba99a36f1ff",
+      "restoresSelectionAtLaunch": true,
+      "agyInstalled": true,
+      "chatUsesAgy": true
+    },
+    "rateLimits": {
+      "antigravityAccounts": [
+        {
+          "accountId": "00000000-0000-0000-0000-000000000001",
+          "email": "main-account@example.invalid",
+          "active": false,
+          "rateLimits": {
+            "provider": "antigravity",
+            "session": null,
+            "weekly": {
+              "usedPercent": 100,
+              "windowMinutes": 10080,
+              "resetsAt": 1797901054000,
+              "resetDescription": null
+            },
+            "buckets": [
+              {
+                "id": "gemini-weekly",
+                "name": "Gemini Models",
+                "group": "Gemini Models",
+                "windowName": "Weekly Limit Remaining",
+                "usedPercent": 100,
+                "windowMinutes": 10080,
+                "resetsAt": 1797901054000
+              },
+              {
+                "id": "3p-weekly",
+                "name": "Claude and GPT models · Weekly",
+                "group": "Claude and GPT models",
+                "windowName": "Weekly Limit Remaining",
+                "usedPercent": 17,
+                "windowMinutes": 10080,
+                "resetsAt": 1798197929000
+              },
+              {
+                "id": "3p-5h",
+                "name": "Claude and GPT models · Five Hour",
+                "group": "Claude and GPT models",
+                "windowName": "Five Hour Limit Remaining",
+                "usedPercent": 0,
+                "windowMinutes": 300,
+                "resetsAt": null
+              }
+            ],
+            "updatedAt": 1797821714301,
+            "error": null,
+            "status": "ok"
+          }
+        },
+        {
+          "accountId": "09215b77-ba84-4048-b26a-6ba99a36f1ff",
+          "email": "sub-2x@example.invalid",
+          "active": true,
+          "selected": true,
+          "rateLimits": {
+            "provider": "antigravity",
+            "session": {
+              "usedPercent": 26,
+              "windowMinutes": 300,
+              "resetsAt": 1797844860000
+            },
+            "weekly": {
+              "usedPercent": 7,
+              "windowMinutes": 10080,
+              "resetsAt": 1798334237000
+            },
+            "buckets": [
+              {
+                "id": "gemini-weekly",
+                "name": "Gemini Models · Weekly",
+                "group": "Gemini Models",
+                "windowName": "Weekly Limit Remaining",
+                "usedPercent": 7,
+                "windowMinutes": 10080,
+                "resetsAt": 1798334237000
+              },
+              {
+                "id": "gemini-5h",
+                "name": "Gemini Models · Five Hour",
+                "group": "Gemini Models",
+                "windowName": "Five Hour Limit Remaining",
+                "usedPercent": 26,
+                "windowMinutes": 300,
+                "resetsAt": 1797844860000
+              },
+              {
+                "id": "3p-weekly",
+                "name": "Claude and GPT models · Weekly",
+                "group": "Claude and GPT models",
+                "windowName": "Weekly Limit Remaining",
+                "usedPercent": 0,
+                "windowMinutes": 10080,
+                "resetsAt": null
+              },
+              {
+                "id": "3p-5h",
+                "name": "Claude and GPT models · Five Hour",
+                "group": "Claude and GPT models",
+                "windowName": "Five Hour Limit Remaining",
+                "usedPercent": 0,
+                "windowMinutes": 300,
+                "resetsAt": null
+              }
+            ],
+            "updatedAt": 1797828119480,
+            "error": null,
+            "status": "ok"
+          }
+        }
+      ],
+      "inactiveAntigravityReads": [
+        {
+          "accountId": "00000000-0000-0000-0000-000000000001",
+          "status": "not-read"
+        }
+      ],
+      "antigravityTarget": {
+        "runtime": "host",
+        "wslDistro": null
+      }
+    }
+  }
+}

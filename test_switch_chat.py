@@ -1,0 +1,371 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import continue_branch
+import dispatch_branch
+import dispatch_execution
+import quota_router
+import rollover_analysis
+import switch_chat
+
+
+class SwitchChatAndV3Tests(unittest.TestCase):
+    def setUp(self):
+        self.config = quota_router.load_config()
+
+    def test_owner_only_presets_require_explicit_approval(self):
+        for preset in ("carbon", "astra", "opus", "pjdsh", "pjpi"):
+            with self.assertRaises(ValueError):
+                switch_chat.resolve_preset(preset, self.config)
+            ok = switch_chat.resolve_preset(preset, self.config, owner_approved=True)
+            self.assertTrue(ok["ok"])
+            self.assertTrue(ok["agent"])
+            self.assertTrue(ok["model"])
+            self.assertTrue(ok["effort"])
+
+    def test_auto_preset_selects_sol_when_neon_unavailable(self):
+        snap = {
+            "routing": {
+                "decision": {
+                    "status": "ok",
+                    "provider": "gpt-sol",
+                    "plan": "pro",
+                    "account": "codex/abc",
+                    "remaining_percent": 34.0,
+                }
+            }
+        }
+        res = switch_chat.resolve_preset("auto", self.config, snapshot=snap)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["preset"], "sol")
+        self.assertEqual(res["agent"], "codex")
+        self.assertEqual(res["model"], "nas/group/gpt-6-2-sol")
+        self.assertEqual(res["effort"], "medium")
+
+    def test_auto_preset_blocks_when_owner_decision_required(self):
+        snap = {
+            "routing": {
+                "decision": {"status": "owner_decision_required"},
+                "owner_decision_report": {"summary": "all blocked"},
+            }
+        }
+        res = switch_chat.resolve_preset("auto", self.config, snapshot=snap)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "owner_decision_required")
+
+    def test_helium_preset_checks_neon_eligibility(self):
+        blocked_snap = {"routing": {"decision": {"status": "ok", "provider": "gpt-sol"}}}
+        res = switch_chat.resolve_preset("helium", self.config, snapshot=blocked_snap)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "helium_requires_neon_eligible_agy_quota")
+
+        ok_snap = {"routing": {"decision": {"status": "ok", "provider": "gemini-neon"}}}
+        ok = switch_chat.resolve_preset("helium", self.config, snapshot=ok_snap)
+        self.assertTrue(ok["ok"])
+        self.assertEqual(ok["agent"], "antigravity")
+        self.assertEqual(ok["model"], "gemini-helium")
+
+    def test_switch_chat_cross_agent_passes_agent_and_text(self):
+        cli_info = {"available": True, "source": "sidecar_pr67731", "command": ["node", "cli.cjs"]}
+        calls = []
+
+        def fake_run(cmd, timeout=90):
+            calls.append(cmd)
+            if "--model" not in cmd:
+                return {"result": {"sessionId": "s1", "agent": "antigravity", "model": "gemini-4-neon", "effort": "high"}}
+            return {"result": {"sessionId": "s1", "fromAgent": "antigravity", "delivery": "submitted"}}
+
+        with mock.patch.object(switch_chat, "_run_cli_json", side_effect=fake_run):
+            out = switch_chat.switch_chat(
+                "s1",
+                target_agent="codex",
+                target_model="nas/group/gpt-6-2-sol",
+                target_effort="medium",
+                text="接管继续",
+                config=self.config,
+                cli_info=cli_info,
+            )
+
+        self.assertTrue(out["switched"])
+        self.assertEqual(out["mode"], "in_place_cross_agent")
+        switch_cmd = calls[1]
+        self.assertIn("--agent", switch_cmd)
+        self.assertIn("codex", switch_cmd)
+        self.assertIn("--text", switch_cmd)
+
+    def test_switch_chat_same_agent_omits_agent_and_text(self):
+        cli_info = {"available": True, "source": "official", "command": ["orca"]}
+        calls = []
+
+        def fake_run(cmd, timeout=90):
+            calls.append(cmd)
+            if "--model" not in cmd:
+                return {"result": {"sessionId": "s2", "agent": "antigravity", "model": "gemini-4-neon", "effort": "high"}}
+            return {"result": {"sessionId": "s2", "appliesOn": "next-turn"}}
+
+        with mock.patch.object(switch_chat, "_run_cli_json", side_effect=fake_run):
+            out = switch_chat.switch_chat(
+                "s2",
+                target_agent="antigravity",
+                target_model="gemini-helium",
+                target_effort="medium",
+                config=self.config,
+                cli_info=cli_info,
+            )
+
+        self.assertTrue(out["switched"])
+        self.assertEqual(out["mode"], "in_place_same_agent")
+        switch_cmd = calls[1]
+        self.assertNotIn("--agent", switch_cmd)
+        self.assertNotIn("--text", switch_cmd)
+
+    def test_v3_dispatch_branch_reuses_and_switches_fixed_analysis_chat(self):
+        cfg = json.loads(json.dumps(self.config))
+        cfg["analysis_chats"] = {"Win": {"session_id": "fixed-win-l2", "title": "2.🧭 分析与规划"}}
+        snap = {
+            "routing": {
+                "decision": {
+                    "status": "ok",
+                    "provider": "gpt-sol",
+                    "plan": "pro",
+                    "account": "codex/abc",
+                    "remaining_percent": 34.0,
+                }
+            },
+            "entries": [],
+        }
+        fake_switch = {"switched": True, "mode": "in_place_cross_agent", "sessionId": "fixed-win-l2"}
+        with mock.patch.object(dispatch_branch, "load_config", return_value=cfg), \
+             mock.patch.object(dispatch_branch, "run_collector", return_value=snap), \
+             mock.patch.object(dispatch_branch, "check_rollover_health", return_value={"checked": True, "messages": 8, "chars": 2400, "rollover_recommended": False}), \
+             mock.patch.object(dispatch_branch, "resolve_chat_model_cli", return_value={"available": True, "source": "sidecar_pr67731", "command": ["node", "x"]}), \
+             mock.patch.object(dispatch_branch, "inspect_chat", return_value={"agent": "antigravity", "model": "gemini-4-neon", "effort": "high"}), \
+             mock.patch.object(dispatch_branch, "switch_chat", return_value=fake_switch) as m_switch, \
+             mock.patch("sys.argv", ["dispatch_branch.py", "--bot", "Win", "--task", "规划迁移"]), \
+             mock.patch("builtins.print") as m_print:
+            rc = dispatch_branch.main()
+        self.assertEqual(rc, 0)
+        m_switch.assert_called_once()
+        payload = json.loads(m_print.call_args[0][0])
+        self.assertTrue(payload["reused_fixed_analysis_chat"])
+        self.assertTrue(payload["switched"])
+        self.assertEqual(payload["sessionId"], "fixed-win-l2")
+
+    def test_v3_dispatch_execution_launches_supervised_worker_and_guards_self_choices(self):
+        allowed, reason = dispatch_execution.execution_choice_allowed("self-neon", None, owner_approved=False)
+        self.assertFalse(allowed)
+        self.assertEqual(reason, "self-neon_requires_explicit_owner_approval")
+
+        allowed_ok, _ = dispatch_execution.execution_choice_allowed("self-sol", None, owner_approved=True)
+        self.assertTrue(allowed_ok)
+
+        fake_proc = mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"dispatchId": "d-1"}}))
+        with mock.patch("subprocess.run", return_value=fake_proc) as m_run, \
+             mock.patch("sys.argv", ["dispatch_execution.py", "--task", "写脚本", "--handoff", "按步骤实现"]), \
+             mock.patch("builtins.print") as m_print:
+            rc = dispatch_execution.main()
+        self.assertEqual(rc, 0)
+        cmd = m_run.call_args[0][0]
+        self.assertEqual(cmd[:3], ["orca", "orchestration", "worker-start"])
+        self.assertIn("--agent", cmd)
+        self.assertIn("dsh", cmd)
+        payload = json.loads(m_print.call_args[0][0])
+        self.assertEqual(payload["surface"], "supervised_worker")
+        self.assertTrue(payload["auto_close_after_done"])
+        self.assertEqual(payload["choice"], "dsh")
+
+    def test_continue_branch_prefers_in_place_when_old_session_given(self):
+        snap = {
+            "routing": {
+                "decision": {
+                    "status": "ok",
+                    "provider": "gpt-sol",
+                    "plan": "pro",
+                    "account": "codex/abc",
+                    "remaining_percent": 34.0,
+                }
+            }
+        }
+        fake_switch = {"switched": True, "mode": "in_place_cross_agent", "sessionId": "sess-9"}
+        with mock.patch.object(continue_branch, "run_collector", return_value=snap), \
+             mock.patch.object(continue_branch, "resolve_chat_model_cli", return_value={"available": True, "source": "sidecar_pr67731", "command": ["node", "x"]}), \
+             mock.patch.object(continue_branch, "switch_chat", return_value=fake_switch) as m_switch, \
+             mock.patch("sys.argv", ["continue_branch.py", "--task", "修复测试", "--old-session", "sess-9"]), \
+             mock.patch("builtins.print") as m_print:
+            rc = continue_branch.main()
+        self.assertEqual(rc, 0)
+        m_switch.assert_called_once()
+        payload = json.loads(m_print.call_args[0][0])
+        self.assertTrue(payload["switched"])
+        self.assertFalse(payload["launched"])
+
+    def test_rollover_check_reports_unregistered_bot(self):
+        cfg = json.loads(json.dumps(self.config))
+        cfg["analysis_chats"] = {}
+        with mock.patch.object(rollover_analysis, "load_config", return_value=cfg), \
+             mock.patch("sys.argv", ["rollover_analysis.py", "check", "--bot", "Win"]), \
+             mock.patch("builtins.print") as m_print:
+            rc = rollover_analysis.main()
+        self.assertEqual(rc, 0)
+        payload = json.loads(m_print.call_args[0][0])
+        self.assertFalse(payload["registered"])
+        self.assertFalse(payload["rollover_recommended"])
+
+    def test_format_analysis_title_tracks_neon_and_sol_without_stacking(self):
+        self.assertEqual(
+            switch_chat.format_analysis_title("0.🧭主控：分析与规划", "antigravity", "gemini-4-neon"),
+            "0.🧭主控：分析与规划，Neon",
+        )
+        self.assertEqual(
+            switch_chat.format_analysis_title("0.🧭主控：分析与规划，Neon", "codex", "nas/group/gpt-6-2-sol"),
+            "0.🧭主控：分析与规划，Sol",
+        )
+        self.assertEqual(
+            switch_chat.format_analysis_title("0.🧭主控：分析与规划，Sol", "antigravity", "gemini-4-neon"),
+            "0.🧭主控：分析与规划，Neon",
+        )
+
+    def test_switch_chat_auto_renames_registered_analysis_chat(self):
+        cfg = json.loads(json.dumps(self.config))
+        cfg["analysis_chats"] = {"Win": {"session_id": "s-fixed", "title": "0.🧭主控：分析与规划，Neon"}}
+        cli_info = {"available": True, "source": "sidecar_pr67731", "command": ["node", "cli.cjs"]}
+        calls = []
+
+        def fake_run(cmd, timeout=90):
+            calls.append(cmd)
+            if cmd[:3] == ["orca", "chat", "rename"]:
+                return {"result": {"name": cmd[cmd.index("--name") + 1], "applied": True}}
+            if "--model" not in cmd:
+                return {"result": {"sessionId": "s-fixed", "agent": "antigravity", "model": "gemini-4-neon", "effort": "high"}}
+            return {"result": {"sessionId": "s-fixed", "fromAgent": "antigravity", "delivery": "submitted"}}
+
+        with mock.patch.object(switch_chat, "_run_cli_json", side_effect=fake_run):
+            out = switch_chat.switch_chat(
+                "s-fixed",
+                target_agent="codex",
+                target_model="nas/group/gpt-6-2-sol",
+                target_effort="medium",
+                text="切换 Sol",
+                config=cfg,
+                config_path=Path(tempfile.gettempdir()) / "nonexistent-test.json",
+                cli_info=cli_info,
+            )
+
+        self.assertEqual(out["title_sync"]["bot"], "Win")
+        self.assertEqual(out["title_sync"]["title"], "0.🧭主控：分析与规划，Sol")
+        rename_cmd = calls[2]
+        self.assertEqual(rename_cmd[:3], ["orca", "chat", "rename"])
+        self.assertIn("0.🧭主控：分析与规划，Sol", rename_cmd)
+
+    def test_classify_level_warn_and_rollover_thresholds(self):
+        self.assertEqual(
+            rollover_analysis.classify_level(10, 5000, warn_messages=30, warn_chars=45000, max_messages=40, max_chars=60000),
+            "ok",
+        )
+        self.assertEqual(
+            rollover_analysis.classify_level(32, 10000, warn_messages=30, warn_chars=45000, max_messages=40, max_chars=60000),
+            "warn",
+        )
+        self.assertEqual(
+            rollover_analysis.classify_level(12, 65000, warn_messages=30, warn_chars=45000, max_messages=40, max_chars=60000),
+            "rollover",
+        )
+
+    def test_rollover_archive_summary_and_old_rename(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bot_dir = root / "win-bot"
+            bot_dir.mkdir()
+            (bot_dir / "bot.json").write_text(json.dumps({"name": "Win"}), encoding="utf-8")
+            saved = rollover_analysis.archive_summary_to_bot_memory(
+                "Win",
+                "- 核心决策 A\n- 未完成事项 B",
+                old_session="old-1",
+                new_session="new-2",
+                bot_root=root,
+            )
+            self.assertIsNotNone(saved)
+            content = Path(saved).read_text(encoding="utf-8")
+            self.assertIn("old-1", content)
+            self.assertIn("new-2", content)
+            self.assertIn("核心决策 A", content)
+
+        fake_proc = mock.Mock(returncode=0, stdout=json.dumps({"result": {"name": "归档·分析与规划（12-22）", "applied": True}}))
+        with mock.patch("subprocess.run", return_value=fake_proc) as m_run:
+            res = rollover_analysis.rename_old_analysis_chat("old-1")
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["title"].startswith("归档·分析与规划（"))
+        self.assertEqual(m_run.call_args[0][0][:5], ["orca", "chat", "rename", "--session", "old-1"])
+
+    def test_auto_rollover_respects_idle_and_cooldown(self):
+        import tempfile
+        from pathlib import Path
+
+        fake_levels = {
+            "summary": {"total": 2, "home_warn": 0, "home_rollover": 1, "analysis_warn": 0, "analysis_rollover": 1},
+            "bots": [
+                {
+                    "bot": "Win",
+                    "home": {"session_id": "h-busy", "level": "rollover", "checked": True},
+                    "analysis": {"session_id": "a-idle", "level": "rollover", "checked": True},
+                },
+                {
+                    "bot": "Hub",
+                    "home": {"session_id": "h-ok", "level": "ok", "checked": True},
+                    "analysis": {"session_id": "a-ok", "level": "warn", "checked": True},
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "state.json"
+            with mock.patch.object(rollover_analysis, "collect_context_levels", return_value=fake_levels), \
+                 mock.patch.object(rollover_analysis, "is_session_idle", side_effect=lambda sid: sid == "a-idle"), \
+                 mock.patch.object(rollover_analysis, "nudge_bot_rollover", return_value={"ok": True}) as m_nudge:
+                first = rollover_analysis.run_auto_rollover(self.config, state_path=state_file)
+                self.assertEqual(len(first["triggered"]), 1)
+                self.assertEqual(first["triggered"][0]["session_id"], "a-idle")
+                self.assertEqual(len(first["skipped_busy"]), 1)
+                self.assertEqual(first["skipped_busy"][0]["session_id"], "h-busy")
+                m_nudge.assert_called_once_with("Win", "analysis")
+
+                # Second immediate run skips a-idle via cooldown
+                second = rollover_analysis.run_auto_rollover(self.config, state_path=state_file)
+                self.assertEqual(len(second["triggered"]), 0)
+                self.assertEqual(len(second["skipped_cooldown"]), 1)
+                m_nudge.assert_called_once()
+
+    def test_dispatch_branch_survives_bot_rename_and_migrates_key(self):
+        cfg = json.loads(json.dumps(self.config))
+        cfg["analysis_chats"] = {
+            "Poly-9996": {
+                "bot_id": "bot-uuid-9996",
+                "session_id": "sess-9996-l2",
+                "title": "0.🧭主控：分析与规划，Neon",
+                "worktree": "folder:wt-9996",
+            }
+        }
+        with (
+            mock.patch.object(
+                dispatch_branch,
+                "resolve_bot_identity",
+                return_value={"bot_id": "bot-uuid-9996", "chats": [{"id": "sess-9996-l2", "title": "0.🧭主控：分析与规划，Neon"}]},
+            ),
+            mock.patch.object(dispatch_branch, "update_analysis_chat_record") as m_upd,
+        ):
+            sid, bid = dispatch_branch.resolve_existing_analysis_chat("双平台-9996", cfg)
+
+        self.assertEqual(sid, "sess-9996-l2")
+        self.assertEqual(bid, "bot-uuid-9996")
+        m_upd.assert_called_once()
+        self.assertEqual(m_upd.call_args.args[0], "双平台-9996")
+        self.assertEqual(m_upd.call_args.kwargs["remove_old_key"], "Poly-9996")
+
+
+if __name__ == "__main__":
+    unittest.main()
