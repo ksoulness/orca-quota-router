@@ -992,6 +992,9 @@ def decide_route(
     sol_cfg = config.get("sol", {})
     sol_provider = sol_cfg.get("provider", "gpt-sol")
     enabled_plans = set(policy_cfg.get("sol_allowed_plans", sol_cfg.get("enabled_plans", ["pro"])))
+    if policy_cfg.get("plus_disabled"):
+        # 配置里显式声明 plus 停用时，名单再宽也不算它，plus 账号永不代表 GPT Sol 通道。
+        enabled_plans.discard("plus")
     role_cfg = (neon_cfg.get("roles") or {}).get("main") or {}
     steps: list[dict[str, Any]] = []
 

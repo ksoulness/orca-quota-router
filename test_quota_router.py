@@ -757,6 +757,14 @@ class DynamicBudgetGptHoursTests(unittest.TestCase):
         self.assertEqual(gpt["budget_tier"], "exhausted")
         self.assertEqual(gpt["effective_reset_at"], "2026-12-26T22:21:23Z")
         self.assertAlmostEqual(gpt["hours_to_reset"], 101.4, places=1)
+        # plus_disabled=true 时名单里误加 plus 也不能算：plus_disabled 优先级高于 sol_allowed_plans
+        cfg = json.loads(json.dumps(CONFIG))
+        cfg["routing_policy"]["sol_allowed_plans"] = ["pro", "plus"]
+        cfg["routing_policy"]["plus_disabled"] = True
+        loose = quota_router.decide_route(entries, cfg, now="2026-12-22T17:00:00Z")
+        gpt_loose = loose["dynamic_budget"]["gpt-sol"]
+        self.assertEqual(gpt_loose["account"], "codex/pro-a", "plus_disabled 生效时 plus 仍不能代表 GPT")
+        self.assertEqual(gpt_loose["remaining_percent"], 7.0)
 
     def test_sprint_route_also_keeps_gpt_hours_to_reset(self):
         entries = [
