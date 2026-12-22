@@ -257,6 +257,7 @@
       </div>
       <div id="decisionTitle" class="decision-title">正在读取…</div>
       <div id="patrolHeartbeat" class="muted" style="margin-bottom:4px;"></div>
+      <div id="dynamicBudget" class="muted" style="margin-bottom:4px;"></div>
       <div id="quotaList" class="quota-list"></div>
     </section>
 
@@ -719,6 +720,52 @@
         $('execEffort').value = exec.effort || 'high'
       }
 
+      function formatHours(h) {
+        if (h === null || h === undefined) return '—'
+        const n = Number(h)
+        if (!Number.isFinite(n)) return '—'
+        return n >= 48 ? `${(n / 24).toFixed(1)}d` : `${n.toFixed(1)}h`
+      }
+
+      function tierLabel(tier) {
+        const map = { sprint: '冲刺', abundant: '充裕', normal: '常规', conserve: '省用', exhausted: '枯竭' }
+        return map[tier] || tier || '—'
+      }
+
+      function renderDynamicBudget(state) {
+        const host = $('dynamicBudget')
+        if (!host) return
+        const db = state?.quota?.routing?.dynamic_budget
+        if (!db) {
+          host.textContent = '动态预算：待刷新'
+          return
+        }
+        const parts = []
+        for (const [prov, label] of [['gemini-neon', 'Gemini'], ['gpt-sol', 'GPT']]) {
+          const row = db[prov] || {}
+          const floor = row.dynamic_floor != null ? `${Number(row.dynamic_floor).toFixed(1)}%` : '—'
+          parts.push(`${label} ${tierLabel(row.budget_tier)} · 底线 ${floor} · 距重置 ${formatHours(row.hours_to_reset)}`)
+        }
+        let html = `<div>${parts.join(' ｜ ')}</div>`
+        if (db.sprint_active) {
+          const prov = db.sprint_provider === 'gemini-neon' ? 'Neon' : 'Sol'
+          html += `<div class="badge warn" style="margin-top:4px;">⚡冲刺中：${prov} · 重置 ${formatLocalTime(db.sprint_reset_at)}${db.sprint_event_id ? ` · ${db.sprint_event_id}` : ''}</div>`
+        }
+        const surges = Array.isArray(state?.quota?.quota_surges) ? state.quota.quota_surges : []
+        if (surges.length > 0) {
+          const s = surges[0]
+          html += `<div class="badge ok" style="margin-top:4px;">周余量突增/重置卡：${s.provider} ${Number(s.previous_percent).toFixed(1)}% → ${Number(s.current_percent).toFixed(1)}%（+${Number(s.delta_percent).toFixed(1)}%）</div>`
+        }
+        const signals = state?.resetSignals
+        const pending = signals && signals.signals && !Array.isArray(signals.signals)
+          ? Object.values(signals.signals).filter((x) => x && x.action === 'notify_owner' && !x.notify_acked)
+          : []
+        if (pending.length > 0) {
+          html += `<div class="badge warn" style="margin-top:4px;">待老大拍板的重置信号：${pending.map((p) => p.event_id).join('、')}</div>`
+        }
+        host.innerHTML = html
+      }
+
       function render(state) {
         currentState = state
         const quota = state?.quota
@@ -758,6 +805,9 @@
           hbParts.push(`换卷巡检 ${formatLocalTime(ar.last_run_at)}`)
         }
         $('patrolHeartbeat').textContent = hbParts.join(' ｜ ')
+
+        // 二维动态额度预算 / 冲刺 / 重置卡突增
+        renderDynamicBudget(state)
 
         // Quota entries: Gemini (5h / weekly) + GPT (weekly)
         const list = $('quotaList')

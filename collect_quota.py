@@ -36,8 +36,12 @@ from quota_router import (  # noqa: E402
     utc_now_iso,
     validate_entry,
 )
+import reset_signals as reset_signal_engine  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
+OUT_DIR = HERE / "out"
+RESET_SIGNALS_NAME = "reset-signals.json"
+SNAPSHOT_NAME = "last-quota-snapshot.json"
 
 ORCA_FALLBACK = r"D:\Agent-Trials\Orca\resources\bin\orca.exe"
 AGY_FALLBACK = os.path.expandvars(r"%LOCALAPPDATA%\agy\bin\agy.exe")
@@ -100,6 +104,122 @@ def _fixture_path(offline_dir: str | None, explicit: str | None, name: str) -> s
     return None
 
 
+def _load_json_object(path: Path) -> dict[str, Any] | None:
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+    return None
+
+
+def build_weekly_snapshot(entries: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """provider -> 该通道周余量快照（Neon 主账号 / GPT Pro 最佳账号）。"""
+    neon_provider = (config.get("neon") or {}).get("provider", "gemini-neon")
+    sol_provider = (config.get("sol") or {}).get("provider", "gpt-sol")
+    snapshot: dict[str, dict[str, Any]] = {}
+
+    neon_main = next(
+        (
+            e for e in entries
+            if e.get("provider") == neon_provider
+            and e.get("window") == "weekly"
+            and e.get("account_role") == "main"
+        ),
+        None,
+    )
+    if neon_main is None:
+        neon_rows = [
+            e for e in entries
+            if e.get("provider") == neon_provider and e.get("window") == "weekly" and e.get("remaining_percent") is not None
+        ]
+        neon_main = max(neon_rows, key=lambda e: float(e["remaining_percent"]), default=None)
+    if neon_main is not None:
+        snapshot[neon_provider] = {
+            "account": neon_main.get("account"),
+            "remaining_percent": neon_main.get("remaining_percent"),
+            "reset_at": neon_main.get("reset_at"),
+        }
+
+    sol_rows = [
+        e for e in entries
+        if e.get("provider") == sol_provider
+        and e.get("window") == "weekly"
+        and e.get("remaining_percent") is not None
+        and str(e.get("plan") or "").lower() == "pro"
+    ]
+    if sol_rows:
+        best = max(sol_rows, key=lambda e: float(e["remaining_percent"]))
+        snapshot[sol_provider] = {
+            "account": best.get("account"),
+            "remaining_percent": best.get("remaining_percent"),
+            "reset_at": best.get("reset_at"),
+        }
+    return snapshot
+
+
+def detect_quota_surges(
+    current_snapshot: dict[str, dict[str, Any]],
+    previous_snapshot: dict[str, Any] | None,
+    config: dict[str, Any],
+    *,
+    detected_at: str,
+) -> list[dict[str, Any]]:
+    """周余量相比上次快照突增 >= surge_reset_delta_percent（默认 15%）-> 手动用了重置卡/发生重置。"""
+    threshold = float((config.get("dynamic_budget") or {}).get("surge_reset_delta_percent", 15.0))
+    prev_providers = (previous_snapshot or {}).get("providers")
+    if not isinstance(prev_providers, dict):
+        prev_providers = {}
+    surges: list[dict[str, Any]] = []
+    for provider, current in (current_snapshot or {}).items():
+        cur_pct = current.get("remaining_percent")
+        prev = prev_providers.get(provider) if isinstance(prev_providers.get(provider), dict) else {}
+        prev_pct = prev.get("remaining_percent")
+        if cur_pct is None or prev_pct is None:
+            continue
+        delta = round(float(cur_pct) - float(prev_pct), 2)
+        if delta >= threshold:
+            surges.append(
+                {
+                    "provider": provider,
+                    "previous_percent": float(prev_pct),
+                    "current_percent": float(cur_pct),
+                    "delta_percent": delta,
+                    "detected_at": detected_at,
+                }
+            )
+    return surges
+
+
+def reset_signals_summary(store: dict[str, Any] | None, *, now: str) -> dict[str, Any]:
+    if not store:
+        return {"loaded": False, "active_sprints": [], "pending_notify_owner": []}
+    sprints = reset_signal_engine.active_sprints(store, now=now)
+    pending = reset_signal_engine.pending_owner_notifications(store, now=now)
+    return {
+        "loaded": True,
+        "active_sprints": [
+            {
+                "event_id": r.get("event_id"),
+                "provider": r.get("provider"),
+                "reset_at": r.get("reset_at"),
+                "summary": r.get("summary"),
+            }
+            for r in sprints
+        ],
+        "pending_notify_owner": [
+            {
+                "event_id": r.get("event_id"),
+                "provider": r.get("provider"),
+                "time_precision": r.get("time_precision"),
+                "summary": r.get("summary"),
+            }
+            for r in pending
+        ],
+    }
+
+
 def collect(
     config: dict[str, Any],
     *,
@@ -108,6 +228,7 @@ def collect(
     agy_json: str | None = None,
     magpie_json: str | None = None,
     timeout: float = 120.0,
+    state_dir: str | None = None,
 ) -> dict[str, Any]:
     warnings: list[str] = []
     sources: list[dict[str, Any]] = []
@@ -218,7 +339,32 @@ def collect(
     if schema_errors:
         warnings.append(f"{len(schema_errors)} entries missing required fields")
 
-    routing = decide_route(entries, config, now=generated_at)
+    state_path = Path(state_dir) if state_dir else None
+    reset_store: dict[str, Any] | None = None
+    previous_snapshot: dict[str, Any] | None = None
+    if state_path is not None:
+        reset_store = _load_json_object(state_path / RESET_SIGNALS_NAME)
+        previous_snapshot = _load_json_object(state_path / SNAPSHOT_NAME)
+
+    routing = decide_route(entries, config, now=generated_at, reset_signals=reset_store)
+
+    weekly_snapshot = build_weekly_snapshot(entries, config)
+    quota_surges = detect_quota_surges(
+        weekly_snapshot,
+        previous_snapshot,
+        config,
+        detected_at=generated_at,
+    )
+    if state_path is not None:
+        try:
+            state_path.mkdir(parents=True, exist_ok=True)
+            snapshot_payload = {"captured_at": generated_at, "providers": weekly_snapshot}
+            (state_path / SNAPSHOT_NAME).write_text(
+                json.dumps(snapshot_payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:  # pragma: no cover - 运行态文件写入失败不阻塞路由
+            warnings.append(f"last-quota-snapshot write failed: {type(exc).__name__}")
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -229,11 +375,14 @@ def collect(
         "neon_mapping_check": mapping,
         "entries": entries,
         "routing": routing,
+        "quota_surges": quota_surges,
+        "reset_signals": reset_signals_summary(reset_store, now=generated_at),
         "warnings": warnings,
         "notes": [
             "read-only collector: no account switching, no config change, no daemon, no external message",
-            "Gemini routing requires weekly > threshold and 5h > short_window_min (default 2%)",
-            "GPT Pro routing uses only the Pro account and requires weekly >= threshold and 5h > short_window_min when reported",
+            "Gemini routing requires weekly above its dynamic floor and 5h > short_window_min (default 2%)",
+            "GPT Pro routing uses only the Pro account and requires weekly >= its dynamic floor and 5h > short_window_min when reported",
+            "dynamic_budget lowers the floor as the weekly reset approaches (floor_schedule / sprint floor)",
             "magpie windows[].holds (historical usage stats) is intentionally ignored and not copied into any entry",
             "emails are never emitted: Gemini accounts use logical labels, GPT accounts use magpie pin ids",
         ],
@@ -248,6 +397,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--agy-json", default=None, help="agy usage --json 输出文件")
     ap.add_argument("--magpie-json", default=None, help="magpie quota --json 输出文件")
     ap.add_argument("--out", default=None, help="把统一 JSON 写到该路径")
+    ap.add_argument("--state-dir", default=str(OUT_DIR), help="运行态目录（reset-signals.json / last-quota-snapshot.json）")
     ap.add_argument("--indent", type=int, default=2)
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--decision-only", action="store_true", help="只打印路由决策")
@@ -261,6 +411,7 @@ def main(argv: list[str] | None = None) -> int:
         agy_json=args.agy_json,
         magpie_json=args.magpie_json,
         timeout=args.timeout,
+        state_dir=args.state_dir,
     )
 
     if args.out:

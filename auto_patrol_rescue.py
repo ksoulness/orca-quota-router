@@ -21,6 +21,7 @@ from typing import Any
 from quota_router import CONFIG_PATH, load_config
 import collect_quota
 import manage_queues
+import reset_signals as reset_signal_engine
 import scan_model_chats
 import supervise_bots
 import switch_chat
@@ -29,7 +30,11 @@ HERE = Path(__file__).resolve().parent
 OUT_DIR = HERE / "out"
 FINDINGS_PATH = OUT_DIR / "patrol-findings-live.json"
 STATE_PATH = OUT_DIR / "auto-rescue-state.json"
+RESET_SIGNALS_PATH = OUT_DIR / "reset-signals.json"
 COOLDOWN_HOURS = 2.0
+
+PROVIDER_FAMILY = {"gemini-neon": "gemini", "gpt-sol": "gpt"}
+PRESET_FAMILY = {"neon": "gemini", "sol": "gpt"}
 
 PROTECTED_MODELS = ("astra", "carbon", "opus", "claude", "sonnet")
 
@@ -121,6 +126,26 @@ def _run_json(cmd: list[str], timeout: int = 120) -> dict[str, Any]:
     return json.loads(proc.stdout)
 
 
+def _pending_owner_reset_signals(
+    reset_signals: Any,
+    quota: dict[str, Any],
+    now_iso: str,
+) -> list[dict[str, Any]]:
+    """未 ack 的 ``action == notify_owner`` 重置信号（只认这一类，reset_card/possible 永不进）。"""
+    if isinstance(reset_signals, dict) and isinstance(reset_signals.get("signals"), (dict, list)):
+        return reset_signal_engine.pending_owner_notifications(reset_signals, now=now_iso)
+    summary = quota.get("reset_signals")
+    if isinstance(summary, dict):
+        pending = summary.get("pending_notify_owner")
+        if isinstance(pending, list):
+            return [row for row in pending if isinstance(row, dict)]
+    return []
+
+
+def _owner_payload(val: Any) -> list[dict[str, Any]]:
+    return [row for row in (val or []) if isinstance(row, dict)]
+
+
 def classify_patrol(
     *,
     quota: dict[str, Any],
@@ -130,21 +155,42 @@ def classify_patrol(
     state: dict[str, Any],
     config: dict[str, Any],
     now: datetime | None = None,
+    reset_signals: Any = None,
 ) -> dict[str, Any]:
     """Classify all detected issues into auto_switchable, auto_clearable_queues, and needs_owner_items."""
     ref = now or utc_now()
-    decision = (quota.get("routing") or {}).get("decision") or {}
+    ref_iso = ref.strftime("%Y-%m-%dT%H:%M:%SZ")
+    routing = quota.get("routing") or {}
+    decision = routing.get("decision") or {}
     route_ok = decision.get("status") == "ok"
     target_provider = decision.get("provider") if route_ok else None
     target_preset = (
         "neon" if target_provider == "gemini-neon" else ("sol" if target_provider == "gpt-sol" else None)
     )
+    dynamic_budget = routing.get("dynamic_budget") or {}
+    sprint_active = bool(dynamic_budget.get("sprint_active") or decision.get("sprint_active"))
+    sprint_provider = dynamic_budget.get("sprint_provider") or decision.get("sprint_provider")
+    sprint_preset = "sol" if sprint_provider == "gpt-sol" else ("neon" if sprint_provider == "gemini-neon" else None)
+    sprint_family = PRESET_FAMILY.get(sprint_preset or "")
 
     by_sid = {c["session_id"]: c for c in (model_chats.get("chats") or [])}
     auto_switchable: list[dict[str, Any]] = []
     auto_clearable_queues: list[dict[str, Any]] = []
     needs_owner_items: list[dict[str, Any]] = []
     seen_sids: set[str] = set()
+
+    # 0. 周余量突增（>= surge_reset_delta_percent）-> 手动用了重置卡/发生重置，立刻解掉对应 provider 的救援冷却
+    quota_surges = _owner_payload(quota.get("quota_surges"))
+    cleared_cooldown_sessions: list[str] = []
+    if quota_surges:
+        surged_families = {PROVIDER_FAMILY.get(str(s.get("provider"))) for s in quota_surges} - {None}
+        rescued = state.get("rescued") if isinstance(state.get("rescued"), dict) else {}
+        for chat in model_chats.get("chats") or []:
+            sid = chat.get("session_id")
+            if chat.get("family") in surged_families and sid in rescued:
+                rescued.pop(sid, None)
+                cleared_cooldown_sessions.append(sid)
+        state["last_surge_cleared_at"] = ref_iso
 
     # 1. Process supervise_bots failures (model/quota failures)
     for issue in supervise.get("issues") or []:
@@ -326,6 +372,62 @@ def classify_patrol(
                 })
                 seen_sids.add(sid)
 
+    # 2b. 精确时间直接重置冲刺：空闲且不在冲刺目标家族的固定 0.🧭主控 分析聊原地切过去；
+    #     冲刺结束（重置落地）后若仍停在冲刺态且常规主力已换回另一通道，则原地切回并清空 sprint_switched。
+    sprint_switched = state.get("sprint_switched") if isinstance(state.get("sprint_switched"), dict) else {}
+    if sprint_active and sprint_preset and sprint_family:
+        for bot_name, rec in (config.get("analysis_chats") or {}).items():
+            if not isinstance(rec, dict):
+                continue
+            sid = str(rec.get("session_id") or "").strip()
+            if not sid or sid in seen_sids:
+                continue
+            chat = by_sid.get(sid)
+            if chat is None or chat.get("family") == sprint_family:
+                continue
+            if chat.get("busy") or in_cooldown(state, sid, ref):
+                continue
+            auto_switchable.append({
+                "bot": bot_name,
+                "session_id": sid,
+                "title": chat.get("title") or rec.get("title") or "",
+                "from_model": chat.get("model_short") or chat.get("model") or "",
+                "to_preset": sprint_preset,
+                "busy": False,
+                "sprint": True,
+                "sprint_provider": sprint_provider,
+                "sprint_event_id": dynamic_budget.get("sprint_event_id"),
+                "from_family": chat.get("family"),
+                "reason": (
+                    f"精确时间直接重置冲刺（{sprint_provider} 重置 "
+                    f"{dynamic_budget.get('sprint_reset_at') or 'n/a'}），固定分析聊原地切往 {sprint_preset} 抢先冲刺用完"
+                ),
+            })
+            seen_sids.add(sid)
+    elif sprint_switched and target_preset and target_preset != sprint_preset:
+        want_family = PRESET_FAMILY.get(target_preset)
+        for sid, info in list(sprint_switched.items()):
+            chat = by_sid.get(sid)
+            if chat is None:
+                continue
+            if want_family and chat.get("family") == want_family:
+                sprint_switched.pop(sid, None)  # 已在常规主力上，清空标记
+                continue
+            if chat.get("busy") or sid in seen_sids:
+                continue
+            auto_switchable.append({
+                "bot": (info or {}).get("bot") or chat.get("bot"),
+                "session_id": sid,
+                "title": chat.get("title") or "",
+                "from_model": chat.get("model_short") or chat.get("model") or "",
+                "to_preset": target_preset,
+                "busy": False,
+                "restore_sprint": True,
+                "from_family": chat.get("family"),
+                "reason": f"冲刺结束（重置已落地），常规主力已转为 {target_preset}，原地切回常规主力",
+            })
+            seen_sids.add(sid)
+
     # 3. Check stuck failed queued messages
     for row in failed_queues.get("chats") or []:
         sid = row["session_id"]
@@ -355,6 +457,33 @@ def classify_patrol(
                 "reason": f"发现未定义类型的失败排队消息：{'；'.join(reasons[:2])[:160]}",
             })
 
+    # 4. 未给精确时间的已确认直接重置 -> 推给老大拍板（Needs you），绝不自动冲刺、不擅自切模型
+    for rec in _pending_owner_reset_signals(reset_signals, quota, ref_iso):
+        provider = rec.get("provider")
+        event_id = str(rec.get("event_id") or "")
+        if provider == "gpt-sol":
+            push_option = "立刻切 Sol 冲刺"
+        elif provider == "gemini-neon":
+            push_option = "立刻切 Neon 冲刺"
+        else:
+            push_option = "立刻切 Sol/Neon 冲刺"
+        needs_owner_items.append({
+            "category": "reset_notify_owner",
+            "bot": "全服",
+            "session_id": "",
+            "title": f"重置信号 {event_id}：{provider} 已确认直接重置但未给精确时间",
+            "event_id": event_id,
+            "provider": provider,
+            "time_precision": rec.get("time_precision"),
+            "reset_at": rec.get("reset_at"),
+            "summary": rec.get("summary"),
+            "options": [push_option, "按原计划等待"],
+            "reason": (
+                f"Muse 已确认 {provider} 直接重置但未给具体精确时间（{rec.get('summary') or '无摘要'}）："
+                f"请老大拍板「{push_option}」还是「按原计划等待」；未拍板前不自动冲刺、不自动切模型。"
+            ),
+        })
+
     # Deduplicate both_quotas_below_threshold into a single consolidated owner item if >1 chat affected
     both_low = [x for x in needs_owner_items if x["category"] == "both_quotas_below_threshold"]
     if len(both_low) > 1:
@@ -374,6 +503,10 @@ def classify_patrol(
         "checked_at": utc_now_iso(),
         "has_action": has_action,
         "quota_decision": decision,
+        "quota_surges": quota_surges,
+        "cleared_cooldown_sessions": cleared_cooldown_sessions,
+        "sprint_active": sprint_active,
+        "sprint_provider": sprint_provider,
         "summary": {
             "auto_switchable": len(auto_switchable),
             "auto_clearable_queues": len(auto_clearable_queues),
@@ -455,7 +588,7 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
 
     # Run all 4 independent scans concurrently (cuts wall-clock latency from ~61s down to ~12-18s).
     with ThreadPoolExecutor(max_workers=4) as pool:
-        f_quota = pool.submit(collect_quota.collect, config, timeout=60.0)
+        f_quota = pool.submit(collect_quota.collect, config, timeout=60.0, state_dir=str(OUT_DIR))
         f_sup = pool.submit(supervise_bots.scan)
         f_models = pool.submit(scan_model_chats.scan_all_bot_chats, config_path)
         f_queues = pool.submit(manage_queues.scan_failed_queues, config_path)
@@ -465,6 +598,7 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
         failed_queues = f_queues.result()
 
     state = load_state()
+    reset_store = reset_signal_engine.load_store(RESET_SIGNALS_PATH)
     findings = classify_patrol(
         quota=quota,
         supervise=supervise,
@@ -472,7 +606,10 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
         failed_queues=failed_queues,
         state=state,
         config=config,
+        reset_signals=reset_store,
     )
+    if findings.get("cleared_cooldown_sessions"):
+        save_state(state)
     extra_autos = _scan_runs_in_new_automations(quota, config)
     if extra_autos:
         findings["needs_owner_items"].extend(extra_autos)
@@ -496,6 +633,10 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
     switched: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     extra_owner_items: list[dict[str, Any]] = []
+
+    # 周余量突增 -> 响应扫描阶段已经记下的解冷却会话，确保本次执行也生效
+    for sid in findings.get("cleared_cooldown_sessions") or []:
+        (state.get("rescued") or {}).pop(sid, None)
 
     for item in findings.get("auto_switchable") or []:
         sid = item["session_id"]
@@ -523,6 +664,17 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                 cli_info=cli_info,
             )
             record_rescue(state, sid, f"switch:{preset}")
+            if item.get("sprint"):
+                state.setdefault("sprint_switched", {})[sid] = {
+                    "bot": item.get("bot"),
+                    "from_family": item.get("from_family"),
+                    "to_preset": preset,
+                    "sprint_provider": item.get("sprint_provider"),
+                    "sprint_event_id": item.get("sprint_event_id"),
+                    "switched_at": utc_now_iso(),
+                }
+            elif item.get("restore_sprint"):
+                (state.get("sprint_switched") or {}).pop(sid, None)
             switched.append({
                 "bot": item["bot"],
                 "session_id": sid,

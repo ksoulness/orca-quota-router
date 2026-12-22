@@ -64,11 +64,12 @@ orca-quota-router/
 │   ├── orca-plugin.json
 │   ├── worker.mjs
 │   └── panel/index.html
-├── quota_router.py                        # 纯函数：额度解析、5h/周双窗口决策、主人决策报告
-├── collect_quota.py                       # 3 源并行只读额度采集器（Orca + AGY + SSH Magpie）
+├── quota_router.py                        # 纯函数：额度解析、5h/周双窗口决策、二维动态预算、主人决策报告
+├── reset_signals.py                       # Muse 重置信号判定引擎（5 条规则 + 事件状态升级 + out/reset-signals.json）
+├── collect_quota.py                       # 3 源并行只读额度采集器（Orca + AGY + SSH Magpie）+ 周余量突增感知
 ├── switch_chat.py                         # 单聊探测、原地跨 Agent 切换、撞限救援与主控联动改名
 ├── dispatch_branch.py                     # 第一层入口：复用/新建 0.🧭主控、按额度切模型并下发
-├── dispatch_execution.py                  # 第三层 [工作者] 派发器（dsh / lite / free / helium / self-*）
+├── dispatch_execution.py                  # 第三层 [工作者] 派发器（dsh / lite / free / helium / auto / self-* + --complexity）
 ├── dispatch_review.py                     # 主人指定双/三方会审派发器（Carbon / Astra / Opus）
 ├── dispatch_worker.py                     # 主人指定特殊 Worker 派发器（pjdsh / pjpi）
 ├── continue_branch.py                     # 撞限续接（原地优先，被拒才兜底新分支）
@@ -80,7 +81,7 @@ orca-quota-router/
 ├── configure_router.py                    # 非敏感 DIY 阈值与分层模型直改 CLI
 ├── install_orca_integration.py            # 全服 Bot SOUL 顶置硬禁令 + 技能双路径同步 + 更名自动迁移
 ├── fixtures/                              # 脱敏离线测试夹具
-└── test_*.py                              # 6 组单元测试（53+ 用例，离线秒跑）
+└── test_*.py                              # 7 组单元测试（100+ 用例，离线秒跑）
 ```
 
 ---
@@ -187,7 +188,63 @@ python rollover_analysis.py rebuild --bot MyBot --summary-file summary.txt
 # 8. 30m 全服预检与自动救援
 python auto_patrol_rescue.py precheck   # 全绿 exit 1 (0 Token 跳过)；有异常 exit 0
 python auto_patrol_rescue.py execute
+
+# 9. Muse 重置信号（5 条判定规则）
+python reset_signals.py ingest --text "<Muse 转发正文>"
+python reset_signals.py ingest --text-file muse.txt
+python reset_signals.py record --provider gpt-sol --kind direct_reset \
+  --certainty confirmed_scheduled --time-precision exact \
+  --reset-at "2026-12-23 04:00" --event-id reset-watch-161 --summary "已确认直接重置"
+python reset_signals.py status          # 活跃冲刺 / 待推送 notify_owner / 最近信号
+python reset_signals.py ack-notify --event-id reset-watch-161
+python reset_signals.py prune --keep-days 7
+
+# 10. 第三层派发档位：--choice lite / free / auto + --complexity low|medium|high
+python dispatch_execution.py --choice auto --complexity high --task "<任务>" --handoff "<方案>"
 ```
+
+---
+
+## 二维动态额度预算与 Muse 重置信号
+
+### 1. 二维动态底线（`config.json -> dynamic_budget`）
+
+`compute_dynamic_budget(remaining_percent, reset_at, now, config, sprint_signal=None)` 用「剩余% × 距周重置剩余小时」两个维度算出 `dynamic_floor` 与 `budget_tier`：
+
+| 距周重置 | 动态底线 | 说明 |
+| --- | --- | --- |
+| `> 48h` | `10.0%` | 刚重置，保守 |
+| `24 ~ 48h` | `6.0%` | 常规推进 |
+| `12 ~ 24h` | `3.0%` | 临界放低 |
+| `<= 12h` | `1.0%` | 冲刺底线（临近自然重置 `<= 18h` 亦用冲刺底线） |
+
+- `budget_tier`：`sprint` / `abundant` / `normal` / `conserve` / `exhausted`。
+- **5h > `short_window_min`（2.0%）硬门控不变**，冲刺也不能绕过。
+- 无 `reset_at` 时安全回退到静态 `threshold_percent`（10.0%），旧数据/旧测试完全兼容。
+- `decide_route(entries, config, now=None, reset_signals=None)` 的返回体附带 `dynamic_budget` 摘要（每通道 `hours_to_reset` / `dynamic_floor` / `budget_tier` / `effective_reset_at` / `sprint_active`）。
+
+### 2. Muse 重置信号 5 条判定规则（`reset_signals.py`）
+
+| # | 信号 | action | 影响 |
+| --- | --- | --- | --- |
+| 1 | `kind == reset_card`（重置卡 / banked reset / 到期提醒） | `ignore` | 什么都不做 |
+| 2 | `certainty == possible` 或 `kind == unknown` | `ignore_keep_plan` | 只落盘留痕，按原计划走 |
+| 3 | `direct_reset` + `confirmed_scheduled` + `time_precision == exact` | `reset_at > now` → `sprint`；`now >= reset_at` → `refresh_now` | 提前有效重置时间 + 激活该通道冲刺 |
+| 4 | `direct_reset` + `confirmed_scheduled` + `estimated / none` | `notify_owner` | `needs_owner_push=True`，推老大拍板，不自动冲刺 |
+| 5 | `direct_reset` + `completed` | `refresh_now` | 终结该通道所有活跃冲刺信号并强刷实时额度 |
+
+- 存储：`out/reset-signals.json`（运行态文件，不入库）。
+- 事件去重：按 `event_id`（如 `reset-watch-161`）；同一事件从 `possible` / `estimated` 升级到 `exact` / `completed` 会覆盖更新，同级或更低状态才被去重忽略。
+- `ingest` 兼容 Muse 转发中文原文：`直接重置` / `重置卡` / 类型未说明、`已重置` / `已确认预告` / `可能重置（未确认落地）`、`Codex/GPT` vs `Gemini`、`精确时间：YYYY-MM-DD HH:MM 北京时间`（`+08:00` 自动转 UTC ISO）、`约 / 估算` vs `未给具体时间` / `原文未给重置时间`、`reset-watch-<ID>`。
+
+### 3. 联动
+
+- `collect_quota.py` 默认读 `out/reset-signals.json` 传给 `decide_route()`，并把每次采集的周余量写入 `out/last-quota-snapshot.json`：某通道周余量单次突增 `>= 15%`（`surge_reset_delta_percent`）即判定手动用了重置卡/发生重置，输出 `quota_surges: [...]`。
+- `auto_patrol_rescue.py`：
+  - 检测到 `quota_surges` → 立刻清掉对应 provider 相关会话在救援状态文件里的冷却时间戳；
+  - `routing.dynamic_budget.sprint_active == True` → 把空闲、且不在冲刺目标家族的固定 `0.🧭主控` 分析聊原地切到 `sol` / `neon`，切换前家族记在状态文件 `sprint_switched`；冲刺结束、常规主力换回另一通道后自动原地切回并清空；
+  - 存在未 ack 的 `notify_owner` 信号 → 进入 `needs_owner_items`（`precheck` exit 0 唤醒 Router 建 `Needs you` 卡，附「立刻切 Sol/Neon 冲刺」与「按原计划等待」两个选项）；
+  - `reset_card` 与 `possible` 信号**绝不**触发 `precheck` exit 0，保持全绿 0 Token 跳过。
 
 ---
 

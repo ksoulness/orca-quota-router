@@ -8,13 +8,14 @@ import { promisify } from 'node:util'
 const execFileAsync = promisify(execFile)
 const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(PLUGIN_DIR, '..')
-const CONFIG_FILE = existsSync(join(ROOT, 'config.json')) ? join(ROOT, 'config.json') : join(ROOT, 'config.example.json')
+const CONFIG_FILE = join(ROOT, 'config.json')
 const QUOTA_OUT = join(ROOT, 'out', 'unified-quota-live.json')
 const SUPERVISE_OUT = join(ROOT, 'out', 'supervise-bots-live.json')
 const MODEL_CHATS_OUT = join(ROOT, 'out', 'model-chats-live.json')
 const FAILED_QUEUES_OUT = join(ROOT, 'out', 'failed-queues-live.json')
 const PATROL_OUT = join(ROOT, 'out', 'patrol-findings-live.json')
 const AUTO_ROLLOVER_OUT = join(ROOT, 'out', 'auto-rollover-state.json')
+const RESET_SIGNALS_OUT = join(ROOT, 'out', 'reset-signals.json')
 
 function resolveOrcaBinDir() {
   const candidates = [
@@ -88,19 +89,25 @@ async function readJsonSafe(filePath) {
 }
 
 async function loadState() {
-  const [config, quota, supervise, modelChats, failedQueues, patrol, autoRollover] = await Promise.all([
+  const [config, quota, supervise, modelChats, failedQueues, patrol, autoRollover, resetSignals] = await Promise.all([
     readJsonSafe(CONFIG_FILE),
     readJsonSafe(QUOTA_OUT),
     readJsonSafe(SUPERVISE_OUT),
     readJsonSafe(MODEL_CHATS_OUT),
     readJsonSafe(FAILED_QUEUES_OUT),
     readJsonSafe(PATROL_OUT),
-    readJsonSafe(AUTO_ROLLOVER_OUT)
+    readJsonSafe(AUTO_ROLLOVER_OUT),
+    readJsonSafe(RESET_SIGNALS_OUT)
   ])
+  const dynamicBudget = quota?.routing?.dynamic_budget || null
+  const quotaSurges = Array.isArray(quota?.quota_surges) ? quota.quota_surges : []
   return {
     root: ROOT,
     config,
     quota,
+    dynamicBudget,
+    quotaSurges,
+    resetSignals,
     supervise,
     modelChats,
     failedQueues,
@@ -139,25 +146,34 @@ function summarizeStatusBar(state) {
 
   const gemWeekly = entries.find((e) => e && e.provider === 'gemini-neon' && e.window === 'weekly' && e.status === 'ok') || null
   const genTime = formatShortTime(state?.quota?.generated_at)
+  const db = state?.dynamicBudget || state?.quota?.routing?.dynamic_budget || null
+  const sprintActive = Boolean(db?.sprint_active)
+  const sprintProvider = db?.sprint_provider === 'gemini-neon' ? 'Neon' : (db?.sprint_provider === 'gpt-sol' ? 'Sol' : '')
+  const solRow = db?.['gpt-sol'] || {}
+  const budgetPart = solRow.budget_tier
+    ? ` · 档位 ${solRow.budget_tier} · 底线 ${solRow.dynamic_floor != null ? `${Math.round(Number(solRow.dynamic_floor) * 10) / 10}%` : '—'}`
+    : ''
 
   if (!solWeekly || solWeekly.remaining_percent == null) {
     return {
-      text: 'GPT: 待刷新',
+      text: sprintActive ? `⚡冲刺${sprintProvider} · GPT 待刷新` : 'GPT: 待刷新',
       tone: 'neutral',
-      tooltip: 'Magpie GPT 额度未采集 · 点击打开 Quota Router 面板（0 Token）'
+      tooltip: `Magpie GPT 额度未采集 · 点击打开 Quota Router 面板（0 Token）${budgetPart}`
     }
   }
 
   const wRem = Math.round(Number(solWeekly.remaining_percent))
   const h5Part = sol5h && sol5h.remaining_percent != null ? ` · 5h ${Math.round(Number(sol5h.remaining_percent))}%` : ''
   const unavailable = wRem < gptThreshold
-  const text = unavailable ? `GPT 周${wRem}% · 不可用` : `GPT 周${wRem}%${h5Part}`
-  const tone = unavailable ? 'danger' : wRem < 30 ? 'warning' : 'success'
+  const baseText = unavailable ? `GPT 周${wRem}% · 不可用` : `GPT 周${wRem}%${h5Part}`
+  const text = sprintActive ? `⚡冲刺${sprintProvider} · ${baseText}` : baseText
+  const tone = unavailable ? 'danger' : (sprintActive ? 'warning' : wRem < 30 ? 'warning' : 'success')
 
   const resetStr = formatShortTime(solWeekly.reset_at)
   const gemStr = gemWeekly && gemWeekly.remaining_percent != null ? ` | Gemini 周${Math.round(Number(gemWeekly.remaining_percent))}%` : ''
   const timeStr = genTime ? ` | 更新 ${genTime}` : ''
-  const tooltip = `Magpie GPT 周余量 ${wRem}%${h5Part}${resetStr ? `（重置 ${resetStr}）` : ''}${unavailable ? ` < 阈值 ${gptThreshold}%` : ''}${gemStr}${timeStr} · 点击打开面板`
+  const sprintStr = sprintActive ? ` | ⚡冲刺 ${sprintProvider}${db?.sprint_reset_at ? ` 重置 ${formatShortTime(db.sprint_reset_at)}` : ''}` : ''
+  const tooltip = `Magpie GPT 周余量 ${wRem}%${h5Part}${resetStr ? `（重置 ${resetStr}）` : ''}${unavailable ? ` < 阈值 ${gptThreshold}%` : ''}${budgetPart}${sprintStr}${gemStr}${timeStr} · 点击打开面板`
 
   return { text: text.slice(0, 64), tone, tooltip: tooltip.slice(0, 256) }
 }

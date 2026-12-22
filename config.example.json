@@ -11,6 +11,31 @@
     "plus_disabled": true,
     "all_unavailable_action": "ask_owner_force_or_schedule"
   },
+  "dynamic_budget": {
+    "floor_schedule": [
+      {
+        "max_hours": 12.0,
+        "floor_percent": 1.0
+      },
+      {
+        "max_hours": 24.0,
+        "floor_percent": 3.0
+      },
+      {
+        "max_hours": 48.0,
+        "floor_percent": 6.0
+      },
+      {
+        "max_hours": null,
+        "floor_percent": 10.0
+      }
+    ],
+    "sprint_floor_percent": 1.0,
+    "natural_sprint_hours": 18.0,
+    "direct_reset_sprint_max_hours": 48.0,
+    "surge_reset_delta_percent": 15.0,
+    "note": "二维动态额度预算：距周重置剩余小时动态放低底线（>48h 10% / 24~48h 6% / 12~24h 3% / <=12h 1%）；冲刺期（精确直接重置 <=48h 或临近自然重置 <=18h）底线降至 sprint_floor_percent；5h > 2% 硬门控不变。"
+  },
   "diy": {
     "quota_fields": {
       "neon_20x_weekly_min_remaining_percent": 10.0,

@@ -21,6 +21,64 @@ from quota_router import CONFIG_PATH, load_config
 
 
 OWNER_APPROVED_CHOICES = frozenset({"self-neon", "self-sol"})
+COMPLEXITY_LEVELS = ("low", "medium", "high")
+EXECUTION_CHOICES = ("dsh", "lite", "free", "helium", "auto", "self-neon", "self-sol")
+EXECUTION_DEFAULTS = {
+    "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "high"),
+    "lite": ("dsh", "nas/group/lite", "high"),
+    "free": ("dsh", "nas/group/free", "default"),
+    "helium": ("antigravity", "gemini-helium", "medium"),
+    "self-neon": ("antigravity", "gemini-4-neon", "high"),
+    "self-sol": ("codex", "nas/group/gpt-6-2-sol", "medium"),
+}
+
+
+def resolve_auto_choice(
+    snapshot: dict[str, Any] | None,
+    *,
+    complexity: str = "medium",
+) -> tuple[str, dict[str, Any]]:
+    """``--choice auto``：按实时 budget_tier 与 complexity 选执行档位（low->lite / medium->dsh / high->dsh+helium 提示）。"""
+    level = str(complexity or "medium").strip().lower()
+    if level not in COMPLEXITY_LEVELS:
+        level = "medium"
+    routing = (snapshot or {}).get("routing") or {}
+    decision = routing.get("decision") or {}
+    dynamic_budget = routing.get("dynamic_budget") or {}
+    provider = decision.get("provider")
+    tiers: dict[str, Any] = {}
+    for key in ("gemini-neon", "gpt-sol"):
+        row = dynamic_budget.get(key)
+        if isinstance(row, dict):
+            tiers[key] = row.get("budget_tier")
+    provider_tier = tiers.get(provider) if provider else None
+    info: dict[str, Any] = {
+        "complexity": level,
+        "provider": provider,
+        "provider_budget_tier": provider_tier,
+        "budget_tiers": tiers,
+        "helium_available": False,
+        "hint": None,
+    }
+
+    if level == "low":
+        choice, reason = "lite", "complexity_low_free_lite"
+    elif level == "high":
+        choice, reason = "dsh", "complexity_high_default_dsh"
+        helium_ok, _ = execution_choice_allowed("helium", snapshot)
+        if helium_ok:
+            info["helium_available"] = True
+            info["hint"] = "helium 可用：如需更高质量，可显式 --choice helium（共享 Neon 可用 AGY 额度）"
+    else:
+        budget_exhausted = provider in (None, "none") or provider_tier == "exhausted"
+        if budget_exhausted:
+            choice, reason = "lite", "budget_exhausted_fallback_free_lite"
+        else:
+            choice, reason = "dsh", "complexity_medium_default_dsh"
+
+    info["choice"] = choice
+    info["reason"] = reason
+    return choice, info
 
 
 def execution_choice_allowed(
@@ -95,8 +153,14 @@ def main() -> int:
     parser.add_argument("--config", default=str(CONFIG_PATH))
     parser.add_argument(
         "--choice",
-        choices=("dsh", "helium", "self-neon", "self-sol"),
+        choices=EXECUTION_CHOICES,
         help="Execution model choice (defaults to config.json -> dsh).",
+    )
+    parser.add_argument(
+        "--complexity",
+        choices=COMPLEXITY_LEVELS,
+        default="medium",
+        help="Task complexity for --choice auto: low->lite / medium->dsh / high->dsh(+helium hint).",
     )
     parser.add_argument("--owner-approved", action="store_true", help="Required for self-neon / self-sol.")
     parser.add_argument("--model")
@@ -109,10 +173,12 @@ def main() -> int:
     config = load_config(args.config)
     execution = config.get("diy", {}).get("layers", {}).get("execution", {})
     choice = args.choice or execution.get("default_choice") or "dsh"
-    if choice == "auto":
-        choice = "dsh"
 
-    snapshot = read_quota_snapshot(args.config) if choice == "helium" else None
+    snapshot = read_quota_snapshot(args.config) if choice in ("helium", "auto") else None
+    auto_info: dict[str, Any] | None = None
+    if choice == "auto":
+        choice, auto_info = resolve_auto_choice(snapshot, complexity=args.complexity)
+
     allowed, reason = execution_choice_allowed(
         choice,
         snapshot,
@@ -122,12 +188,7 @@ def main() -> int:
         raise SystemExit(f"执行选项不可用: {reason}")
 
     selected = execution.get("choices", {}).get(choice, {})
-    defaults = {
-        "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "high"),
-        "helium": ("antigravity", "gemini-helium", "medium"),
-        "self-neon": ("antigravity", "gemini-4-neon", "high"),
-        "self-sol": ("codex", "nas/group/gpt-6-2-sol", "medium"),
-    }[choice]
+    defaults = EXECUTION_DEFAULTS[choice]
     agent = selected.get("agent", defaults[0])
     model = args.model or selected.get("model", defaults[1])
     effort = args.effort or selected.get("effort", defaults[2])
@@ -174,6 +235,8 @@ def main() -> int:
                 "surface": "supervised_worker",
                 "auto_close_after_done": not args.keep_open,
                 "choice": choice,
+                "complexity": args.complexity,
+                "auto_resolution": auto_info,
                 "agent": agent,
                 "model": model,
                 "effort": effort,

@@ -125,10 +125,13 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(set(result["owner_decision_report"]["accounts"]), {"neon_20x", "gpt_pro"})
 
     def test_force_recommendation_prefers_more_remaining(self):
+        # 距重置 20h / 44h -> 动态底线分别为 3% / 6%（二维动态预算），故用 2% 与 5% 保持两条通道都不可用。
         result = self.decide([
             neon("main", "weekly", 2, reset_at="2026-12-22T01:00:00Z"),
-            sol("pro", "weekly", 9, reset_at="2026-12-23T01:00:00Z"),
+            sol("pro", "weekly", 5, reset_at="2026-12-23T01:00:00Z"),
         ])
+        self.assertEqual(result["dynamic_budget"]["gemini-neon"]["dynamic_floor"], 3.0)
+        self.assertEqual(result["dynamic_budget"]["gpt-sol"]["dynamic_floor"], 6.0)
         recommendation = result["owner_recommendations"]["force_recommendation"]
         self.assertEqual(recommendation["label"], "GPT Pro Sol")
         self.assertEqual(result["owner_recommendations"]["schedule_recommendation"]["run_at"], "2026-12-22T01:00:00Z")
@@ -222,6 +225,311 @@ class RouterTests(unittest.TestCase):
         self.assertIn("router", exempt)
         self.assertIn("hub", exempt)
         self.assertNotIn("Hub", CONFIG.get("analysis_chats", {}))
+
+
+class DynamicBudgetTests(unittest.TestCase):
+    NOW = "2026-12-21T04:50:00Z"
+
+    def budget(self, remaining, reset_at, sprint_signal=None, config=None):
+        return quota_router.compute_dynamic_budget(
+            remaining, reset_at, self.NOW, config or CONFIG, sprint_signal=sprint_signal
+        )
+
+    def test_floor_schedule_bands(self):
+        cases = [
+            ("2026-12-27T04:50:00Z", 144.0, 10.0, "floor_schedule"),  # >48h
+            ("2026-12-23T05:50:00Z", 49.0, 10.0, "floor_schedule"),
+            ("2026-12-23T04:50:00Z", 48.0, 6.0, "floor_schedule"),  # 24~48h 上界
+            ("2026-12-23T00:50:00Z", 44.0, 6.0, "floor_schedule"),
+            ("2026-12-22T04:50:00Z", 24.0, 3.0, "floor_schedule"),  # 12~24h 上界
+            ("2026-12-22T00:50:00Z", 20.0, 3.0, "floor_schedule"),
+            ("2026-12-21T22:50:00Z", 18.0, 1.0, "sprint"),  # 临近自然重置 <=18h
+            ("2026-12-21T16:50:00Z", 12.0, 1.0, "sprint"),
+            ("2026-12-21T07:50:00Z", 3.0, 1.0, "sprint"),
+        ]
+        for reset_at, hours, floor, source in cases:
+            out = self.budget(50.0, reset_at)
+            self.assertAlmostEqual(out["hours_to_reset"], hours, places=1)
+            self.assertEqual(out["dynamic_floor"], floor, reset_at)
+            self.assertEqual(out["floor_source"], source, reset_at)
+
+    def test_no_reset_at_falls_back_to_static_ten_percent(self):
+        out = self.budget(50.0, None)
+        self.assertEqual(out["dynamic_floor"], 10.0)
+        self.assertEqual(out["floor_source"], "static_fallback")
+        self.assertIsNone(out["hours_to_reset"])
+        self.assertEqual(out["budget_tier"], "abundant")
+
+    def test_budget_tiers_cover_five_levels(self):
+        far = "2026-12-27T04:50:00Z"  # 144h -> floor 10
+        mid = "2026-12-23T00:50:00Z"  # 44h -> floor 6
+        near = "2026-12-21T07:50:00Z"  # 3h -> sprint floor 1
+        self.assertEqual(self.budget(80.0, far)["budget_tier"], "abundant")
+        self.assertEqual(self.budget(12.0, far)["budget_tier"], "conserve")
+        self.assertEqual(self.budget(12.0, mid)["budget_tier"], "normal")
+        self.assertEqual(self.budget(5.0, mid)["budget_tier"], "exhausted")
+        self.assertEqual(self.budget(30.0, near)["budget_tier"], "sprint")
+        self.assertEqual(self.budget(None, far)["budget_tier"], "exhausted")
+
+    def test_sprint_signal_lowers_floor_and_marks_sprint_tier(self):
+        signal = {
+            "event_id": "reset-watch-161",
+            "provider": "gpt-sol",
+            "kind": "direct_reset",
+            "certainty": "confirmed_scheduled",
+            "time_precision": "exact",
+            "reset_at": "2026-12-25T04:50:00Z",  # 96h 后（超出 48h 冲刺窗）
+        }
+        out = self.budget(20.0, "2026-12-27T04:50:00Z", sprint_signal=signal)
+        # 精确直接重置时间更早 -> effective_reset_at 提前，但 >48h 不激活冲刺
+        self.assertEqual(out["effective_reset_at"], "2026-12-25T04:50:00Z")
+        self.assertAlmostEqual(out["hours_to_reset"], 96.0, places=1)
+        self.assertEqual(out["dynamic_floor"], 10.0)
+        self.assertFalse(out["sprint_active"])
+
+        in_window = dict(signal, reset_at="2026-12-22T04:50:00Z")  # 24h 后 -> 冲刺窗内
+        out2 = self.budget(20.0, "2026-12-27T04:50:00Z", sprint_signal=in_window)
+        self.assertTrue(out2["sprint_active"])
+        self.assertEqual(out2["sprint_provider"], "gpt-sol")
+        self.assertEqual(out2["dynamic_floor"], 1.0)
+        self.assertEqual(out2["budget_tier"], "sprint")
+
+
+class SprintRoutingTests(unittest.TestCase):
+    NOW = "2026-12-21T04:50:00Z"
+
+    def route(self, entries, reset_signals=None, now=None):
+        return quota_router.decide_route(entries, CONFIG, now=now or self.NOW, reset_signals=reset_signals)
+
+    @staticmethod
+    def _sprint_signal(provider="gpt-sol", reset_at="2026-12-21T08:50:00Z", **kw):
+        base = {
+            "event_id": "reset-watch-161",
+            "provider": provider,
+            "kind": "direct_reset",
+            "certainty": "confirmed_scheduled",
+            "time_precision": "exact",
+            "reset_at": reset_at,
+            "status": "active",
+        }
+        base.update(kw)
+        return base
+
+    def test_codex_exact_direct_reset_routes_to_sol_sprint_even_when_neon_has_more(self):
+        entries = [
+            neon("main", "weekly", 90, reset_at="2026-12-27T01:00:00Z"),
+            neon("main", "5h", 60, reset_at="2026-12-21T09:00:00Z"),
+            sol("pro", "weekly", 30, reset_at="2026-12-27T01:00:00Z"),
+            sol("pro", "5h", 40, reset_at="2026-12-21T09:00:00Z", account="codex/pro"),
+        ]
+        result = self.route(entries, reset_signals={"signals": {"reset-watch-161": self._sprint_signal()}})
+        self.assertEqual(result["decision"]["provider"], "gpt-sol")
+        self.assertEqual(result["decision"]["reason"], "sol_direct_reset_sprint")
+        self.assertTrue(result["decision"]["sprint_active"])
+        self.assertEqual(result["decision"]["sprint_provider"], "gpt-sol")
+        self.assertTrue(result["dynamic_budget"]["sprint_active"])
+        self.assertEqual(result["dynamic_budget"]["sprint_provider"], "gpt-sol")
+        self.assertEqual(result["dynamic_budget"]["gpt-sol"]["budget_tier"], "sprint")
+        self.assertEqual(result["dynamic_budget"]["gpt-sol"]["dynamic_floor"], 1.0)
+        self.assertEqual(result["dynamic_budget"]["sprint_event_id"], "reset-watch-161")
+
+    def test_sprint_still_blocked_by_5h_hard_gate(self):
+        entries = [
+            neon("main", "weekly", 90, reset_at="2026-12-27T01:00:00Z"),
+            neon("main", "5h", 60, reset_at="2026-12-21T09:00:00Z"),
+            sol("pro", "weekly", 30, reset_at="2026-12-27T01:00:00Z"),
+            sol("pro", "5h", 0.5, reset_at="2026-12-21T09:00:00Z", account="codex/pro"),
+        ]
+        result = self.route(entries, reset_signals=[self._sprint_signal()])
+        # 5h <= 2% 硬门控不可被冲刺绕过 -> 回落到常规优先级选 Neon
+        self.assertEqual(result["decision"]["provider"], "gemini-neon")
+        self.assertFalse(result["dynamic_budget"]["sprint_active"])
+
+    def test_completed_or_expired_signal_does_not_sprint_and_returns_to_neon(self):
+        entries = [
+            neon("main", "weekly", 60, reset_at="2026-12-27T01:00:00Z"),
+            neon("main", "5h", 60, reset_at="2026-12-21T09:00:00Z"),
+            sol("pro", "weekly", 30, reset_at="2026-12-27T01:00:00Z"),
+        ]
+        completed = self._sprint_signal(certainty="completed", time_precision="none", reset_at=None)
+        result = self.route(entries, reset_signals=[completed])
+        self.assertEqual(result["decision"]["provider"], "gemini-neon")
+        self.assertEqual(result["decision"]["reason"], "neon_main_available")
+        self.assertFalse(result["dynamic_budget"]["sprint_active"])
+
+        # 精确时间已过（now >= reset_at）-> 也不冲刺
+        past = self._sprint_signal(reset_at="2026-12-21T04:00:00Z")
+        result2 = self.route(entries, reset_signals=[past])
+        self.assertEqual(result2["decision"]["provider"], "gemini-neon")
+        self.assertFalse(result2["dynamic_budget"]["sprint_active"])
+
+    def test_gemini_exact_direct_reset_sprints_neon(self):
+        entries = [
+            neon("main", "weekly", 4, reset_at="2026-12-27T01:00:00Z"),
+            neon("main", "5h", 50, reset_at="2026-12-21T09:00:00Z"),
+            sol("pro", "weekly", 80, reset_at="2026-12-27T01:00:00Z"),
+        ]
+        result = self.route(entries, reset_signals=[self._sprint_signal(provider="gemini-neon", reset_at="2026-12-21T08:50:00Z")])
+        self.assertEqual(result["decision"]["provider"], "gemini-neon")
+        self.assertEqual(result["decision"]["reason"], "neon_direct_reset_sprint")
+        self.assertTrue(result["decision"]["sprint_active"])
+        self.assertEqual(result["decision"]["sprint_provider"], "gemini-neon")
+
+    def test_reset_card_and_possible_signals_never_route_or_sprint(self):
+        entries = [
+            neon("main", "weekly", 60, reset_at="2026-12-27T01:00:00Z"),
+            neon("main", "5h", 60, reset_at="2026-12-21T09:00:00Z"),
+            sol("pro", "weekly", 30, reset_at="2026-12-27T01:00:00Z"),
+        ]
+        card = self._sprint_signal(kind="reset_card")
+        possible = self._sprint_signal(certainty="possible", event_id="reset-watch-162")
+        result = self.route(entries, reset_signals=[card, possible])
+        self.assertEqual(result["decision"]["provider"], "gemini-neon")
+        self.assertEqual(result["decision"]["reason"], "neon_main_available")
+        self.assertFalse(result["dynamic_budget"]["sprint_active"])
+        self.assertEqual(result["dynamic_budget"]["sprint_signals"], [])
+
+    def test_dynamic_floor_allows_low_remaining_close_to_reset(self):
+        # 距周重置 20h -> Neon 底线 3%：4% 也能路由到 Neon
+        entries = [
+            neon("main", "weekly", 4, reset_at="2026-12-22T00:50:00Z"),
+            neon("main", "5h", 50, reset_at="2026-12-21T09:00:00Z"),
+        ]
+        result = self.route(entries)
+        self.assertEqual(result["decision"]["provider"], "gemini-neon")
+        self.assertEqual(result["dynamic_budget"]["gemini-neon"]["dynamic_floor"], 3.0)
+        self.assertEqual(result["threshold_percent"], 3.0)
+
+    def test_sol_dynamic_floor_used_for_eligibility(self):
+        entries = [
+            neon("main", "weekly", 1, reset_at="2026-12-27T01:00:00Z"),
+            neon("main", "5h", 50, reset_at="2026-12-21T09:00:00Z"),
+            sol("pro", "weekly", 7, reset_at="2026-12-23T00:50:00Z"),  # 44h -> floor 6
+        ]
+        result = self.route(entries)
+        self.assertEqual(result["decision"]["provider"], "gpt-sol")
+        self.assertEqual(result["dynamic_budget"]["gpt-sol"]["dynamic_floor"], 6.0)
+
+    def test_routing_without_reset_signals_matches_legacy_signature(self):
+        result = quota_router.decide_route(
+            [neon("main", "weekly", 50), neon("main", "5h", 50)], CONFIG, now=self.NOW
+        )
+        self.assertEqual(result["decision"]["provider"], "gemini-neon")
+        self.assertIn("dynamic_budget", result)
+
+
+class QuotaSurgeTests(unittest.TestCase):
+    def test_surge_threshold_is_fifteen_percent(self):
+        prev = {"providers": {"gpt-sol": {"remaining_percent": 20.0}, "gemini-neon": {"remaining_percent": 10.0}}}
+        cur = {"gpt-sol": {"remaining_percent": 35.0}, "gemini-neon": {"remaining_percent": 24.9}}
+        surges = collect_quota.detect_quota_surges(cur, prev, CONFIG, detected_at="2026-12-22T16:00:00Z")
+        self.assertEqual(len(surges), 1)
+        self.assertEqual(surges[0]["provider"], "gpt-sol")
+        self.assertEqual(surges[0]["previous_percent"], 20.0)
+        self.assertEqual(surges[0]["current_percent"], 35.0)
+        self.assertEqual(surges[0]["delta_percent"], 15.0)
+        self.assertEqual(surges[0]["detected_at"], "2026-12-22T16:00:00Z")
+
+    def test_surge_end_to_end_against_last_snapshot_file(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = {
+                "captured_at": "2026-12-22T15:00:00Z",
+                "providers": {"gpt-sol": {"remaining_percent": 10.0}, "gemini-neon": {"remaining_percent": 0.0}},
+            }
+            (Path(tmp) / "last-quota-snapshot.json").write_text(
+                json.dumps(snapshot, ensure_ascii=False), encoding="utf-8"
+            )
+            first = collect_quota.collect(CONFIG, offline_dir=str(FIXTURES), state_dir=tmp)
+            surges = {s["provider"]: s for s in first["quota_surges"]}
+            self.assertIn("gpt-sol", surges)  # fixture 51% - 10% = 41%
+            self.assertAlmostEqual(surges["gpt-sol"]["delta_percent"], 41.0, places=1)
+            # 快照已更新 -> 第二次采集不再报突增
+            second = collect_quota.collect(CONFIG, offline_dir=str(FIXTURES), state_dir=tmp)
+            self.assertEqual(second["quota_surges"], [])
+
+    def test_collect_reads_reset_signals_store_for_routing(self):
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+
+        reset_at = (datetime.now(timezone.utc) + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        sprint_signal = {
+            "event_id": "reset-watch-161",
+            "provider": "gpt-sol",
+            "kind": "direct_reset",
+            "certainty": "confirmed_scheduled",
+            "time_precision": "exact",
+            "reset_at": reset_at,
+            "status": "active",
+            "summary": "test",
+        }
+        store = {"schema_version": 1, "updated_at": "2026-12-22T16:00:00Z", "signals": {"reset-watch-161": sprint_signal}}
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "reset-signals.json").write_text(json.dumps(store), encoding="utf-8")
+            result = collect_quota.collect(CONFIG, offline_dir=str(FIXTURES), state_dir=tmp)
+        self.assertTrue(result["reset_signals"]["loaded"])
+        self.assertEqual(len(result["reset_signals"]["active_sprints"]), 1)
+        self.assertEqual(result["routing"]["decision"]["reason"], "sol_direct_reset_sprint")
+        self.assertEqual(result["routing"]["dynamic_budget"]["sprint_provider"], "gpt-sol")
+
+
+class DispatchExecutionChoiceTests(unittest.TestCase):
+    SNAPSHOT = {
+        "routing": {
+            "decision": {"provider": "gpt-sol"},
+            "dynamic_budget": {
+                "gemini-neon": {"budget_tier": "normal"},
+                "gpt-sol": {"budget_tier": "normal"},
+            },
+        }
+    }
+
+    def test_lite_and_free_choices_are_always_allowed_without_owner_approval(self):
+        for choice in ("lite", "free"):
+            allowed, _ = dispatch_execution.execution_choice_allowed(choice, None)
+            self.assertTrue(allowed, choice)
+            self.assertIn(choice, dispatch_execution.EXECUTION_DEFAULTS)
+
+    def test_auto_choice_maps_complexity(self):
+        self.assertEqual(dispatch_execution.resolve_auto_choice(self.SNAPSHOT, complexity="low")[0], "lite")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(self.SNAPSHOT, complexity="medium")[0], "dsh")
+        choice, info = dispatch_execution.resolve_auto_choice(self.SNAPSHOT, complexity="high")
+        self.assertEqual(choice, "dsh")
+        self.assertFalse(info["helium_available"])
+
+    def test_auto_high_hints_helium_when_neon_is_eligible(self):
+        snapshot = {
+            "routing": {
+                "decision": {"provider": "gemini-neon"},
+                "dynamic_budget": {"gemini-neon": {"budget_tier": "normal"}, "gpt-sol": {"budget_tier": "normal"}},
+            }
+        }
+        choice, info = dispatch_execution.resolve_auto_choice(snapshot, complexity="high")
+        self.assertEqual(choice, "dsh")
+        self.assertTrue(info["helium_available"])
+        self.assertIn("helium", info["hint"])
+
+    def test_auto_medium_falls_back_to_free_lite_when_budget_exhausted(self):
+        snapshot = {
+            "routing": {
+                "decision": {"provider": "gpt-sol"},
+                "dynamic_budget": {"gpt-sol": {"budget_tier": "exhausted"}},
+            }
+        }
+        choice, info = dispatch_execution.resolve_auto_choice(snapshot, complexity="medium")
+        self.assertEqual(choice, "lite")
+        self.assertEqual(info["reason"], "budget_exhausted_fallback_free_lite")
+
+        no_route = {"routing": {"decision": {"provider": "none", "status": "owner_decision_required"}}}
+        self.assertEqual(dispatch_execution.resolve_auto_choice(no_route, complexity="medium")[0], "lite")
+
+    def test_self_choices_still_require_owner_approval(self):
+        allowed, reason = dispatch_execution.execution_choice_allowed("self-sol", self.SNAPSHOT)
+        self.assertFalse(allowed)
+        self.assertIn("owner_approval", reason)
+        allowed, _ = dispatch_execution.execution_choice_allowed("self-sol", self.SNAPSHOT, owner_approved=True)
+        self.assertTrue(allowed)
 
 
 if __name__ == "__main__":

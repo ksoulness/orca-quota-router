@@ -5,6 +5,8 @@ __pycache__/
 config.json
 out/*-live.json
 out/*-state.json
+out/reset-signals.json
+out/last-quota-snapshot.json
 !out/.gitkeep
 orca-plugin/.orca/
 .venv/

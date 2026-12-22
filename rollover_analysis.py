@@ -265,10 +265,11 @@ def collect_context_levels(
         for x in (config.get("three_layer_exempt_bots") or [])
         if str(x).strip()
     }
+    # 三层豁免 Bot（Router / Hub）只免 L2 固定分析聊，L1 Home Chat 一样纳入水位采集与自动换卷。
     home_only_bots = [
         str(x).strip()
         for x in (config.get("three_layer_exempt_bots") or [])
-        if str(x).strip() and str(x).strip().lower() != "router"
+        if str(x).strip()
     ]
     bot_names = (
         [bot_filter]

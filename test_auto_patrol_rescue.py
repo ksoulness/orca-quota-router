@@ -1,7 +1,10 @@
+import copy
 import unittest
+from datetime import datetime, timezone
 
 import auto_patrol_rescue
 import quota_router
+import reset_signals as rs
 
 
 class AutoPatrolRescueTests(unittest.TestCase):
@@ -91,6 +94,252 @@ class AutoPatrolRescueTests(unittest.TestCase):
         self.assertEqual(len(res["auto_switchable"]), 1)
         self.assertEqual(res["auto_switchable"][0]["to_preset"], "sol")
         self.assertIn("5h", res["auto_switchable"][0]["reason"])
+
+
+def _healthy_entries():
+    return [
+        {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 80.0, "status": "ok", "account_role": "main"},
+        {"provider": "gemini-neon", "window": "5h", "remaining_percent": 60.0, "status": "ok", "account_role": "main"},
+        {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 60.0, "status": "active"},
+    ]
+
+
+class ResetSignalPatrolTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = copy.deepcopy(quota_router.load_config())
+        self.cfg["analysis_chats"] = {
+            "Win": {"session_id": "s-win", "title": "0.🧭主控：分析与规划，Neon"}
+        }
+        self.chats = {
+            "chats": [
+                {
+                    "bot": "Win",
+                    "session_id": "s-win",
+                    "title": "0.🧭主控",
+                    "family": "gemini",
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon",
+                    "model_short": "gemini-4-neon",
+                    "busy": False,
+                }
+            ]
+        }
+
+    def quota(self, decision, dynamic_budget=None, surges=None):
+        return {
+            "routing": {"decision": decision, "dynamic_budget": dynamic_budget or {}},
+            "entries": _healthy_entries(),
+            "quota_surges": surges or [],
+        }
+
+    def test_reset_card_and_possible_signals_stay_silent_zero_token(self):
+        store = rs.empty_store()
+        rs.record_signal(
+            store,
+            {
+                "event_id": "reset-watch-163",
+                "provider": "gpt-sol",
+                "kind": "reset_card",
+                "certainty": "confirmed_scheduled",
+                "time_precision": "exact",
+                "reset_at": "2099-01-01T00:00:00Z",
+            },
+            now="2026-12-22T16:00:00Z",
+        )
+        rs.record_signal(
+            store,
+            {
+                "event_id": "reset-watch-164",
+                "provider": "gpt-sol",
+                "kind": "direct_reset",
+                "certainty": "possible",
+                "time_precision": "none",
+            },
+            now="2026-12-22T16:00:00Z",
+        )
+        res = auto_patrol_rescue.classify_patrol(
+            quota=self.quota({"status": "ok", "provider": "gemini-neon"}, {"sprint_active": False}),
+            supervise={"issues": []},
+            model_chats=self.chats,
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=self.cfg,
+            reset_signals=store,
+        )
+        self.assertFalse(res["has_action"], "重置卡/可能重置绝不能触发 precheck exit 0")
+        self.assertEqual([x for x in res["needs_owner_items"] if x["category"] == "reset_notify_owner"], [])
+        self.assertEqual(res["auto_switchable"], [])
+
+    def test_notify_owner_signal_enters_needs_owner_with_options(self):
+        store = rs.empty_store()
+        rs.record_signal(
+            store,
+            {
+                "event_id": "reset-watch-165",
+                "provider": "gpt-sol",
+                "kind": "direct_reset",
+                "certainty": "confirmed_scheduled",
+                "time_precision": "estimated",
+                "reset_at": "2026-12-24T02:00:00Z",
+                "summary": "已确认直接重置，约 12-24 10:00",
+            },
+            now="2026-12-22T16:00:00Z",
+        )
+        res = auto_patrol_rescue.classify_patrol(
+            quota=self.quota({"status": "ok", "provider": "gemini-neon"}, {"sprint_active": False}),
+            supervise={"issues": []},
+            model_chats=self.chats,
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=self.cfg,
+            reset_signals=store,
+        )
+        self.assertTrue(res["has_action"])
+        items = [x for x in res["needs_owner_items"] if x["category"] == "reset_notify_owner"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["event_id"], "reset-watch-165")
+        self.assertIn("立刻切 Sol 冲刺", items[0]["options"])
+        self.assertIn("按原计划等待", items[0]["options"])
+        self.assertEqual(res["auto_switchable"], [], "未给精确时间时绝不自动冲刺/切模型")
+
+    def test_sprint_switches_idle_analysis_chat_to_sprint_provider(self):
+        quota = self.quota(
+            {
+                "status": "ok",
+                "provider": "gpt-sol",
+                "reason": "sol_direct_reset_sprint",
+                "sprint_active": True,
+                "sprint_provider": "gpt-sol",
+            },
+            {
+                "sprint_active": True,
+                "sprint_provider": "gpt-sol",
+                "sprint_reset_at": "2026-12-22T20:00:00Z",
+                "sprint_event_id": "reset-watch-161",
+            },
+        )
+        res = auto_patrol_rescue.classify_patrol(
+            quota=quota,
+            supervise={"issues": []},
+            model_chats=self.chats,
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=self.cfg,
+            reset_signals=rs.empty_store(),
+        )
+        self.assertTrue(res["has_action"])
+        self.assertTrue(res["sprint_active"])
+        sprint_items = [x for x in res["auto_switchable"] if x.get("sprint")]
+        self.assertEqual(len(sprint_items), 1)
+        self.assertEqual(sprint_items[0]["to_preset"], "sol")
+        self.assertEqual(sprint_items[0]["session_id"], "s-win")
+        self.assertEqual(sprint_items[0]["from_family"], "gemini")
+        self.assertEqual(sprint_items[0]["sprint_event_id"], "reset-watch-161")
+
+    def test_busy_analysis_chat_is_not_sprint_switched(self):
+        chats = {"chats": [dict(self.chats["chats"][0], busy=True)]}
+        quota = self.quota(
+            {"status": "ok", "provider": "gpt-sol", "sprint_active": True, "sprint_provider": "gpt-sol"},
+            {"sprint_active": True, "sprint_provider": "gpt-sol", "sprint_event_id": "reset-watch-161"},
+        )
+        res = auto_patrol_rescue.classify_patrol(
+            quota=quota,
+            supervise={"issues": []},
+            model_chats=chats,
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=self.cfg,
+            reset_signals=rs.empty_store(),
+        )
+        self.assertEqual([x for x in res["auto_switchable"] if x.get("sprint")], [])
+
+    def test_sprint_ended_restores_chat_when_main_channel_is_the_other_provider(self):
+        quota = self.quota(
+            {"status": "ok", "provider": "gemini-neon", "reason": "neon_main_available", "sprint_active": False},
+            {"sprint_active": False},
+        )
+        sprint_chats = {
+            "chats": [
+                {
+                    "bot": "Win",
+                    "session_id": "s-win",
+                    "title": "0.🧭主控",
+                    "family": "gpt",
+                    "agent": "codex",
+                    "model": "gpt-5-sol",
+                    "model_short": "gpt-sol",
+                    "busy": False,
+                }
+            ]
+        }
+        res = auto_patrol_rescue.classify_patrol(
+            quota=quota,
+            supervise={"issues": []},
+            model_chats=sprint_chats,
+            failed_queues={"chats": []},
+            state={"rescued": {}, "sprint_switched": {"s-win": {"bot": "Win", "to_preset": "sol"}}},
+            config=self.cfg,
+            reset_signals=rs.empty_store(),
+        )
+        restore_items = [x for x in res["auto_switchable"] if x.get("restore_sprint")]
+        self.assertEqual(len(restore_items), 1)
+        self.assertEqual(restore_items[0]["to_preset"], "neon")
+        self.assertEqual(restore_items[0]["session_id"], "s-win")
+
+    def test_chat_already_on_normal_main_channel_just_clears_sprint_switched(self):
+        quota = self.quota(
+            {"status": "ok", "provider": "gemini-neon", "reason": "neon_main_available", "sprint_active": False},
+            {"sprint_active": False},
+        )
+        state = {"rescued": {}, "sprint_switched": {"s-win": {"bot": "Win", "to_preset": "sol"}}}
+        res = auto_patrol_rescue.classify_patrol(
+            quota=quota,
+            supervise={"issues": []},
+            model_chats=self.chats,  # 仍在 gemini 家族 == 常规主力
+            failed_queues={"chats": []},
+            state=state,
+            config=self.cfg,
+            reset_signals=rs.empty_store(),
+        )
+        self.assertEqual([x for x in res["auto_switchable"] if x.get("restore_sprint")], [])
+        self.assertNotIn("s-win", state["sprint_switched"])
+
+    def test_quota_surge_clears_rescue_cooldown_for_that_provider(self):
+        chats = {
+            "chats": [
+                {
+                    "bot": "Alpha",
+                    "session_id": "s-gpt",
+                    "title": "Home",
+                    "family": "gpt",
+                    "agent": "codex",
+                    "model": "gpt-5-sol",
+                    "model_short": "gpt-sol",
+                    "busy": False,
+                }
+            ]
+        }
+        state = {"rescued": {"s-gpt": {"at": "2026-12-22T15:30:00Z", "action": "switch:neon"}}}
+        surge = {
+            "provider": "gpt-sol",
+            "previous_percent": 10.0,
+            "current_percent": 40.0,
+            "delta_percent": 30.0,
+            "detected_at": "2026-12-22T16:00:00Z",
+        }
+        res = auto_patrol_rescue.classify_patrol(
+            quota=self.quota({"status": "ok", "provider": "gpt-sol"}, {"sprint_active": False}, surges=[surge]),
+            supervise={"issues": []},
+            model_chats=chats,
+            failed_queues={"chats": []},
+            state=state,
+            config=dict(self.cfg, analysis_chats={}),
+            reset_signals=rs.empty_store(),
+            now=datetime(2026, 12, 22, 16, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(res["cleared_cooldown_sessions"], ["s-gpt"])
+        self.assertNotIn("s-gpt", state["rescued"])
+        self.assertEqual([s["provider"] for s in res["quota_surges"]], ["gpt-sol"])
 
 
 if __name__ == "__main__":
