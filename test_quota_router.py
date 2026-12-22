@@ -597,5 +597,170 @@ class BinaryResolutionTests(unittest.TestCase):
             self.assertEqual([str(p) for p in quota_router._agy_candidate_paths()], [])
 
 
+class Wb2apiSummaryTests(unittest.TestCase):
+    def test_summarize_excludes_disabled_accounts(self):
+        payload = {
+            "total": 3,
+            "healthy": 1,
+            "cooling": 1,
+            "disabled": 1,
+            "sticky_sessions": 4,
+            "accounts": [
+                {"credits": 100.0, "credits_total": 400.0, "disabled": False},
+                {"credits": 50.5, "credits_total": 200.0, "disabled": False},
+                {"credits": 999.0, "credits_total": 999.0, "disabled": True},
+            ],
+        }
+        out = quota_router.summarize_wb2api_overview(payload, read_at="2026-12-22T17:00:00Z")
+        self.assertEqual(out["status"], "ok")
+        self.assertEqual(out["credits_remaining"], 150.5)
+        self.assertEqual(out["credits_total"], 600.0)
+        self.assertEqual(out["remaining_percent"], 25.1)
+        self.assertEqual(out["total_accounts"], 3)
+        self.assertEqual(out["healthy_accounts"], 1)
+        self.assertEqual(out["cooling_accounts"], 1)
+        self.assertEqual(out["disabled_accounts"], 1)
+        self.assertEqual(out["sticky_sessions"], 4)
+        self.assertEqual(out["read_at"], "2026-12-22T17:00:00Z")
+        self.assertNotIn("api_key", json.dumps(out))
+
+    def test_summarize_accepts_numbers_only_payload(self):
+        out = quota_router.summarize_wb2api_overview(
+            {
+                "credits_remaining": 23532,
+                "credits_total": 111956,
+                "remaining_percent": None,
+                "total_accounts": 43,
+                "healthy_accounts": 36,
+                "cooling_accounts": 5,
+                "disabled_accounts": 2,
+                "sticky_sessions": 21,
+            }
+        )
+        self.assertEqual(out["status"], "ok")
+        self.assertEqual(out["credits_remaining"], 23532.0)
+        self.assertEqual(out["credits_total"], 111956.0)
+        self.assertEqual(out["remaining_percent"], 21.0)
+        self.assertEqual(out["healthy_accounts"], 36)
+
+    def test_summarize_invalid_payload_is_error(self):
+        self.assertEqual(quota_router.summarize_wb2api_overview({"foo": "bar"})["status"], "error")
+        self.assertEqual(quota_router.summarize_wb2api_overview(None)["status"], "error")
+        self.assertEqual(quota_router.summarize_wb2api_overview("nope")["status"], "error")
+
+    def test_wb2api_disabled_never_calls_ssh_and_keeps_three_sources(self):
+        cfg = json.loads(json.dumps(CONFIG))
+        cfg["wb2api"] = {"enabled": False, "ssh_host": "linux"}
+        with mock.patch.object(
+            collect_quota, "_run_json", side_effect=AssertionError("no live call expected")
+        ):
+            res = collect_quota.collect(cfg, offline_dir=str(FIXTURES))
+        self.assertEqual(res["wb2api"], {"enabled": False, "status": "disabled"})
+        self.assertEqual(len(res["sources"]), 3)
+
+    def test_wb2api_fixture_aggregates_and_never_changes_routing(self):
+        import tempfile
+
+        payload = {
+            "total": 43,
+            "healthy": 36,
+            "cooling": 5,
+            "disabled": 2,
+            "sticky_sessions": 21,
+            "accounts": [
+                {"credits": 20000, "credits_total": 100000, "disabled": False},
+                {"credits": 3532, "credits_total": 11956, "disabled": False},
+                {"credits": 777, "credits_total": 777, "disabled": True},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "wb2api_overview.json"
+            fixture.write_text(json.dumps(payload), encoding="utf-8")
+            with mock.patch.object(
+                collect_quota, "_run_json", side_effect=AssertionError("no live call expected")
+            ):
+                res = collect_quota.collect(
+                    CONFIG, offline_dir=str(FIXTURES), wb2api_json=str(fixture), state_dir=None
+                )
+        self.assertTrue(res["wb2api"]["enabled"])
+        self.assertEqual(res["wb2api"]["status"], "ok")
+        self.assertEqual(res["wb2api"]["credits_remaining"], 23532.0)
+        self.assertEqual(res["wb2api"]["credits_total"], 111956.0)
+        self.assertEqual(res["wb2api"]["remaining_percent"], 21.0)
+        self.assertEqual(res["wb2api"]["total_accounts"], 43)
+        self.assertEqual(res["wb2api"]["disabled_accounts"], 2)
+        self.assertEqual(len(res["sources"]), 4)
+        # fixture 基线路由决策不受 wb2api 影响
+        self.assertEqual(res["routing"]["decision"]["provider"], "gpt-sol")
+
+    def test_wb2api_failure_does_not_break_routing(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "wb2api_overview.json"
+            bad.write_text("{not json", encoding="utf-8")
+            res = collect_quota.collect(
+                CONFIG, offline_dir=str(FIXTURES), wb2api_json=str(bad), state_dir=None
+            )
+        self.assertEqual(res["wb2api"]["status"], "error")
+        self.assertEqual(res["routing"]["decision"]["provider"], "gpt-sol")
+
+    def test_build_wb2api_remote_argv_is_base64_safe(self):
+        argv = collect_quota.build_wb2api_remote_argv(
+            "ssh.exe",
+            {
+                "ssh_host": "linux",
+                "ssh_connect_timeout_seconds": 8,
+                "config_path": "/opt/x/conf/config.json",
+                "overview_url": "http://127.0.0.1:17863/panel/api/overview",
+            },
+        )
+        self.assertEqual(argv[0], "ssh.exe")
+        self.assertIn("ConnectTimeout=8", argv)
+        self.assertEqual(argv[-2], "linux")
+        code = argv[-1]
+        self.assertTrue(code.startswith('sudo -n python3 -c "import base64;exec(base64.b64decode(\''), code[:70])
+        self.assertTrue(code.endswith("'))\""))
+        self.assertNotIn("api_key", code, "脚本本体也要 base64，命令行不出现任何查询串明文")
+        plain = collect_quota.build_wb2api_remote_argv("ssh.exe", {"ssh_host": "h"}, use_sudo=False)
+        self.assertTrue(plain[-1].startswith('python3 -c "import base64;'))
+
+
+class DynamicBudgetGptHoursTests(unittest.TestCase):
+    def test_gpt_hours_to_reset_present_even_when_neon_is_chosen(self):
+        entries = [
+            neon("main", "weekly", 80, reset_at="2026-12-27T01:00:00Z"),
+            neon("main", "5h", 50, reset_at="2026-12-27T01:00:00Z"),
+            sol("pro", "weekly", 7, reset_at="2026-12-27T01:00:00Z"),
+        ]
+        result = quota_router.decide_route(entries, CONFIG, now="2026-12-22T17:00:00Z")
+        self.assertEqual(result["decision"]["provider"], "gemini-neon")
+        gpt = result["dynamic_budget"]["gpt-sol"]
+        self.assertIsNotNone(gpt["hours_to_reset"], "GPT 距重置不能再是空（面板显示 —）")
+        self.assertAlmostEqual(gpt["hours_to_reset"], 104.0, places=1)
+        self.assertEqual(gpt["effective_reset_at"], "2026-12-27T01:00:00Z")
+        self.assertEqual(gpt["budget_tier"], "exhausted")
+
+    def test_sprint_route_also_keeps_gpt_hours_to_reset(self):
+        entries = [
+            neon("main", "weekly", 80, reset_at="2026-12-27T01:00:00Z"),
+            neon("main", "5h", 50, reset_at="2026-12-27T01:00:00Z"),
+            sol("pro", "weekly", 30, reset_at="2026-12-26T22:00:00Z"),
+        ]
+        signal = {
+            "event_id": "reset-watch-167",
+            "provider": "gemini-neon",
+            "kind": "direct_reset",
+            "certainty": "confirmed_scheduled",
+            "time_precision": "exact",
+            "reset_at": "2026-12-22T20:00:00Z",
+            "status": "active",
+        }
+        result = quota_router.decide_route(entries, CONFIG, now="2026-12-22T17:00:00Z", reset_signals=[signal])
+        self.assertEqual(result["decision"]["provider"], "gemini-neon")
+        self.assertTrue(result["dynamic_budget"]["sprint_active"])
+        self.assertIsNotNone(result["dynamic_budget"]["gpt-sol"]["hours_to_reset"])
+
+
 if __name__ == "__main__":
     unittest.main()

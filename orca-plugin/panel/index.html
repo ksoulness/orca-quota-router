@@ -766,6 +766,41 @@
         host.innerHTML = html
       }
 
+      function formatCredits(n) {
+        const v = Number(n)
+        if (!Number.isFinite(v)) return '—'
+        return Math.round(v).toLocaleString('en-US')
+      }
+
+      function renderWb2apiRow(list, wb) {
+        const div = document.createElement('div')
+        const ok = wb.status === 'ok'
+        if (!ok) {
+          div.className = 'quota-item'
+          div.innerHTML = `
+            <div>
+              <div><strong>wb2api · 积分</strong></div>
+              <div class="muted">不可用（${wb.error || wb.status || 'error'}）</div>
+            </div>
+            <div class="quota-pct" style="color: var(--muted)">—</div>
+          `
+          list.appendChild(div)
+          return
+        }
+        const pct = wb.remaining_percent !== null && wb.remaining_percent !== undefined ? Number(wb.remaining_percent) : null
+        const low = pct !== null && pct < 15
+        const sub = `可用 ${wb.healthy_accounts ?? '—'}/${wb.total_accounts ?? '—'} · 冷却 ${wb.cooling_accounts ?? 0} · 禁用 ${wb.disabled_accounts ?? 0}（不含已禁用）`
+        div.className = 'quota-item'
+        div.innerHTML = `
+          <div>
+            <div><strong>wb2api · 积分</strong></div>
+            <div class="muted">${sub}</div>
+          </div>
+          <div class="quota-pct ${low ? 'zero' : ''}">${formatCredits(wb.credits_remaining)} / ${formatCredits(wb.credits_total)}${pct !== null ? ` <span class="muted">${pct}%</span>` : ''}</div>
+        `
+        list.appendChild(div)
+      }
+
       function render(state) {
         currentState = state
         const quota = state?.quota
@@ -824,6 +859,7 @@
         const shortMin = Number(rp.short_window_min_remaining_percent ?? 2)
         const gptTotal = entries.filter((e) => e.provider === 'gpt-sol').length
         let gptIdx = 0
+        let wb2apiShown = false
         for (const e of entries) {
           const div = document.createElement('div')
           const rem = e.remaining_percent !== null && e.remaining_percent !== undefined ? Number(e.remaining_percent) : null
@@ -849,6 +885,13 @@
             <div class="quota-pct ${breached ? 'zero' : ''}">${formatPct(e.remaining_percent)}</div>
           `
           list.appendChild(div)
+          if (e.provider === 'gpt-sol' && e.window === 'weekly' && e.plan === 'pro' && !wb2apiShown) {
+            const wb = quota?.wb2api
+            if (wb && wb.enabled !== false) {
+              renderWb2apiRow(list, wb)
+              wb2apiShown = true
+            }
+          }
         }
 
         // Config DIY fields

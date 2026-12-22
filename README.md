@@ -281,8 +281,14 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
 ### 4. nudge 的发送身份（`--from`）与静默收尾
 
 - 插件后台（`worker.mjs`）没有 `ORCA_AGENT_SESSION_ID` / `ORCA_TERMINAL_HANDLE`，`orca orchestration send` 不显式给 `--from` 会报 `no_active_sender_terminal`。
-- `nudge_bot_rollover()` 在无 orchestration 身份时按候选链依次尝试 `--from`（只有发件人身份被 Orca 拒绝才换下一个）：`config.auto_rollover.sender_run_id`（`run:<id>`，durable 邮箱、业务 Bot 的 `reply` 可成功）→ `orca_session_id:<Router Home chat id>`（首选，但 Orca 当前会以 `session_caller_chat_not_declarable` 拒收，自动跳级；`target == sender_bot` 自发时跳过）→ `bot:<sender_bot>` 兜底（`bot:` 发件人业务 Bot 回执可能报 `terminal_not_found`，nudge 正文已写明忽略）。环境变量 `QUOTA_ROUTER_SENDER_BOT` / `QUOTA_ROUTER_SENDER_RUN` / `QUOTA_ROUTER_SENDER_HANDLE` 可覆盖；有 session env 时不传 `--from`。
-- 换卷 nudge 三类正文（`home` / `analysis` / `branch`）统一写明：本提醒是后台例行上下文保洁，完成后先 `orca orchestration reply --id <原消息ID> --body '已完成换卷'` 关掉 handoff，回执若报 `terminal_not_found` 忽略不重试，**最终回复直接输出 `NO_REPLY`**，不要在主聊天向主人播报换卷详情（仅换卷失败或存在待拍板阻塞项才提醒主人）。
+- `nudge_bot_rollover()` 在无 orchestration 身份时传 `--from bot:<sender_bot>`（`config.auto_rollover.sender_bot`，默认 `Router`；环境变量 `QUOTA_ROUTER_SENDER_BOT` 覆盖），有 session env 时不传；Orca 目前拒收 `--from orca_session_id:<chat>`（`session_caller_chat_not_declarable`），而 `bot:` 发件人没有回执终端（业务 Bot 的 `orca orchestration reply` 会报 `terminal_not_found`）。
+- 因此三类换卷 nudge 正文（`home` / `analysis` / `branch`）统一写明：本提醒来自插件后台 headless 发件人、**请勿调用 `orca orchestration reply`**（只会报 `terminal_not_found`），直接按 SOP 完成换卷后**最终回复 `NO_REPLY`** 静默收尾，仅当换卷失败或存在待拍板阻塞项时才在主聊天提醒主人。
+
+### 5. wb2api 积分显示 + `GPT 距重置` 修复
+
+- `config.json -> wb2api`（`enabled` / `ssh_host` / `ssh_connect_timeout_seconds` / `config_path` / `overview_url`）；`collect_quota.py` 在启用且 `ssh_host` 非空时把 wb2api 采集并进线程池，并行跑 `ssh … sudo -n python3 -c <base64 聚合脚本>`（远端读 `config_path` 的 `api_key` → 调 `overview_url` → **只回传脱敏汇总数字**，绝不回传 `api_key`/`nickname`/`uid`），`quota_router.summarize_wb2api_overview()` 纯聚合 `credits_remaining / credits_total / remaining_percent / total_accounts / healthy_accounts / cooling_accounts / disabled_accounts / sticky_sessions`（禁用账号不计入），写进 `unified-quota-live.json` 顶层 `wb2api`；未启用 / 失败绝不影响 Gemini·GPT 路由决策。
+- 插件面板在 `GPT · 周` 行正下方新增同风格 `wb2api · 积分` 行（副标题 `可用 36/43 · 冷却 5 · 禁用 2（不含已禁用）`，右侧 `23,532 / 111,956` + 百分比，`< 15%` 警告色），未启用时不占版面。
+- 顺修 `GPT 距重置 —`：`decide_route()` 在 Neon 命中/冲刺分支里也把「有读数的 Sol 候选里最优一条」传给 `_dynamic_summary()`，`dynamic_budget['gpt-sol']` 的 `hours_to_reset` / `effective_reset_at` 不再为空。
 
 ---
 

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import json
 import shutil
@@ -34,6 +35,7 @@ from quota_router import (  # noqa: E402
     neon_mapping_check,
     resolve_agy_bin,
     resolve_orca_bin,
+    summarize_wb2api_overview,
     utc_now_iso,
     validate_entry,
 )
@@ -101,6 +103,61 @@ def _fixture_path(offline_dir: str | None, explicit: str | None, name: str) -> s
     if offline_dir:
         return str(Path(offline_dir) / name)
     return None
+
+
+# 远端只读聚合脚本（base64 传给 ssh，避免 shell 引号问题）：只回传脱敏汇总数字，
+# 绝不返回 api_key / nickname / uid。
+_WB2API_REMOTE_SCRIPT = """\
+import json, urllib.request
+cfg_path = {config_path!r}
+url = {overview_url!r}
+with open(cfg_path, "r", encoding="utf-8") as fh:
+    cfg = json.load(fh)
+key = str(cfg.get("api_key") or "")
+headers = {{"Authorization": "Bearer " + key}} if key else {{}}
+req = urllib.request.Request(url, headers=headers)
+with urllib.request.urlopen(req, timeout=10) as resp:
+    data = json.loads(resp.read().decode("utf-8"))
+accounts = [a for a in (data.get("accounts") or []) if isinstance(a, dict) and not a.get("disabled")]
+rem = round(sum(float(a.get("credits") or 0) for a in accounts), 2)
+tot = round(sum(float(a.get("credits_total") or 0) for a in accounts), 2)
+print(json.dumps({{
+    "credits_remaining": rem,
+    "credits_total": tot,
+    "remaining_percent": round(rem / tot * 100.0, 1) if tot > 0 else None,
+    "total_accounts": data.get("total"),
+    "healthy_accounts": data.get("healthy"),
+    "cooling_accounts": data.get("cooling"),
+    "disabled_accounts": data.get("disabled"),
+    "sticky_sessions": data.get("sticky_sessions"),
+}}))
+"""
+
+
+def build_wb2api_remote_argv(ssh: str, wb2api_cfg: dict[str, Any], *, use_sudo: bool = True) -> list[str]:
+    """ssh argv that runs the base64-encoded read-only wb2api aggregator on the gateway host.
+
+    The whole remote command is ONE argv string quoted for the remote shell
+    (``sudo -n python3 -c "import base64;exec(base64.b64decode('...'))"``) — ssh joins argv with
+    spaces and the remote shell would otherwise split ``-c`` from its code. ``sudo -n`` is needed
+    because the wb2api config file is root-owned (0600).
+    """
+    script = _WB2API_REMOTE_SCRIPT.format(
+        config_path=str(wb2api_cfg.get("config_path") or ""),
+        overview_url=str(wb2api_cfg.get("overview_url") or ""),
+    )
+    payload = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    prefix = "sudo -n " if use_sudo else ""
+    remote = f'{prefix}python3 -c "import base64;exec(base64.b64decode(\'{payload}\'))"'
+    return [
+        ssh,
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        f"ConnectTimeout={int(wb2api_cfg.get('ssh_connect_timeout_seconds', 8))}",
+        str(wb2api_cfg.get("ssh_host") or ""),
+        remote,
+    ]
 
 
 def _load_json_object(path: Path) -> dict[str, Any] | None:
@@ -226,6 +283,7 @@ def collect(
     orca_json: str | None = None,
     agy_json: str | None = None,
     magpie_json: str | None = None,
+    wb2api_json: str | None = None,
     timeout: float = 120.0,
     state_dir: str | None = None,
 ) -> dict[str, Any]:
@@ -237,6 +295,15 @@ def collect(
     orca_path = _fixture_path(offline_dir, orca_json, "orca_account_list.json")
     agy_path = _fixture_path(offline_dir, agy_json, "agy_usage.json")
     magpie_path = _fixture_path(offline_dir, magpie_json, "magpie_quota.json")
+    wb2api_cfg = config.get("wb2api") if isinstance(config.get("wb2api"), dict) else {}
+    wb2api_path = _fixture_path(offline_dir, wb2api_json, "wb2api_overview.json")
+    wb2api_fixture = bool(wb2api_path and Path(wb2api_path).is_file())
+    wb2api_live = (
+        bool(wb2api_cfg.get("enabled"))
+        and bool(str(wb2api_cfg.get("ssh_host") or "").strip())
+        and not offline_dir
+        and not wb2api_fixture
+    )
 
     orca_payload: Any = None
     agy_payload: Any = None
@@ -299,14 +366,64 @@ def collect(
             **st,
         }
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    def _fetch_wb2api() -> tuple[Any, dict[str, Any]]:
+        if wb2api_fixture:
+            try:
+                return json.loads(Path(wb2api_path).read_text(encoding="utf-8-sig")), {
+                    "name": "wb2api.overview", "ok": True, "mode": "fixture", "input": wb2api_path
+                }
+            except Exception as exc:  # noqa: BLE001
+                return None, {"name": "wb2api.overview", "ok": False, "mode": "fixture", "error": type(exc).__name__}
+        ssh = _first_existing(shutil.which("ssh"), SSH_FALLBACK)
+        if not ssh:
+            return None, {"name": "wb2api.overview", "ok": False, "error": "ssh_cli_not_found"}
+        argv = build_wb2api_remote_argv(ssh, wb2api_cfg)
+        data, st = _run_json(argv, timeout)
+        if not st.get("ok"):
+            # sudo -n 不可用时退回无 sudo（配置可读的主机）
+            plain = build_wb2api_remote_argv(ssh, wb2api_cfg, use_sudo=False)
+            data2, st2 = _run_json(plain, timeout)
+            if st2.get("ok"):
+                data, st = data2, st2
+        return data, {
+            "name": "wb2api.overview",
+            "command": f"ssh {wb2api_cfg.get('ssh_host')} python3 -c <wb2api-overview-aggregate>",
+            **st,
+        }
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
         f_orca = pool.submit(_fetch_orca)
         f_agy = pool.submit(_fetch_agy)
         f_magpie = pool.submit(_fetch_magpie)
+        f_wb2api = pool.submit(_fetch_wb2api) if (wb2api_fixture or wb2api_live) else None
         orca_payload, orca_src = f_orca.result()
         agy_payload, agy_src = f_agy.result()
         magpie_payload, magpie_src = f_magpie.result()
     sources.extend([orca_src, agy_src, magpie_src])
+
+    # wb2api 积分总览（只读、脱敏；未启用 / 失败绝不影响 Gemini·GPT 路由决策）
+    wb2api_summary: dict[str, Any] = {"enabled": False, "status": "disabled"}
+    if f_wb2api is not None:
+        wb2api_payload, wb2api_src = f_wb2api.result()
+        sources.append(wb2api_src)
+        if wb2api_payload is None:
+            wb2api_summary = {
+                "enabled": True,
+                "status": "error",
+                "read_at": generated_at,
+                "source": "wb2api overview",
+                "error": str(wb2api_src.get("error") or "overview_unavailable"),
+            }
+            warnings.append("wb2api overview unavailable (routing unaffected)")
+        else:
+            wb2api_summary = dict(
+                summarize_wb2api_overview(wb2api_payload, read_at=generated_at, source="wb2api overview")
+            )
+            wb2api_summary["enabled"] = True
+            if wb2api_summary.get("status") != "ok":
+                wb2api_summary["status"] = "error"
+                wb2api_summary.setdefault("error", "overview_payload_unrecognized")
+                warnings.append("wb2api overview payload unrecognized (routing unaffected)")
 
     # ---- normalize ----
     neon_entries: list[dict[str, Any]] = []
@@ -376,6 +493,7 @@ def collect(
         "routing": routing,
         "quota_surges": quota_surges,
         "reset_signals": reset_signals_summary(reset_store, now=generated_at),
+        "wb2api": wb2api_summary,
         "warnings": warnings,
         "notes": [
             "read-only collector: no account switching, no config change, no daemon, no external message",
@@ -395,6 +513,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--orca-json", default=None, help="orca account list --json 输出文件")
     ap.add_argument("--agy-json", default=None, help="agy usage --json 输出文件")
     ap.add_argument("--magpie-json", default=None, help="magpie quota --json 输出文件")
+    ap.add_argument("--wb2api-json", default=None, help="wb2api overview 汇总 JSON（离线/单测用）")
     ap.add_argument("--out", default=None, help="把统一 JSON 写到该路径")
     ap.add_argument("--state-dir", default=str(OUT_DIR), help="运行态目录（reset-signals.json / last-quota-snapshot.json）")
     ap.add_argument("--indent", type=int, default=2)
@@ -409,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
         orca_json=args.orca_json,
         agy_json=args.agy_json,
         magpie_json=args.magpie_json,
+        wb2api_json=args.wb2api_json,
         timeout=args.timeout,
         state_dir=args.state_dir,
     )

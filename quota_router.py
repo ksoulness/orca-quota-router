@@ -1101,6 +1101,11 @@ def decide_route(
             sprint_signal=sol_sprint["classification"] if sol_sprint else None,
         )
 
+    # 已知（有读数）的 Sol 候选里最优的一条：即使本次路由走了 Neon 或无人可用，
+    # 也用它来填 dynamic_budget 的 gpt-sol 摘要（否则 GPT 的 hours_to_reset/effective_reset_at 会是空）。
+    known_sol_rows = [row for row in sol_candidates if row.get("weekly_remaining_percent") is not None]
+    best_known_sol = sorted(known_sol_rows, key=_sol_sort_key)[0] if known_sol_rows else None
+
     def _dynamic_summary(
         sol_candidate: dict[str, Any] | None,
         *,
@@ -1270,7 +1275,7 @@ def decide_route(
                     "steps": steps,
                     "sol_candidates": sol_candidates,
                     "threshold_percent": sprint_floor,
-                    "dynamic_budget": _dynamic_summary(None, sprint_effective=True),
+                    "dynamic_budget": _dynamic_summary(best_known_sol, sprint_effective=True),
                     "policy": POLICY,
                     "decided_at": now,
                 }
@@ -1344,7 +1349,7 @@ def decide_route(
                 "steps": steps,
                 "sol_candidates": sol_candidates,
                 "threshold_percent": neon_floor,
-                "dynamic_budget": _dynamic_summary(None),
+                "dynamic_budget": _dynamic_summary(best_known_sol),
                 "policy": POLICY,
                 "decided_at": now,
             }
@@ -1399,10 +1404,7 @@ def decide_route(
         }
 
     steps.append({"stage": "sol_pro", "eligible": [], "chosen": None})
-    best_known = None
-    known_rows = [row for row in sol_candidates if row.get("weekly_remaining_percent") is not None]
-    if known_rows:
-        best_known = sorted(known_rows, key=_sol_sort_key)[0]
+    best_known = best_known_sol
     result = {
         "decision": {
             "provider": "none",
@@ -1432,3 +1434,74 @@ def decide_route(
     )
     result["owner_decision_report"] = build_owner_decision_report(result)
     return result
+
+
+# --------------------------------------------------------------------------- #
+# wb2api 积分总览（只读纯聚合，绝不含密钥 / 账号昵称 / uid）
+# --------------------------------------------------------------------------- #
+def summarize_wb2api_overview(
+    payload: Any,
+    *,
+    read_at: str | None = None,
+    source: str = "wb2api overview",
+) -> dict[str, Any]:
+    """Aggregate a wb2api overview payload into de-identified credit numbers.
+
+    Accepts either the raw overview payload (``accounts`` list with ``credits`` /
+    ``credits_total`` / ``disabled``) or the pre-aggregated numbers-only payload returned by
+    the remote ssh probe. Disabled accounts are always excluded from the credit sums.
+    """
+    data = payload if isinstance(payload, dict) else {}
+    accounts = data.get("accounts")
+    remaining: float | None = None
+    total: float | None = None
+    if isinstance(accounts, list) and accounts:
+        active = [row for row in accounts if isinstance(row, dict) and not row.get("disabled")]
+        try:
+            remaining = round(sum(float(row.get("credits") or 0) for row in active), 2)
+            total = round(sum(float(row.get("credits_total") or 0) for row in active), 2)
+        except (TypeError, ValueError):
+            remaining = total = None
+    else:
+        try:
+            remaining = (
+                round(float(data["credits_remaining"]), 2)
+                if data.get("credits_remaining") is not None
+                else None
+            )
+            total = (
+                round(float(data["credits_total"]), 2) if data.get("credits_total") is not None else None
+            )
+        except (TypeError, ValueError):
+            remaining = total = None
+
+    percent = data.get("remaining_percent")
+    if percent is None and remaining is not None and total:
+        percent = round(remaining / total * 100.0, 1)
+    try:
+        percent = round(float(percent), 1) if percent is not None else None
+    except (TypeError, ValueError):
+        percent = None
+
+    def _int_or_none(value: Any) -> int | None:
+        if isinstance(value, bool) or value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    ok = remaining is not None and total is not None
+    return {
+        "status": "ok" if ok else "error",
+        "credits_remaining": remaining,
+        "credits_total": total,
+        "remaining_percent": percent,
+        "total_accounts": _int_or_none(data.get("total_accounts", data.get("total"))),
+        "healthy_accounts": _int_or_none(data.get("healthy_accounts", data.get("healthy"))),
+        "cooling_accounts": _int_or_none(data.get("cooling_accounts", data.get("cooling"))),
+        "disabled_accounts": _int_or_none(data.get("disabled_accounts", data.get("disabled"))),
+        "sticky_sessions": _int_or_none(data.get("sticky_sessions")),
+        "read_at": read_at or utc_now_iso(),
+        "source": source,
+    }

@@ -805,49 +805,8 @@ def resolve_sender_bot(config: dict[str, Any] | None = None) -> str:
     return val or "Router"
 
 
-def resolve_sender_handles(bot_name: str, config: dict[str, Any] | None = None) -> list[str]:
-    """Headless ``--from`` candidates, most-preferred first (final entry always ``bot:<sender>``).
-
-    1. ``QUOTA_ROUTER_SENDER_HANDLE`` env — a full handle (e.g. ``run:run_xxx``).
-    2. ``QUOTA_ROUTER_SENDER_RUN`` env / ``config.auto_rollover.sender_run_id`` — durable Run mailbox
-       (``run:<id>``); verified on this machine that a business bot's ``orca orchestration reply``
-       to a ``run:`` sender succeeds (durable mailbox, no ``terminal_not_found``).
-    3. ``orca_session_id:<Router Home chat id>`` — the preferred sender, but Orca currently refuses
-       naming a chat as caller (``session_caller_chat_not_declarable``), so it is tried first and
-       skipped automatically when the CLI rejects it. Skipped for self-send (target == sender).
-    4. ``bot:<sender_bot>`` — always accepted headless (send works; bot replies may hit
-       ``terminal_not_found``, the nudge text tells the bot to ignore that).
-    """
-    candidates: list[str] = []
-    explicit = str(os.environ.get("QUOTA_ROUTER_SENDER_HANDLE") or "").strip()
-    if explicit:
-        candidates.append(explicit)
-    cfg = config if isinstance(config, dict) else {}
-    auto = cfg.get("auto_rollover") if isinstance(cfg.get("auto_rollover"), dict) else {}
-    run_id = str(os.environ.get("QUOTA_ROUTER_SENDER_RUN") or auto.get("sender_run_id") or "").strip()
-    if run_id:
-        candidates.append(run_id if run_id.startswith(("run:", "dispatch:")) else f"run:{run_id}")
-    sender_bot = resolve_sender_bot(config)
-    if bot_name != sender_bot:
-        home_id: str | None = None
-        try:
-            home_id = get_bot_home_chat_id(sender_bot)
-        except Exception:
-            home_id = None
-        if home_id:
-            candidates.append(f"orca_session_id:{home_id}")
-    candidates.append(f"bot:{sender_bot}")
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for handle in candidates:
-        if handle and handle not in seen:
-            seen.add(handle)
-            ordered.append(handle)
-    return ordered
-
-
 def _sender_identity_error(text: str) -> bool:
-    """True when Orca refused the *sender identity* (safe to retry with the next candidate)."""
+    """True when Orca refused the *sender identity* (safe to retry with the bot fallback)."""
     return any(
         code in text
         for code in (
@@ -858,6 +817,19 @@ def _sender_identity_error(text: str) -> bool:
             "session_caller_",
         )
     )
+
+
+def sender_handles_for_nudge(bot_name: str, config: dict[str, Any] | None = None) -> list[str | None]:
+    """``--from`` candidates, most-preferred first: env identity (no --from) → ``bot:<sender>``.
+
+    Decision (2026-12-23): headless 插件后台保持 `--from bot:<sender_bot>`（不绑 run_id）；
+    Orca 目前拒收 `--from orca_session_id:<chat>`（session_caller_chat_not_declarable），
+    而 `bot:` 发件人无回执终端（业务 Bot reply 会报 terminal_not_found），
+    所以 nudge 正文已明确要求接收方不要 reply、直接完成后 NO_REPLY。
+    """
+    if has_orchestration_identity():
+        return [None, f"bot:{resolve_sender_bot(config)}"]
+    return [f"bot:{resolve_sender_bot(config)}"]
 
 
 def _post_nudge(
@@ -892,11 +864,10 @@ def _post_nudge(
 
 
 _NUDGE_CLOSING = (
-    "\n\n本提醒为后台例行上下文保洁（Router 后台自动换卷巡查），请勿在主聊天向老大播报换卷详情：\n"
-    "• 完成后先调用 `orca orchestration reply --id <原消息ID> --body '已完成换卷'` 关掉本 handoff 单；\n"
-    "• 若该回执报 `terminal_not_found`（Router 后台发件箱暂无终端收件箱），忽略即可、不要重试，也不要向老大报错；\n"
-    "• **最终回复直接输出 `NO_REPLY`**，不要在主聊天向老大播报换卷详情"
-    "（仅当换卷失败或存在待拍板阻塞项时才在主聊天提醒老大）。"
+    "\n\n本提醒来自插件后台（Router 后台自动换卷巡查的 headless 发件人，无回执终端）：\n"
+    "• **请勿调用 `orca orchestration reply` 回执本消息** —— 发件人没有终端收件箱，回执只会报 `terminal_not_found`；\n"
+    "• 直接按上面 SOP 完成换卷即可，完成后**最终回复直接输出 `NO_REPLY`**，不要在主聊天向老大播报换卷详情；\n"
+    "• 仅当换卷失败或存在待拍板阻塞项时，才在主聊天提醒老大。"
 )
 
 
@@ -959,11 +930,9 @@ def nudge_bot_rollover(
         tmp.write(body)
         tmp_path = Path(tmp.name)
     try:
-        # 插件后台（worker.mjs）无 session env：候选发件人按 resolve_sender_handles 依次尝试
-        # （配置的 run 邮箱 → Router Home chat session → bot:<sender> 兜底），只有发件人身份被 Orca 拒绝时才换下一个。
-        candidates: list[str | None] = ([None] if has_orchestration_identity() else []) + resolve_sender_handles(
-            bot_name, config
-        )
+        # 插件后台（worker.mjs）无 session env -> --from bot:<sender_bot>（2026-12-23 拍板方案 A，不绑 run_id）；
+        # 有 session env 时先不传 --from，万一 Orca 仍报没有发件身份再退回 bot:<sender_bot>。
+        candidates: list[str | None] = sender_handles_for_nudge(bot_name, config)
         attempts: list[str] = []
         sender: str | None = None
         proc: Any = None

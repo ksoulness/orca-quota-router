@@ -233,8 +233,15 @@
     "cooldown_hours": 6,
     "require_idle": true,
     "sender_bot": "Router",
-    "sender_run_id": "",
-    "sender_note": "插件后台无 session env 时 nudge 用 --from 显式发送身份（否则 no_active_sender_terminal）；候选顺序：sender_run_id(run:<id>，durable 且业务 Bot 可回执) → orca_session_id:<Router Home chat>（Orca 当前拒收 session_caller_chat_not_declarable，自动跳过）→ bot:<sender_bot> 兜底；可用环境变量 QUOTA_ROUTER_SENDER_BOT / QUOTA_ROUTER_SENDER_RUN / QUOTA_ROUTER_SENDER_HANDLE 覆盖。"
+    "sender_note": "插件后台无 session env 时 nudge 用 --from bot:<sender_bot> 发送（Orca 需要显式发送身份，否则 no_active_sender_terminal）；Orca 目前拒收 --from orca_session_id:<chat>（session_caller_chat_not_declarable），而 bot: 发件人无回执终端，故 nudge 正文已明确要求接收方不要 reply、完成后 NO_REPLY。可用环境变量 QUOTA_ROUTER_SENDER_BOT 覆盖。"
+  },
+  "wb2api": {
+    "enabled": false,
+    "ssh_host": "",
+    "ssh_connect_timeout_seconds": 8,
+    "config_path": "/path/to/wb2api/conf/config.json",
+    "overview_url": "http://127.0.0.1:7863/panel/api/overview",
+    "note": "只读积分显示：走 ssh 到网关机读 config_path 的 api_key 调 overview_url，只回传脱敏汇总数字；未启用或失败绝不影响 Gemini/GPT 路由决策。"
   },
   "reset_signals": {
     "inbox_thread": "codex-gemini-reset-forward",

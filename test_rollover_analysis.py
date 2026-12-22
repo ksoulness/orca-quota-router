@@ -411,7 +411,6 @@ class NudgeCopyTests(unittest.TestCase):
         bot_name="Win",
         env=None,
         config=None,
-        home_id="router-home-1",
         fail_codes=None,
         **kwargs,
     ):
@@ -441,14 +440,12 @@ class NudgeCopyTests(unittest.TestCase):
             "ORCA_AGENT_SESSION_ID": "",
             "ORCA_TERMINAL_HANDLE": "",
             "QUOTA_ROUTER_SENDER_BOT": "",
-            "QUOTA_ROUTER_SENDER_RUN": "",
-            "QUOTA_ROUTER_SENDER_HANDLE": "",
         }
         if env:
             env_patch.update(env)
-        with mock.patch.dict(os.environ, env_patch, clear=False), mock.patch.object(
-            rollover_analysis, "get_bot_home_chat_id", return_value=home_id
-        ), mock.patch("subprocess.run", side_effect=fake_run):
+        with mock.patch.dict(os.environ, env_patch, clear=False), mock.patch(
+            "subprocess.run", side_effect=fake_run
+        ):
             res = rollover_analysis.nudge_bot_rollover(bot_name, layer, config=config, **kwargs)
         return captured, res
 
@@ -470,57 +467,20 @@ class NudgeCopyTests(unittest.TestCase):
         for layer, extra in (("home", {}), ("analysis", {}), ("branch", {"session_id": "s-1", "title": "t"})):
             captured, _res = self._run_nudge(layer, **extra)
             body = captured["body"]
-            self.assertIn("后台例行上下文保洁", body, layer)
-            self.assertIn("orca orchestration reply --id", body, layer)
-            self.assertIn("已完成换卷", body, layer)
+            self.assertIn("headless 发件人", body, layer)
+            self.assertIn("请勿调用 `orca orchestration reply`", body, layer)
             self.assertIn("terminal_not_found", body, layer)
             self.assertIn("NO_REPLY", body, layer)
             self.assertIn("不要在主聊天向老大播报换卷详情", body, layer)
+            self.assertNotIn("完成后先调用 `orca orchestration reply`", body, layer)
 
-    def test_headless_prefers_router_home_session_sender(self):
+    def test_headless_nudge_uses_bot_sender(self):
+        # 2026-12-23 拍板方案 A：保持 --from bot:<sender_bot>（不绑 run_id / 不试 chat session）
         captured, res = self._run_nudge("home")
-        self.assertEqual(captured["handle"], "orca_session_id:router-home-1")
-        self.assertEqual(res["from"], "orca_session_id:router-home-1")
+        self.assertEqual(captured["handle"], "bot:Router")
         cmd = captured["cmd"]
         self.assertLess(cmd.index("--from"), cmd.index("--to"))
-
-    def test_headless_falls_back_to_bot_sender_when_orca_refuses_chat_caller(self):
-        captured, res = self._run_nudge(
-            "home",
-            fail_codes={"orca_session_id:router-home-1": "session_caller_chat_not_declarable"},
-        )
-        self.assertEqual(len(captured["calls"]), 2)
         self.assertEqual(res["from"], "bot:Router")
-        self.assertEqual(res["from_attempts"], ["orca_session_id:router-home-1", "bot:Router"])
-        self.assertEqual(captured["cmd"][captured["cmd"].index("--from") + 1], "bot:Router")
-
-    def test_self_send_skips_chat_session_sender(self):
-        # 自发（target == sender_bot）按拍板直接保留 --from bot:<sender>
-        captured, res = self._run_nudge("home", bot_name="Router", config={"auto_rollover": {"sender_bot": "Router"}})
-        self.assertEqual(captured["handle"], "bot:Router")
-        self.assertEqual(captured["cmd"][captured["cmd"].index("--to") + 1], "bot:Router")
-        self.assertEqual(res["from"], "bot:Router")
-
-    def test_headless_without_home_chat_id_uses_bot_sender(self):
-        captured, res = self._run_nudge("home", home_id=None)
-        self.assertEqual(captured["handle"], "bot:Router")
-        self.assertEqual(res["from"], "bot:Router")
-
-    def test_sender_run_id_config_and_env_take_priority(self):
-        captured, res = self._run_nudge("home", config={"auto_rollover": {"sender_run_id": "run_abc"}})
-        self.assertEqual(captured["handle"], "run:run_abc")
-        self.assertEqual(res["from"], "run:run_abc")
-        captured2, res2 = self._run_nudge("home", env={"QUOTA_ROUTER_SENDER_RUN": "run_xyz"})
-        self.assertEqual(captured2["handle"], "run:run_xyz")
-        self.assertEqual(res2["from"], "run:run_xyz")
-
-    def test_sender_bot_env_override_uses_bot_hub_as_final_fallback(self):
-        captured, res = self._run_nudge(
-            "home",
-            env={"QUOTA_ROUTER_SENDER_BOT": "Hub"},
-            fail_codes={"orca_session_id:router-home-1": "session_caller_chat_not_declarable"},
-        )
-        self.assertEqual(res["from"], "bot:Hub")
 
     def test_session_scoped_nudge_omits_from(self):
         # 有 ORCA_AGENT_SESSION_ID 时 --from 会被 Orca 以 consumer_fenced 拒绝 -> 不能传
@@ -532,22 +492,31 @@ class NudgeCopyTests(unittest.TestCase):
         captured, _res = self._run_nudge("home", env={"ORCA_TERMINAL_HANDLE": "term-1"})
         self.assertNotIn("--from", captured["cmd"])
 
-    def test_env_identity_failure_walks_the_candidate_chain(self):
+    def test_sender_bot_env_override(self):
+        captured, res = self._run_nudge("home", env={"QUOTA_ROUTER_SENDER_BOT": "Hub"})
+        self.assertEqual(captured["handle"], "bot:Hub")
+        self.assertEqual(res["from"], "bot:Hub")
+
+    def test_self_send_to_router_uses_bot_router_sender(self):
+        captured, res = self._run_nudge(
+            "home", bot_name="Router", config={"auto_rollover": {"sender_bot": "Router"}}
+        )
+        self.assertEqual(captured["handle"], "bot:Router")
+        self.assertEqual(captured["cmd"][captured["cmd"].index("--to") + 1], "bot:Router")
+
+    def test_env_identity_failure_falls_back_to_bot_sender(self):
         captured, res = self._run_nudge(
             "home",
             env={"ORCA_AGENT_SESSION_ID": "sess-1"},
-            fail_codes={
-                None: "no_active_sender_terminal",
-                "orca_session_id:router-home-1": "session_caller_chat_not_declarable",
-            },
+            fail_codes={None: "no_active_sender_terminal"},
         )
-        self.assertEqual(len(captured["calls"]), 3)
+        self.assertEqual(len(captured["calls"]), 2)
         self.assertNotIn("--from", captured["calls"][0])
         self.assertEqual(res["from"], "bot:Router")
 
     def test_non_identity_error_raises_immediately(self):
         with self.assertRaises(RuntimeError):
-            self._run_nudge("home", fail_codes={"orca_session_id:router-home-1": "runtime_error"})
+            self._run_nudge("home", fail_codes={"bot:Router": "runtime_error"})
 
 
 class DshMbAgentGateTests(unittest.TestCase):
