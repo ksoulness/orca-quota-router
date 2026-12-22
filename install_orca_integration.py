@@ -42,6 +42,7 @@ def build_top_guard(bot_name: str) -> str:
   - 凡涉及**故障排查、数据分析、策略/参数评估、配置/架构方案或需要多步判断**，**严禁自己查数或直接干**，必须立刻跑 `python {HERE}\\dispatch_branch.py --bot "{bot_name}" --workspace current --task "<原始任务>"` 交给 **`0.🧭主控：分析与规划`**。
   - 凡属于**明确机械小活或跨 Bot 只读取证**（无需深度分析），也**禁止在主聊天亲自敲命令**，必须用 `dispatch_execution.py --choice dsh`（或 `--choice lite`）派第三层 **`[工作者]`**（干完 2 分钟自动关闭归档）。
 - **派完即停，严禁轮询**：通过 `dispatch_branch.py` 或 `dispatch_execution.py` 派发完成后，**立即一句话收尾结束本轮，严禁在第一层原地轮询/反复查工作者状态**（Orca 会在工作者完成时自动唤醒你回报结果）。
+- **待拍板必进右侧「事项（Needs you）」**：凡有需要老大审批、确认或选择的事项（含 `0.🧭主控` 汇报上来的待拍板项），**严禁只在主聊天用纯文字写“是否/要不要…”了事**！必须立刻调用 `orca bot item add` + `orca bot item set <n> --expected-version <v> --status needs-you --comment '<背景>' --ask '<简短问题?>' --option '<选项1>' --option '<选项2>'` 挂进右侧「事项」卡片，主聊天仅简述已在右侧出卡。
 - 下文若出现「一步闭环免问直做」「当轮实查」等表述，**仅指由你往下派给 `0.🧭主控` 或第三层 `[工作者]` 一步闭环完成**，绝不授权第一层主聊天亲自下场干活！"""
 
 
