@@ -247,6 +247,7 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
   - `routing.dynamic_budget.sprint_active == True` → 把空闲、且不在冲刺目标家族的固定 `0.🧭主控` 分析聊原地切到 `sol` / `neon`，切换前家族记在状态文件 `sprint_switched`；冲刺结束、常规主力换回另一通道后自动原地切回并清空；
   - 存在未 ack 的 `notify_owner` 信号 → 进入 `needs_owner_items`（`precheck` exit 0 唤醒 Router 建 `Needs you` 卡，附「立刻切 Sol/Neon 冲刺」与「按原计划等待」两个选项）；
   - `reset_card` 与 `possible` 信号**绝不**触发 `precheck` exit 0，保持全绿 0 Token 跳过。
+- **30m 巡查 0-Token 收件箱兜底**：`run_patrol_scan()` 先把 `reset_signals.sync_from_orca_inbox()` 跑在 `collect_quota` 之前 —— 调 `orca orchestration inbox --full --json --limit 50`（`config.json -> reset_signals.inbox_thread`，默认 `codex-gemini-reset-forward`；inbox 不可用时平滑降级不阻断主巡查），只把正文含 `reset-watch-<ID>` 的真实 Muse 重置事件按消息时间顺序 `ingest` 进 `out/reset-signals.json`（同一个 `event_id` 幂等、状态升级覆盖）。`转发格式` / `对齐补充` / `纳入…口径` / `回执确认` 这类规则对齐帖一律忽略（`#161/#163/#166` 不会误入库）。巡查结果新增结构化 `muse_reset_status`：`inbox_checked` / `inbox_matched` / `newly_ingested` / `active_sprints` / `pending_owner_notifications` / `recent_signals_24h` / `has_reset_feedback` / 中文 `summary`（活跃冲刺标出模型、北京时间与事件 ID；重置卡或可能重置只记 `has_reset_feedback` 保持 `precheck` 全绿；精确时间直接重置/已重置落地立刻驱动随后的 `collect_quota.py` 刷新进冲刺或恢复）。
 
 ---
 
@@ -277,11 +278,11 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
 - `auto_patrol_rescue.py precheck` 顶层 `try/except`：扫描自身抛错时写 `out/patrol-precheck-error.json` 并返回 **exit 0**（唤醒巡查建 `Needs you`）；只有扫描真正成功且 `should_wake == False` 才返回 `exit 1`（0 Token 跳过），成功时清掉历史错误文件。
 - 巡查另加两项只读本地状态文件的兜底：`out/auto-rollover-state.json` 超过 6 小时未更新 → `auto_rollover_stalled`；自动化固定子聊超硬线 → `automation_chat_needs_migration`。
 
-### 4. nudge 的发送身份（`--from`）
+### 4. nudge 的发送身份（`--from`）与静默收尾
 
-- 插件后台（`worker.mjs`）没有 `ORCA_AGENT_SESSION_ID` / `ORCA_TERMINAL_HANDLE`，`orca orchestration send` 不显式给 `--from` 会报 `no_active_sender_terminal`（自动换卷停摆的直接原因）。
-- `nudge_bot_rollover()` 在无 orchestration 身份时自动加 `--from bot:<sender_bot>`（`config.auto_rollover.sender_bot`，默认 `Router`；环境变量 `QUOTA_ROUTER_SENDER_BOT` 覆盖）；有 session env 时不加（否则 Orca 返回 `consumer_fenced`）；万一环境判断失准、Orca 返回 `no_active_sender_terminal`，会带 `--from` 自动重试一次。
-- `--from bot:<bot> --to bot:<同名 bot>` self-send 已被实测允许；若要换成别的 Bot，改 `sender_bot` 即可。
+- 插件后台（`worker.mjs`）没有 `ORCA_AGENT_SESSION_ID` / `ORCA_TERMINAL_HANDLE`，`orca orchestration send` 不显式给 `--from` 会报 `no_active_sender_terminal`。
+- `nudge_bot_rollover()` 在无 orchestration 身份时按候选链依次尝试 `--from`（只有发件人身份被 Orca 拒绝才换下一个）：`config.auto_rollover.sender_run_id`（`run:<id>`，durable 邮箱、业务 Bot 的 `reply` 可成功）→ `orca_session_id:<Router Home chat id>`（首选，但 Orca 当前会以 `session_caller_chat_not_declarable` 拒收，自动跳级；`target == sender_bot` 自发时跳过）→ `bot:<sender_bot>` 兜底（`bot:` 发件人业务 Bot 回执可能报 `terminal_not_found`，nudge 正文已写明忽略）。环境变量 `QUOTA_ROUTER_SENDER_BOT` / `QUOTA_ROUTER_SENDER_RUN` / `QUOTA_ROUTER_SENDER_HANDLE` 可覆盖；有 session env 时不传 `--from`。
+- 换卷 nudge 三类正文（`home` / `analysis` / `branch`）统一写明：本提醒是后台例行上下文保洁，完成后先 `orca orchestration reply --id <原消息ID> --body '已完成换卷'` 关掉 handoff，回执若报 `terminal_not_found` 忽略不重试，**最终回复直接输出 `NO_REPLY`**，不要在主聊天向主人播报换卷详情（仅换卷失败或存在待拍板阻塞项才提醒主人）。
 
 ---
 

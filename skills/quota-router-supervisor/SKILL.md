@@ -83,6 +83,7 @@ python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <Bot名> --summary-
 | 5 | `direct_reset` + `completed`（已重置落地） | `refresh_now` | 终结该通道此前所有活跃冲刺信号，强刷实时额度、解冷却、恢复常规路由 |
 
 - 事件去重/状态升级：按 `event_id`（`reset-watch-<ID>`）存储；同一事件从 `possible` / `estimated` 升级到 `exact` / `completed` 会覆盖更新，同级或更低状态才被去重忽略。
+- **30m 巡查 0-Token 收件箱兜底**：`auto_patrol_rescue.py` 每轮先跑 `reset_signals.sync_from_orca_inbox()`（`orca orchestration inbox --full --json --limit 50`，读 `config.json -> reset_signals.inbox_thread`，默认 `codex-gemini-reset-forward`），只认正文含 `reset-watch-<ID>` 的真实 Muse 重置事件（`转发格式` / `对齐补充` / `纳入…口径` / `回执确认` 等规则对齐帖一律忽略，`#161/#163/#166` 绝不当真事件），按消息时间顺序 `ingest` 入库并输出 `muse_reset_status`（`inbox_checked` / `inbox_matched` / `newly_ingested` / `active_sprints` / `pending_owner_notifications` / `recent_signals_24h` / `has_reset_feedback` / `summary`）。重置卡或可能重置只记 `has_reset_feedback` 保持 precheck 全绿 0 唤醒；精确时间直接重置或已重置落地会立刻驱动紧随其后的 `collect_quota.py` 刷新并进冲刺/恢复。
 - CLI：
 
 ```powershell
@@ -106,13 +107,15 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 | `branch` | 非自动化普通支线 | `60` 条/`8 万字` → `100` 条/`14 万字` | 超线空闲 → 向该 Bot Home 发支线 nudge，由该 Bot 整理摘要后跑 `rollover-branch`（摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、原聊改名 `归档·<原标题>（MM-DD）`、`continue_branch.py --mode new-branch` 同名新开并喂摘要） |
 | `automation_bound` | `orca automations list --json` 绑定固定 chat/session 的自动化子聊 | `80` 条/`12 万字` → `120` 条/`18 万字` | **只输出 `action: warn_automation_migrate`，绝不自动新建换卷（防断绑）**，超硬线进 `Needs you` 提醒人工原子迁绑 |
 
-- **插件后台**：`worker.mjs` 每 2h 0-Token 跑 `rollover_analysis.py auto`（超时 180s）；无终端句柄的独立进程会自动补 `--from bot:Router`（`config.auto_rollover.sender_bot`，可用环境变量 `QUOTA_ROUTER_SENDER_BOT` 覆盖），有 session env 时不传；`out/rollover-levels-cache.json` 按 `lastActivityAt` 复用未变聊天，冷跑约 33s / 热跑约 3s。
+- **插件后台**：`worker.mjs` 每 2h 0-Token 跑 `rollover_analysis.py auto`（超时 180s）；无终端句柄的独立进程按候选链自动补 `--from`：`config.auto_rollover.sender_run_id`（`run:<id>`，durable 且业务 Bot 可回执）→ `orca_session_id:<Router Home chat>`（Orca 当前拒收 `session_caller_chat_not_declarable`，自动跳过）→ `bot:<sender_bot>` 兜底，有 session env 时不传；`out/rollover-levels-cache.json` 按 `lastActivityAt` 复用未变聊天，冷跑约 33s / 热跑约 3s。
+- **换卷 nudge 静默收尾**：`home` / `analysis` / `branch` 三类 nudge 正文都写明「后台例行上下文保洁：完成后先 `orca orchestration reply --id <原消息ID> --body '已完成换卷'` 关掉 handoff，回执若报 `terminal_not_found` 忽略不重试，最终回复直接 `NO_REPLY`，不要在主聊天向主人播报换卷详情（仅换卷失败或有待拍板阻塞项才提醒主人）」。
 
 ## 7. `1.🛡️` 30m 巡查兜底（v3.1）
 
 - `auto_patrol_rescue.py precheck`：真正全绿才返回 exit 1（0 Token 跳过）；有可行动项返回 exit 0；**脚本自身崩溃（顶层 try/except）写 `out/patrol-precheck-error.json` 并返回 exit 0**，唤醒巡查建 `Needs you`，绝不伪装全绿。
 - 规则内自动处理：原地切模型、清过期失败队列、精确时间直接重置冲刺切空闲固定分析聊、未给具体时间重置推送 `needs_owner_items`、周余量突增清救援冷却。
 - **换卷健康兜底（只读本地状态文件，0 额外开销）**：`out/auto-rollover-state.json` 超过 6h 未更新 → `auto_rollover_stalled`；自动化固定子聊超硬线 → `automation_chat_needs_migration`。
+- **巡查结果字段**：`muse_reset_status`（Muse 重置反馈一览：inbox 命中的真实事件、活跃冲刺、待拍板、近 24h 信号、中文 summary）随 `out/patrol-findings-live.json` 输出。
 - **CLI 解析**：全脚本统一 `resolve_orca_bin()` / `resolve_agy_bin()`（`ORCA_BIN`/`AGY_BIN` → `shutil.which` → 常见安装路径 → 字面量兜底），Orca 调度器 PATH 无 `orca.exe` 时不再 `FileNotFoundError`。
 
 ## 8. 路由铁律与升级边界

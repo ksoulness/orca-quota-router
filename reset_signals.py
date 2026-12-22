@@ -521,11 +521,13 @@ def parse_muse_text(text: str) -> dict[str, Any]:
     """
     raw = str(text or "").strip()
     low = raw.lower()
+    # thread 名 codex-gemini-reset-forward 同时含 codex 与 gemini，判 provider 前先去掉，避免误判 Gemini
+    low_no_thread = low.replace("codex-gemini-reset-forward", " ")
     event_match = _EVENT_RE.search(raw)
 
-    if "gemini" in low or "neon" in low:
+    if "gemini" in low_no_thread or "neon" in low_no_thread:
         provider = "gemini-neon"
-    elif "codex" in low or "gpt" in low:
+    elif "codex" in low_no_thread or "gpt" in low_no_thread:
         provider = "gpt-sol"
     else:
         provider = None
@@ -576,6 +578,308 @@ def parse_muse_text(text: str) -> dict[str, Any]:
         "reset_at": reset_at,
         "summary": summary,
         "source": "muse",
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 30m 巡查 0-Token 收件箱兜底：自动扫 Muse 重置反馈（orca orchestration inbox）
+# --------------------------------------------------------------------------- #
+DEFAULT_INBOX_THREAD = "codex-gemini-reset-forward"
+
+# 规则对齐 / 格式说明 / 回执确认这类管理帖绝不能被当成真实重置事件入库
+_ADMIN_POST_MARKERS = (
+    "转发格式",
+    "转发规则",
+    "对齐补充",
+    "规则对齐",
+    "纳入本机自动接续口径",
+    "纳入生产线模型协调口径",
+    "纳入生产线协调口径",
+    "回执确认",
+)
+
+_EVENT_ID_RE = re.compile(r"reset-watch-[A-Za-z0-9_-]+")
+
+
+def _resolve_orca_bin() -> str:
+    """Local import of quota_router.resolve_orca_bin (quota_router imports this module)."""
+    try:
+        from quota_router import resolve_orca_bin as _resolve
+
+        return _resolve()
+    except Exception:
+        return "orca"
+
+
+def load_orca_inbox(*, limit: int = 50, timeout: float = 30.0) -> dict[str, Any] | None:
+    """Run ``orca orchestration inbox --full --json --limit N`` (None on any failure)."""
+    try:
+        import subprocess
+
+        proc = subprocess.run(
+            [
+                _resolve_orca_bin(),
+                "orchestration",
+                "inbox",
+                "--full",
+                "--json",
+                "--limit",
+                str(int(limit)),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        if proc.returncode != 0:
+            return None
+        data = json.loads(proc.stdout)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def inbox_messages(payload: Any) -> list[dict[str, Any]]:
+    """Extract ``result.messages`` from an ``orca orchestration inbox`` payload."""
+    if not isinstance(payload, dict):
+        return []
+    result = payload.get("result") if isinstance(payload.get("result"), dict) else payload
+    messages = result.get("messages") if isinstance(result, dict) else None
+    if isinstance(messages, dict):
+        messages = messages.get("messages")
+    return [m for m in messages if isinstance(m, dict)] if isinstance(messages, list) else []
+
+
+def is_real_reset_event_message(message: dict[str, Any], *, thread: str = DEFAULT_INBOX_THREAD) -> bool:
+    """True only for a real Muse reset-event forward, never for rule/format alignment posts."""
+    subject = str(message.get("subject") or "")
+    body = str(message.get("body") or "")
+    from_handle = str(message.get("from_handle") or message.get("from") or "")
+    text = f"{subject}\n{body}"
+    marker = str(thread or "").strip()
+    if marker and marker not in text and marker not in from_handle:
+        return False
+    if any(bad in text for bad in _ADMIN_POST_MARKERS):
+        return False
+    return bool(_EVENT_ID_RE.search(text))
+
+
+def ingest_reset_message(
+    text: str,
+    *,
+    store: dict[str, Any] | None = None,
+    signal_path: str | Path | None = None,
+    now: str | None = None,
+    source: str = "orca-inbox",
+) -> dict[str, Any]:
+    """Parse one Muse forward body (``parse_muse_text``) and record it (idempotent by event_id)."""
+    signal = parse_muse_text(text)
+    signal["source"] = source
+    if not signal.get("provider"):
+        return {"accepted": False, "reason": "provider_not_recognized", "signal": signal}
+    own_store = store is None
+    working = store if store is not None else load_store(signal_path)
+    result = record_signal(working, signal, now=now)
+    if own_store:
+        save_store(working, signal_path)
+    return result
+
+
+def sync_from_orca_inbox(
+    config: dict[str, Any] | None = None,
+    inbox_payload: Any = None,
+    signal_path: str | Path | None = None,
+    *,
+    now: str | None = None,
+    limit: int | None = None,
+    thread: str | None = None,
+) -> dict[str, Any]:
+    """0-Token inbox backstop: find real Muse reset forwards and ingest them in time order.
+
+    Never raises: an unavailable inbox degrades to ``inbox_checked: false`` so the 30m patrol
+    keeps working. Rule/format alignment posts (#161/#163/#166) are ignored entirely.
+    """
+    cfg = config if isinstance(config, dict) else {}
+    rs_cfg = cfg.get("reset_signals") if isinstance(cfg.get("reset_signals"), dict) else {}
+    marker = str(thread or rs_cfg.get("inbox_thread") or DEFAULT_INBOX_THREAD).strip()
+    checked_at = _norm_iso(now) or utc_now_iso()
+    result: dict[str, Any] = {
+        "checked_at": checked_at,
+        "inbox_checked": False,
+        "inbox_matched": 0,
+        "newly_ingested": [],
+        "ignored_admin_posts": 0,
+        "messages_seen": 0,
+        "thread": marker,
+        "errors": [],
+    }
+
+    payload = inbox_payload
+    if payload is None:
+        configured_limit = rs_cfg.get("inbox_limit", 50)
+        effective_limit = int(limit if limit is not None else (configured_limit or 50))
+        payload = load_orca_inbox(limit=effective_limit)
+        if payload is None:
+            result["errors"].append("orca_inbox_unavailable")
+            return result
+
+    messages = inbox_messages(payload)
+    result["messages_seen"] = len(messages)
+    result["inbox_checked"] = True
+
+    def _sort_key(msg: dict[str, Any]) -> tuple[float, str]:
+        raw = msg.get("created_at") or msg.get("time") or msg.get("ts") or ""
+        epoch = 0.0
+        if raw:
+            try:
+                epoch = datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
+            except Exception:
+                try:
+                    epoch = float(raw) / (1000.0 if float(raw) > 1e11 else 1.0)
+                except Exception:
+                    epoch = 0.0
+        return (epoch, str(msg.get("id") or ""))
+
+    store = load_store(signal_path)
+    changed = False
+    for msg in sorted(messages, key=_sort_key):
+        subject = str(msg.get("subject") or "")
+        body = str(msg.get("body") or "")
+        from_handle = str(msg.get("from_handle") or msg.get("from") or "")
+        text = f"{subject}\n{body}"
+        if marker and marker not in text and marker not in from_handle:
+            continue
+        if any(bad in text for bad in _ADMIN_POST_MARKERS):
+            result["ignored_admin_posts"] += 1
+            continue
+        if not _EVENT_ID_RE.search(text):
+            continue
+        result["inbox_matched"] += 1
+        out = ingest_reset_message(
+            text,
+            store=store,
+            now=checked_at,
+            source=f"orca-inbox:{msg.get('id') or ''}",
+        )
+        if out.get("accepted"):
+            changed = True
+            rec = out.get("record") or {}
+            result["newly_ingested"].append(
+                {
+                    "event_id": out.get("event_id"),
+                    "action": out.get("action"),
+                    "provider": rec.get("provider"),
+                    "kind": rec.get("kind"),
+                    "certainty": rec.get("certainty"),
+                    "time_precision": rec.get("time_precision"),
+                    "reset_at": rec.get("reset_at"),
+                    "reset_at_beijing": beijing_time_str(rec.get("reset_at")),
+                    "summary": rec.get("summary"),
+                    "message_id": msg.get("id"),
+                }
+            )
+    if changed:
+        save_store(store, signal_path)
+    return result
+
+
+def beijing_time_str(value: Any) -> str | None:
+    """UTC ISO -> ``YYYY-MM-DD HH:MM 北京时间`` (None when unparseable/empty)."""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(BEIJING).strftime("%Y-%m-%d %H:%M 北京时间")
+
+
+def _provider_model_label(provider: Any) -> str:
+    value = _norm_provider(provider)
+    if value == "gpt-sol":
+        return "GPT"
+    if value == "gemini-neon":
+        return "Gemini"
+    return str(provider or "未知")
+
+
+def muse_reset_status(
+    store: dict[str, Any] | None,
+    sync_result: dict[str, Any] | None = None,
+    *,
+    now: str | None = None,
+) -> dict[str, Any]:
+    """Assemble the structured ``muse_reset_status`` block for the 30m patrol findings."""
+    now_iso = _norm_iso(now) or utc_now_iso()
+    now_epoch = _iso_to_epoch(now_iso) or 0.0
+    sync = sync_result if isinstance(sync_result, dict) else {}
+    working = store if isinstance(store, dict) else empty_store()
+    sprints = active_sprints(working, now=now_iso)
+    pending = pending_owner_notifications(working, now=now_iso)
+
+    def _brief(rec: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "event_id": rec.get("event_id"),
+            "provider": rec.get("provider"),
+            "kind": rec.get("kind"),
+            "certainty": rec.get("certainty"),
+            "time_precision": rec.get("time_precision"),
+            "action": rec.get("action"),
+            "status": rec.get("status"),
+            "reset_at": rec.get("reset_at"),
+            "reset_at_beijing": beijing_time_str(rec.get("reset_at")),
+            "summary": rec.get("summary"),
+            "updated_at": rec.get("updated_at"),
+        }
+
+    recent: list[dict[str, Any]] = []
+    for rec in iter_signals(working):
+        updated_epoch = _iso_to_epoch(rec.get("updated_at")) or 0.0
+        if updated_epoch and now_epoch and (now_epoch - updated_epoch) <= 86400:
+            recent.append(rec)
+    recent_sorted = sorted(recent, key=lambda r: str(r.get("updated_at") or ""), reverse=True)
+
+    active = [_brief(r) for r in sprints]
+    pend = [_brief(r) for r in pending]
+    recent_24h = [_brief(r) for r in recent_sorted]
+
+    if active:
+        top = active[0]
+        when = top.get("reset_at_beijing") or top.get("reset_at") or "未知时间"
+        summary = f"活跃冲刺：{_provider_model_label(top.get('provider'))} 精确重置 {when}（{top.get('event_id')}）"
+    elif pend:
+        top = pend[0]
+        summary = (
+            f"待你拍板：{_provider_model_label(top.get('provider'))} 已确认直接重置但未给具体时间"
+            f"（{top.get('event_id')}），已进 Needs you"
+        )
+    elif recent_24h:
+        top = recent_24h[0]
+        model = _provider_model_label(top.get("provider"))
+        if top.get("kind") == "reset_card":
+            summary = f"收到 {model} 重置卡（已按规则忽略）"
+        elif top.get("action") == "ignore_keep_plan":
+            summary = f"收到 {model} 可能重置（未确认落地，按原计划不冲刺）"
+        elif top.get("action") == "refresh_now":
+            summary = f"收到 {model} 已重置落地反馈（已清冲刺并强刷恢复常规路由）"
+        else:
+            summary = f"收到 {model} 重置反馈（{top.get('action')}，{top.get('event_id')}）"
+    else:
+        summary = "无 GPT/Gemini 重置反馈（近 24h 无新事件，无活跃冲刺）"
+
+    return {
+        "checked_at": now_iso,
+        "inbox_checked": bool(sync.get("inbox_checked")),
+        "inbox_matched": int(sync.get("inbox_matched") or 0),
+        "newly_ingested": sync.get("newly_ingested") or [],
+        "active_sprints": active,
+        "pending_owner_notifications": pend,
+        "recent_signals_24h": recent_24h,
+        "has_reset_feedback": bool(active or pend or recent_24h),
+        "summary": summary,
     }
 
 

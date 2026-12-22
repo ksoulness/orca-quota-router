@@ -4,6 +4,7 @@
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import reset_signals as rs
@@ -253,6 +254,197 @@ class MuseIngestTests(unittest.TestCase):
             )
             store = json.loads(store_path.read_text(encoding="utf-8"))
             self.assertTrue(store["signals"]["reset-watch-162"]["notify_acked"])
+
+
+ADMIN_POST_161 = (
+    "云端协作单 #161：Codex/Gemini 重置消息转发格式（Muse → winbot）\n"
+    "转自云端协作板 #161（thread: codex-gemini-reset-forward，author=muse，to_author=win）。\n\n"
+    "LEE 2026-12-22 23:51 定：以后 Muse 收到经核对确认的 Codex（GPT）/Gemini 重置消息，除通知 LEE 外，"
+    "同时在本 thread 转发一份给你（winbot），供你协调生产线用什么模型。\n\n"
+    "转发格式（每条第一行先区分类型）：\n"
+    "- 「直接重置」= 额度自动重置、无需手动兑换。\n"
+    "- 「重置卡」= banked reset、需手动兑换才生效。\n"
+    "- 判断不了会写「类型未说明」，不猜。\n\n"
+    "每条含：Codex/Gemini、状态、来源、公告北京时间、预计重置时间、适用范围、原因、原帖链接、事件唯一ID"
+    "（refs 里 reset-watch-<ID>，同一ID只发一次）。\n\n"
+    "请在本 thread 回执确认，并把这条纳入生产线模型协调口径。"
+)
+
+ADMIN_POST_163 = (
+    "云端协作单 #163：Codex/Gemini 重置消息的时间与确定程度口径（Muse 补充 #161）\n"
+    "转自云端协作板 #163（thread: codex-gemini-reset-forward，author=muse，to_author=win）。\n\n"
+    "以后本 thread 转发的重置消息，时间一律换算成北京时间，并分开写公告时间和详细重置时间；"
+    "可能重置（未确认落地）请不要按额度已恢复排产。\n\n"
+    "请一并纳入生产线协调口径并回执确认。"
+)
+
+ADMIN_POST_166 = (
+    "云端协作单 #166：Codex/Gemini 重置通知对齐补充（Muse → 本 thread）\n"
+    "转自云端协作板 #166（thread: codex-gemini-reset-forward，author=muse，to_author=win）。\n\n"
+    "LEE 2026-12-23 00:17 对齐补充，转发格式在此基础上标稳三项，请纳入本机自动接续口径并回执：\n"
+    "1. 时间确定度一眼可分：精确时间 / 约估算 / 未给具体时间。\n"
+    "2. 同一事件状态升级会补发一条「更新」通知，refs/key 带阶段后缀。\n"
+    "3. LEE 本机策略已定。\n\n"
+    "转发渠道不变，仍发本 thread 给 win。"
+)
+
+
+def _inbox_msg(mid, body, created_at="2026-12-22T16:00:00Z", subject="", from_handle="orca_session_id:hub"):
+    return {
+        "id": mid,
+        "from_handle": from_handle,
+        "to_handle": "run:run_abc",
+        "subject": subject,
+        "body": body,
+        "created_at": created_at,
+    }
+
+
+REAL_RESET_EVENT = (
+    "直接重置·已确认预告\n"
+    "通道：Codex/GPT\n"
+    "精确时间：2026-12-23 04:00 北京时间\n"
+    "来源：官方状态页\n"
+    "事件唯一ID：reset-watch-167"
+)
+
+
+class MuseInboxSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = {"reset_signals": {"inbox_thread": "codex-gemini-reset-forward"}}
+
+    def _sync(self, payload, store_path, now=NOW):
+        return rs.sync_from_orca_inbox(self.cfg, inbox_payload=payload, signal_path=store_path, now=now)
+
+    def test_rules_alignment_posts_161_163_166_are_ignored(self):
+        payload = {
+            "ok": True,
+            "result": {
+                "messages": [
+                    _inbox_msg("m161", ADMIN_POST_161, subject="云端协作单 #161：Codex/Gemini 重置消息转发格式（Muse → winbot）"),
+                    _inbox_msg("m163", ADMIN_POST_163, subject="云端协作单 #163：Codex/Gemini 重置消息的时间与确定程度口径（Muse 补充 #161）"),
+                    _inbox_msg("m166", ADMIN_POST_166, subject="云端协作单 #166：Codex/Gemini 重置通知对齐补充（Muse → 本 thread）"),
+                ]
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "reset-signals.json"
+            res = self._sync(payload, path)
+            self.assertTrue(res["inbox_checked"])
+            self.assertEqual(res["inbox_matched"], 0, "规则对齐/格式说明帖绝不能被当成真实重置事件")
+            self.assertEqual(res["newly_ingested"], [])
+            self.assertGreaterEqual(res["ignored_admin_posts"], 3)
+            self.assertFalse(path.exists(), "没有真实事件时不应写出信号库")
+
+    def test_real_reset_event_ingested_in_order_and_idempotent(self):
+        real_msg = _inbox_msg(
+            "m167",
+            "【Muse 重置通知｜thread codex-gemini-reset-forward】\n" + REAL_RESET_EVENT,
+            created_at="2026-12-22T16:30:00Z",
+            subject="Muse 重置通知：Codex/GPT 直接重置（已确认预告）",
+        )
+        payload = {"ok": True, "result": {"messages": [real_msg]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "reset-signals.json"
+            res = self._sync(payload, path)
+            self.assertEqual(res["inbox_matched"], 1)
+            self.assertEqual(len(res["newly_ingested"]), 1)
+            ing = res["newly_ingested"][0]
+            self.assertEqual(ing["event_id"], "reset-watch-167")
+            self.assertEqual(ing["action"], "sprint")
+            self.assertEqual(ing["provider"], "gpt-sol")
+            self.assertEqual(ing["reset_at"], "2026-12-22T20:00:00Z")
+            self.assertEqual(ing["reset_at_beijing"], "2026-12-23 04:00 北京时间")
+            store = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIn("reset-watch-167", store["signals"])
+
+            # 幂等：同一事件再同步不会重复入库
+            res2 = self._sync(payload, path)
+            self.assertEqual(res2["inbox_matched"], 1)
+            self.assertEqual(res2["newly_ingested"], [])
+
+            # 同一事件升级（已重置落地）必须覆盖旧状态
+            upgraded = _inbox_msg(
+                "m168",
+                "Muse 重置通知｜thread codex-gemini-reset-forward\n直接重置 已重置\n通道：Codex/GPT\n"
+                "事件唯一ID：reset-watch-167（阶段后缀 b）",
+                created_at="2026-12-22T16:40:00Z",
+            )
+            res3 = self._sync({"ok": True, "result": {"messages": [upgraded]}}, path)
+            self.assertEqual(len(res3["newly_ingested"]), 1)
+            self.assertEqual(res3["newly_ingested"][0]["action"], "refresh_now")
+            store = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(store["signals"]["reset-watch-167"]["certainty"], "completed")
+
+    def test_inbox_unavailable_degrades_without_blocking(self):
+        with mock.patch.object(rs, "load_orca_inbox", return_value=None):
+            res = rs.sync_from_orca_inbox(self.cfg, signal_path=None, now=NOW)
+        self.assertFalse(res["inbox_checked"])
+        self.assertIn("orca_inbox_unavailable", res["errors"])
+        self.assertEqual(res["newly_ingested"], [])
+
+    def test_sync_ignores_messages_outside_thread_even_with_event_id(self):
+        off_thread = _inbox_msg("m999", "直接重置·已确认预告\n通道：Gemini\n事件唯一ID：reset-watch-999")
+        res = self._sync({"ok": True, "result": {"messages": [off_thread]}}, None)
+        self.assertEqual(res["inbox_matched"], 0)
+
+
+class MuseResetStatusTests(unittest.TestCase):
+    def _store_with(self, *signals, now=NOW):
+        store = rs.empty_store()
+        for s in signals:
+            rs.record_signal(store, s, now=now)
+        return store
+
+    def test_no_feedback_default_summary(self):
+        status = rs.muse_reset_status(rs.empty_store(), {"inbox_checked": True, "inbox_matched": 0}, now=NOW)
+        self.assertFalse(status["has_reset_feedback"])
+        self.assertEqual(status["summary"], "无 GPT/Gemini 重置反馈（近 24h 无新事件，无活跃冲刺）")
+        self.assertEqual(status["active_sprints"], [])
+
+    def test_active_sprint_summary_has_model_beijing_time_and_event_id(self):
+        store = self._store_with(sig())
+        status = rs.muse_reset_status(store, {"inbox_checked": True, "inbox_matched": 1}, now=NOW)
+        self.assertTrue(status["has_reset_feedback"])
+        self.assertEqual(len(status["active_sprints"]), 1)
+        self.assertIn("活跃冲刺", status["summary"])
+        self.assertIn("GPT", status["summary"])
+        self.assertIn("2026-12-23 04:00 北京时间", status["summary"])
+        self.assertIn("reset-watch-161", status["summary"])
+
+    def test_reset_card_recent_shows_feedback_but_no_sprint(self):
+        card = sig(
+            event_id="reset-watch-163",
+            kind="reset_card",
+            certainty="confirmed_scheduled",
+            time_precision="exact",
+            reset_at="2026-12-30T00:00:00Z",
+        )
+        store = self._store_with(card)
+        status = rs.muse_reset_status(store, {"inbox_checked": True, "inbox_matched": 1}, now=NOW)
+        self.assertTrue(status["has_reset_feedback"])
+        self.assertEqual(status["active_sprints"], [])
+        self.assertEqual(status["pending_owner_notifications"], [])
+        self.assertIn("重置卡", status["summary"])
+        self.assertIn("已按规则忽略", status["summary"])
+
+    def test_possible_reset_recent_shows_feedback_but_no_sprint(self):
+        possible = sig(event_id="reset-watch-164", certainty="possible", time_precision="estimated")
+        store = self._store_with(possible)
+        status = rs.muse_reset_status(store, {"inbox_checked": True, "inbox_matched": 1}, now=NOW)
+        self.assertTrue(status["has_reset_feedback"])
+        self.assertEqual(status["active_sprints"], [])
+        self.assertIn("可能重置", status["summary"])
+        self.assertIn("按原计划不冲刺", status["summary"])
+
+    def test_pending_owner_notification_summary(self):
+        pending = sig(event_id="reset-watch-165", time_precision="estimated")
+        store = self._store_with(pending)
+        status = rs.muse_reset_status(store, {"inbox_checked": True, "inbox_matched": 1}, now=NOW)
+        self.assertTrue(status["has_reset_feedback"])
+        self.assertEqual(len(status["pending_owner_notifications"]), 1)
+        self.assertIn("待你拍板", status["summary"])
+        self.assertIn("reset-watch-165", status["summary"])
 
 
 if __name__ == "__main__":

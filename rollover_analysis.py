@@ -805,6 +805,101 @@ def resolve_sender_bot(config: dict[str, Any] | None = None) -> str:
     return val or "Router"
 
 
+def resolve_sender_handles(bot_name: str, config: dict[str, Any] | None = None) -> list[str]:
+    """Headless ``--from`` candidates, most-preferred first (final entry always ``bot:<sender>``).
+
+    1. ``QUOTA_ROUTER_SENDER_HANDLE`` env — a full handle (e.g. ``run:run_xxx``).
+    2. ``QUOTA_ROUTER_SENDER_RUN`` env / ``config.auto_rollover.sender_run_id`` — durable Run mailbox
+       (``run:<id>``); verified on this machine that a business bot's ``orca orchestration reply``
+       to a ``run:`` sender succeeds (durable mailbox, no ``terminal_not_found``).
+    3. ``orca_session_id:<Router Home chat id>`` — the preferred sender, but Orca currently refuses
+       naming a chat as caller (``session_caller_chat_not_declarable``), so it is tried first and
+       skipped automatically when the CLI rejects it. Skipped for self-send (target == sender).
+    4. ``bot:<sender_bot>`` — always accepted headless (send works; bot replies may hit
+       ``terminal_not_found``, the nudge text tells the bot to ignore that).
+    """
+    candidates: list[str] = []
+    explicit = str(os.environ.get("QUOTA_ROUTER_SENDER_HANDLE") or "").strip()
+    if explicit:
+        candidates.append(explicit)
+    cfg = config if isinstance(config, dict) else {}
+    auto = cfg.get("auto_rollover") if isinstance(cfg.get("auto_rollover"), dict) else {}
+    run_id = str(os.environ.get("QUOTA_ROUTER_SENDER_RUN") or auto.get("sender_run_id") or "").strip()
+    if run_id:
+        candidates.append(run_id if run_id.startswith(("run:", "dispatch:")) else f"run:{run_id}")
+    sender_bot = resolve_sender_bot(config)
+    if bot_name != sender_bot:
+        home_id: str | None = None
+        try:
+            home_id = get_bot_home_chat_id(sender_bot)
+        except Exception:
+            home_id = None
+        if home_id:
+            candidates.append(f"orca_session_id:{home_id}")
+    candidates.append(f"bot:{sender_bot}")
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for handle in candidates:
+        if handle and handle not in seen:
+            seen.add(handle)
+            ordered.append(handle)
+    return ordered
+
+
+def _sender_identity_error(text: str) -> bool:
+    """True when Orca refused the *sender identity* (safe to retry with the next candidate)."""
+    return any(
+        code in text
+        for code in (
+            "session_caller_chat_not_declarable",
+            "no_active_sender_terminal",
+            "no orchestration identity",
+            "consumer_fenced",
+            "session_caller_",
+        )
+    )
+
+
+def _post_nudge(
+    handle: str | None,
+    bot_name: str,
+    subject: str,
+    body_path: Path,
+) -> tuple[str | None, Any]:
+    cmd = [resolve_orca_bin(), "orchestration", "send"]
+    if handle:
+        cmd += ["--from", handle]
+    cmd += [
+        "--to",
+        f"bot:{bot_name}",
+        "--type",
+        "handoff",
+        "--subject",
+        subject,
+        "--body-file",
+        str(body_path),
+        "--json",
+    ]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    return handle, proc
+
+
+_NUDGE_CLOSING = (
+    "\n\n本提醒为后台例行上下文保洁（Router 后台自动换卷巡查），请勿在主聊天向老大播报换卷详情：\n"
+    "• 完成后先调用 `orca orchestration reply --id <原消息ID> --body '已完成换卷'` 关掉本 handoff 单；\n"
+    "• 若该回执报 `terminal_not_found`（Router 后台发件箱暂无终端收件箱），忽略即可、不要重试，也不要向老大报错；\n"
+    "• **最终回复直接输出 `NO_REPLY`**，不要在主聊天向老大播报换卷详情"
+    "（仅当换卷失败或存在待拍板阻塞项时才在主聊天提醒老大）。"
+)
+
+
 def nudge_bot_rollover(
     bot_name: str,
     layer: str,
@@ -828,7 +923,8 @@ def nudge_bot_rollover(
             f"2. **务必把交接文件路径（`memory/handover-{today}.md`）与核心未完事项置顶写入 `MEMORY.md`**，"
             "这样 `orca bot new-chat` 开出新卷后第一轮即可自动看到并读回旧卷上下文；\n"
             "3. 确认当前无半截待拍板操作后，由你在 Home Chat 自己执行 `orca bot new-chat --json` 开启新主聊天；\n"
-            "4. 旧 Home Chat 保留作审计，固定第二层分析聊不受影响。完成后无需额外回报。"
+            "4. 旧 Home Chat 保留作审计，固定第二层分析聊不受影响。"
+            + _NUDGE_CLOSING
         )
     elif layer == "branch":
         subject = f"上下文水位提醒：{bot_name} 支线长聊建议总结换卷"
@@ -843,7 +939,8 @@ def nudge_bot_rollover(
             " --summary-file <摘要文件>`\n"
             "   （会归档摘要到 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、把原聊改名 `归档·<原标题>（MM-DD）`、"
             "并用 continue_branch 同名新开一聊接上摘要；旧聊保留为审计上下文，不声称已删除）\n"
-            "4. 新支线就绪后无需额外回报。"
+            "4. 新支线就绪即可。"
+            + _NUDGE_CLOSING
         )
     else:
         subject = f"上下文水位提醒：{bot_name} 第二层固定分析聊建议总结换卷"
@@ -855,64 +952,41 @@ def nudge_bot_rollover(
             f"3. 将摘要写入临时文件并执行：\n"
             f"   `python {HERE}\\rollover_analysis.py rebuild --bot \"{bot_name}\" --summary-file <摘要文件>`\n"
             "4. 该命令会自动新建 `0.🧭主控：分析与规划，Neon/Sol`、把旧聊改名为 `归档·分析与规划（MM-DD）`、归档摘要到 `memory/` 并原子更新 `config.json`。"
+            + _NUDGE_CLOSING
         )
 
     with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8", delete=False) as tmp:
         tmp.write(body)
         tmp_path = Path(tmp.name)
     try:
-        cmd = [
-            resolve_orca_bin(),
-            "orchestration",
-            "send",
-            "--to",
-            f"bot:{bot_name}",
-            "--type",
-            "handoff",
-            "--subject",
-            subject,
-            "--body-file",
-            str(tmp_path),
-            "--json",
-        ]
-        # 插件后台（worker.mjs）是无 session env 的独立进程：不显式 --from 会被 Orca 判
-        # no_active_sender_terminal（自动换卷因此停摆）。无 orchestration 身份时补 --from bot:<sender>。
-        sender: str | None = None
-        if not has_orchestration_identity():
-            sender = resolve_sender_bot(config)
-            cmd[3:3] = ["--from", f"bot:{sender}"]
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
+        # 插件后台（worker.mjs）无 session env：候选发件人按 resolve_sender_handles 依次尝试
+        # （配置的 run 邮箱 → Router Home chat session → bot:<sender> 兜底），只有发件人身份被 Orca 拒绝时才换下一个。
+        candidates: list[str | None] = ([None] if has_orchestration_identity() else []) + resolve_sender_handles(
+            bot_name, config
         )
-        if proc.returncode != 0 and sender is None:
+        attempts: list[str] = []
+        sender: str | None = None
+        proc: Any = None
+        for handle in candidates:
+            handle, proc = _post_nudge(handle, bot_name, subject, tmp_path)
+            attempts.append(handle or "env")
+            if proc.returncode == 0:
+                sender = handle
+                break
             combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
-            if "no_active_sender_terminal" in combined or "no orchestration identity" in combined:
-                # 运行时才发现没有身份（env 判定失准）：兜底重试一次，显式带 --from bot:<sender>
-                sender = resolve_sender_bot(config)
-                retry_cmd = list(cmd)
-                retry_cmd[3:3] = ["--from", f"bot:{sender}"]
-                proc = subprocess.run(
-                    retry_cmd,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=30,
-                )
-        if proc.returncode != 0:
-            raise RuntimeError((proc.stderr or proc.stdout).strip()[:240])
+            if not _sender_identity_error(combined):
+                raise RuntimeError(combined.strip()[:240])
+        if proc is None or proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()[:240] if proc is not None else "no attempt made"
+            raise RuntimeError(f"nudge send failed (attempts={attempts}): {detail}")
         data = json.loads(proc.stdout)
         return {
             "ok": True,
             "bot": bot_name,
             "layer": layer,
             "subject": subject,
-            "from": f"bot:{sender}" if sender else None,
+            "from": sender,
+            "from_attempts": attempts,
             "result": data.get("result", data),
         }
     finally:

@@ -233,7 +233,13 @@
     "cooldown_hours": 6,
     "require_idle": true,
     "sender_bot": "Router",
-    "sender_note": "插件后台无 session env 时 nudge 用 --from bot:<sender_bot> 发送（Orca 需要显式发送身份，否则 no_active_sender_terminal）；可用环境变量 QUOTA_ROUTER_SENDER_BOT 覆盖。"
+    "sender_run_id": "",
+    "sender_note": "插件后台无 session env 时 nudge 用 --from 显式发送身份（否则 no_active_sender_terminal）；候选顺序：sender_run_id(run:<id>，durable 且业务 Bot 可回执) → orca_session_id:<Router Home chat>（Orca 当前拒收 session_caller_chat_not_declarable，自动跳过）→ bot:<sender_bot> 兜底；可用环境变量 QUOTA_ROUTER_SENDER_BOT / QUOTA_ROUTER_SENDER_RUN / QUOTA_ROUTER_SENDER_HANDLE 覆盖。"
+  },
+  "reset_signals": {
+    "inbox_thread": "codex-gemini-reset-forward",
+    "inbox_limit": 50,
+    "note": "30m 巡查 0-Token 兜底扫描 orca orchestration inbox：只认含 reset-watch-<ID> 的真实 Muse 重置事件（规则对齐/格式说明/回执确认帖一律忽略），命中后按消息时间顺序 ingest 进 out/reset-signals.json。"
   },
   "home_rollover": {
     "warn_messages": 60,

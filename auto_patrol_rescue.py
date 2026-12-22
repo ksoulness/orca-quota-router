@@ -670,6 +670,9 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
     t0 = time.monotonic()
     config = load_config(config_path)
 
+    # 0-Token 收件箱兜底：先把 Muse 重置反馈同步进 out/reset-signals.json，随后 collect_quota 才能用最新信号定冲刺
+    muse_sync = reset_signal_engine.sync_from_orca_inbox(config)
+
     # Run all 4 independent scans concurrently (cuts wall-clock latency from ~61s down to ~12-18s).
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_quota = pool.submit(collect_quota.collect, config, timeout=60.0, state_dir=str(OUT_DIR))
@@ -692,6 +695,7 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
         config=config,
         reset_signals=reset_store,
     )
+    findings["muse_reset_status"] = reset_signal_engine.muse_reset_status(reset_store, muse_sync)
     if findings.get("cleared_cooldown_sessions"):
         save_state(state)
     extra_autos = _scan_runs_in_new_automations(quota, config)

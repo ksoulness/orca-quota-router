@@ -455,5 +455,144 @@ class PrecheckHardeningTests(unittest.TestCase):
             self.assertIn("auto_switchable", out)
 
 
+class MuseResetStatusPatrolTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = copy.deepcopy(quota_router.load_config())
+
+    def test_precheck_stays_clean_for_reset_card_and_possible_signals(self):
+        store = rs.empty_store()
+        rs.record_signal(
+            store,
+            {
+                "event_id": "reset-watch-163",
+                "provider": "gpt-sol",
+                "kind": "reset_card",
+                "certainty": "confirmed_scheduled",
+                "time_precision": "exact",
+                "reset_at": "2026-12-30T00:00:00Z",
+            },
+            now="2026-12-22T16:00:00Z",
+        )
+        rs.record_signal(
+            store,
+            {
+                "event_id": "reset-watch-164",
+                "provider": "gemini-neon",
+                "kind": "direct_reset",
+                "certainty": "possible",
+                "time_precision": "estimated",
+            },
+            now="2026-12-22T16:00:00Z",
+        )
+        status = rs.muse_reset_status(store, {"inbox_checked": True, "inbox_matched": 2}, now="2026-12-22T16:00:00Z")
+        self.assertTrue(status["has_reset_feedback"])
+        self.assertEqual(status["active_sprints"], [])
+        self.assertEqual(status["pending_owner_notifications"], [])
+
+        res = auto_patrol_rescue.classify_patrol(
+            quota={
+                "routing": {"decision": {"status": "ok", "provider": "gemini-neon"}, "dynamic_budget": {}},
+                "entries": [
+                    {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 80.0, "status": "ok", "account_role": "main"},
+                    {"provider": "gemini-neon", "window": "5h", "remaining_percent": 60.0, "status": "ok", "account_role": "main"},
+                    {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 60.0, "status": "ok"},
+                ],
+                "quota_surges": [],
+            },
+            supervise={"issues": []},
+            model_chats={"chats": []},
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=self.cfg,
+            reset_signals=store,
+        )
+        self.assertFalse(res["has_action"], "重置卡/可能重置绝不能唤醒 precheck（保持 0 Token 跳过）")
+        self.assertEqual([x for x in res["needs_owner_items"] if x["category"] == "reset_notify_owner"], [])
+
+    def test_patrol_scan_syncs_inbox_before_quota_and_attaches_muse_reset_status(self):
+        order = []
+        sync_result = {
+            "checked_at": "2026-12-22T16:00:00Z",
+            "inbox_checked": True,
+            "inbox_matched": 1,
+            "newly_ingested": [
+                {"event_id": "reset-watch-167", "action": "sprint", "provider": "gpt-sol"}
+            ],
+            "ignored_admin_posts": 3,
+            "messages_seen": 10,
+            "thread": "codex-gemini-reset-forward",
+            "errors": [],
+        }
+
+        def fake_sync(config=None, *args, **kwargs):
+            order.append("sync")
+            return sync_result
+
+        def fake_collect(config, **kwargs):
+            order.append("collect")
+            return {
+                "routing": {"decision": {"status": "ok", "provider": "gpt-sol"}, "dynamic_budget": {}},
+                "entries": [],
+                "quota_surges": [],
+            }
+
+        healthy = {
+            "stalled": False,
+            "stalled_hours": None,
+            "reason": None,
+            "last_run_at": None,
+            "automation_bound_overflow": [],
+            "needs_owner_items": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            with mock.patch.object(
+                auto_patrol_rescue.reset_signal_engine, "sync_from_orca_inbox", side_effect=fake_sync
+            ), mock.patch.object(
+                auto_patrol_rescue.collect_quota, "collect", side_effect=fake_collect
+            ), mock.patch.object(
+                auto_patrol_rescue.supervise_bots, "scan", return_value={"issues": []}
+            ), mock.patch.object(
+                auto_patrol_rescue.scan_model_chats, "scan_all_bot_chats", return_value={"chats": []}
+            ), mock.patch.object(
+                auto_patrol_rescue.manage_queues, "scan_failed_queues", return_value={"chats": []}
+            ), mock.patch.object(
+                auto_patrol_rescue, "_scan_runs_in_new_automations", return_value=[]
+            ), mock.patch.object(
+                auto_patrol_rescue, "check_rollover_health", return_value=healthy
+            ), mock.patch.object(
+                auto_patrol_rescue, "load_state", return_value={"rescued": {}}
+            ), mock.patch.object(
+                auto_patrol_rescue, "OUT_DIR", tmpdir
+            ), mock.patch.object(
+                auto_patrol_rescue, "FINDINGS_PATH", tmpdir / "patrol-findings-live.json"
+            ), mock.patch.object(
+                auto_patrol_rescue, "RESET_SIGNALS_PATH", tmpdir / "reset-signals.json"
+            ):
+                findings = auto_patrol_rescue.run_patrol_scan()
+            saved = json.loads((tmpdir / "patrol-findings-live.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(order[0], "sync", "inbox 同步必须在 collect_quota 之前，冲刺信号才能立刻进路由")
+        self.assertIn("muse_reset_status", findings)
+        status = findings["muse_reset_status"]
+        for key in (
+            "checked_at",
+            "inbox_checked",
+            "inbox_matched",
+            "newly_ingested",
+            "active_sprints",
+            "pending_owner_notifications",
+            "recent_signals_24h",
+            "has_reset_feedback",
+            "summary",
+        ):
+            self.assertIn(key, status)
+        self.assertTrue(status["inbox_checked"])
+        self.assertEqual(status["inbox_matched"], 1)
+        self.assertEqual([x["event_id"] for x in status["newly_ingested"]], ["reset-watch-167"])
+        self.assertFalse(findings["has_action"], "空信号库 + 无异常 -> 0 Token 跳过")
+        self.assertIn("muse_reset_status", saved)
+
+
 if __name__ == "__main__":
     unittest.main()
