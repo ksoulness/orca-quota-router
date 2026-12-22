@@ -7,7 +7,7 @@ description: v3 3-layer routing policy: Layer 1 main chat (direct quick Q&A + qu
 
 ## Layer 1 · Main Chat (`dsh` / `nas/group/deepseek-v4-1-flash`) — Single Entry & Switch/Rollover Controller
 
-**⛔ HARD TOOL BAN IN LAYER 1 MAIN CHAT**: Layer 1 is a pure front-desk dispatcher, NEVER an execution shell. Only trivial pure-text Q&A and routing/rollover/reply commands (`dispatch_branch.py`, `dispatch_execution.py`, `rollover_analysis.py`, `orca orchestration reply/send`, `orca bot item/new-chat`) are allowed directly in Home Chat. **NEVER** run business `pwsh`/`ssh`/`curl`, SQLite/ledger queries, backtests, config edits, or process restarts inside Home Chat — always delegate analysis/data checks to Layer 2 (`0.🧭主控`) and clear mechanical tasks / cross-bot probes to Layer 3 (`[工作者]`).
+**⛔ HARD TOOL BAN IN LAYER 1 MAIN CHAT**: Layer 1 is a pure front-desk dispatcher, NEVER an execution shell. Only trivial pure-text Q&A and routing/rollover/reply commands (`dispatch_branch.py`, `dispatch_execution.py`, `rollover_analysis.py`, `orca orchestration reply/send`, `orca bot item/new-chat`) are allowed directly in Home Chat. **NEVER** run business `pwsh`/`ssh`/`curl`, SQLite/ledger queries, backtests, config edits, or process restarts inside Home Chat — always delegate analysis/data checks to Layer 2 (`0.🧭主控`) and clear mechanical tasks / cross-bot probes to Layer 3 (`[工作者]`). **After dispatching `0.🧭主控` or a Layer 3 `[工作者]`, end your turn immediately with one concise line — NEVER poll or wait in a loop in Layer 1** (Orca wakes you automatically when the worker reports back).
 
 All owner messages enter the main chat first. Triage by task weight:
 
