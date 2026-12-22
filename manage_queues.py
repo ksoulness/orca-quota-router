@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from quota_router import CONFIG_PATH, load_config
+from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 import switch_chat
 
 
@@ -85,8 +85,8 @@ def scan_failed_queues(
     config = load_config(config_path)
     cli_cmd = resolve_queue_cli(config)
 
-    bots = _run_json(["orca", "bot", "list", "--json"]).get("result", {}).get("bots", [])
-    agents = _run_json(["orca", "agent", "list", "--json"]).get("result", {}).get("agents", [])
+    bots = _run_json([resolve_orca_bin(), "bot", "list", "--json"]).get("result", {}).get("bots", [])
+    agents = _run_json([resolve_orca_bin(), "agent", "list", "--json"]).get("result", {}).get("agents", [])
     live_sids = {
         str(a.get("orcaSessionId"))
         for a in agents
@@ -100,7 +100,7 @@ def scan_failed_queues(
         if not bname:
             continue
         try:
-            chats = _run_json(["orca", "bot", "chats", "--bot", bname, "--json"]).get("result", {}).get("chats", [])
+            chats = _run_json([resolve_orca_bin(), "bot", "chats", "--bot", bname, "--json"]).get("result", {}).get("chats", [])
         except Exception:
             continue
         for c in chats:

@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from quota_router import load_config
+from quota_router import load_config, resolve_orca_bin
 from rollover_analysis import collect_context_levels
 from switch_chat import inspect_chat, resolve_chat_model_cli
 
@@ -77,11 +77,11 @@ def run_json(command: list[str]) -> dict[str, Any]:
 
 
 def bot_list() -> list[dict[str, Any]]:
-    return run_json(["orca", "bot", "list", "--json"]).get("result", {}).get("bots", [])
+    return run_json([resolve_orca_bin(), "bot", "list", "--json"]).get("result", {}).get("bots", [])
 
 
 def chat_list(name: str, *, include_closed: bool = False) -> list[dict[str, Any]]:
-    cmd = ["orca", "bot", "chats", "--bot", name]
+    cmd = [resolve_orca_bin(), "bot", "chats", "--bot", name]
     if include_closed:
         cmd.append("--all")
     cmd.append("--json")
@@ -89,7 +89,7 @@ def chat_list(name: str, *, include_closed: bool = False) -> list[dict[str, Any]
 
 
 def active_agents() -> list[dict[str, Any]]:
-    return run_json(["orca", "agent", "list", "--json"]).get("result", {}).get("agents", [])
+    return run_json([resolve_orca_bin(), "agent", "list", "--json"]).get("result", {}).get("agents", [])
 
 
 def neon_currently_allowed() -> bool | None:
@@ -204,7 +204,7 @@ def scan(
                 }
                 if chat_id:
                     item["rescue_command"] = (
-                        f"python {HERE}\\switch_chat.py rescue --session {chat_id}"
+                        f"python E:\\Code\\Ops\\tools\\quota-router\\switch_chat.py rescue --session {chat_id}"
                     )
                     if inspect_models and cli_info and cli_info.get("available"):
                         try:
@@ -262,7 +262,7 @@ def scan(
                         "title": "Home",
                         "messages": row["home"].get("messages"),
                         "chars": row["home"].get("chars"),
-                        "nudge_command": f'python {HERE}\\rollover_analysis.py nudge --bot "{bot_name}" --layer home',
+                        "nudge_command": f'python E:\\Code\\Ops\\tools\\quota-router\\rollover_analysis.py nudge --bot "{bot_name}" --layer home',
                     }
                 )
             if row["analysis"].get("level") == "rollover":
@@ -274,7 +274,7 @@ def scan(
                         "title": row["analysis"].get("title") or "0.🧭主控：分析与规划",
                         "messages": row["analysis"].get("messages"),
                         "chars": row["analysis"].get("chars"),
-                        "nudge_command": f'python {HERE}\\rollover_analysis.py nudge --bot "{bot_name}" --layer analysis',
+                        "nudge_command": f'python E:\\Code\\Ops\\tools\\quota-router\\rollover_analysis.py nudge --bot "{bot_name}" --layer analysis',
                     }
                 )
 

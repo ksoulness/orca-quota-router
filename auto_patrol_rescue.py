@@ -15,10 +15,11 @@ import json
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
-from quota_router import CONFIG_PATH, load_config
+from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 import collect_quota
 import manage_queues
 import reset_signals as reset_signal_engine
@@ -31,6 +32,9 @@ OUT_DIR = HERE / "out"
 FINDINGS_PATH = OUT_DIR / "patrol-findings-live.json"
 STATE_PATH = OUT_DIR / "auto-rescue-state.json"
 RESET_SIGNALS_PATH = OUT_DIR / "reset-signals.json"
+PRECHECK_ERROR_PATH = OUT_DIR / "patrol-precheck-error.json"
+ROLLOVER_STATE_PATH = OUT_DIR / "auto-rollover-state.json"
+ROLLOVER_STALL_HOURS = 6.0
 COOLDOWN_HOURS = 2.0
 
 PROVIDER_FAMILY = {"gemini-neon": "gemini", "gpt-sol": "gpt"}
@@ -544,7 +548,7 @@ def _scan_runs_in_new_automations(quota: dict[str, Any], config: dict[str, Any])
         return []
 
     try:
-        autos = _run_json(["orca", "automations", "list", "--json"], timeout=30).get("result", {})
+        autos = _run_json([resolve_orca_bin(), "automations", "list", "--json"], timeout=30).get("result", {})
         if isinstance(autos, dict):
             autos = autos.get("automations", [])
     except Exception:
@@ -582,6 +586,86 @@ def _scan_runs_in_new_automations(quota: dict[str, Any], config: dict[str, Any])
     return hits
 
 
+def check_rollover_health(
+    *,
+    state_path: Path | None = None,
+    now: datetime | None = None,
+    stall_hours: float = ROLLOVER_STALL_HOURS,
+) -> dict[str, Any]:
+    """0 额外开销的换卷健康检查（只读本地状态文件，不跑任何子进程）。
+
+    1. ``out/auto-rollover-state.json`` 超过 6 小时未更新（或文件缺失）-> 插件自动换卷停摆；
+    2. 自动化固定子聊超硬线（由 ``rollover_analysis.py auto`` 写入 ``automation_bound_rollover``）-> 需人工原子迁绑。
+    """
+    path = state_path or ROLLOVER_STATE_PATH
+    ref = now or utc_now()
+    ref_iso = ref.strftime("%Y-%m-%dT%H:%M:%SZ")
+    result: dict[str, Any] = {
+        "checked_at": ref_iso,
+        "state_path": str(path),
+        "state_found": False,
+        "last_run_at": None,
+        "stalled": False,
+        "stalled_hours": None,
+        "reason": None,
+        "automation_bound_overflow": [],
+        "needs_owner_items": [],
+    }
+    data: Any = None
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            data = None
+    if not isinstance(data, dict):
+        result["stalled"] = True
+        result["reason"] = "state_file_missing_or_unreadable"
+    else:
+        result["state_found"] = True
+        last = data.get("last_run_at") or data.get("last_checked_at")
+        result["last_run_at"] = last
+        age_hours: float | None = None
+        if last:
+            try:
+                age_hours = (ref - datetime.fromisoformat(str(last).replace("Z", "+00:00"))).total_seconds() / 3600.0
+            except Exception:
+                age_hours = None
+        if age_hours is None or age_hours > stall_hours:
+            result["stalled"] = True
+            result["stalled_hours"] = None if age_hours is None else round(age_hours, 1)
+            result["reason"] = "last_run_missing" if age_hours is None else f"last_run_older_than_{stall_hours:g}h"
+        for row in data.get("automation_bound_rollover") or []:
+            if isinstance(row, dict):
+                result["automation_bound_overflow"].append(row)
+
+    if result["stalled"]:
+        result["needs_owner_items"].append({
+            "category": "auto_rollover_stalled",
+            "bot": "全服",
+            "session_id": "",
+            "title": "插件自动换卷停摆：auto-rollover-state.json 超过 6 小时未更新",
+            "reason": (
+                f"自动换卷状态文件 {path.name} 距今 "
+                f"{result['stalled_hours'] if result['stalled_hours'] is not None else '未知'} 小时未更新"
+                f"（原因：{result['reason']}），说明插件 2h 后台自动换卷已停摆，"
+                "请检查 rollover_analysis.py auto（插件日志）并把水位巡检改为人工兜底。"
+            ),
+        })
+    for row in result["automation_bound_overflow"]:
+        result["needs_owner_items"].append({
+            "category": "automation_chat_needs_migration",
+            "bot": row.get("bot") or "全服",
+            "session_id": row.get("session_id") or "",
+            "title": f"自动化固定子聊超硬线：{str(row.get('title') or '')[:60]}",
+            "reason": (
+                f"自动化绑定聊天上下文已达 {row.get('messages')} 条 / {row.get('chars')} 字，超过硬线"
+                "（120 条 / 18 万字）。自动换卷绝不盲目新建（会断绑），请人工原子迁绑："
+                "新建同配置聊天 -> 迁移自动化绑定 -> 归档旧聊。"
+            ),
+        })
+    return result
+
+
 def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
     t0 = time.monotonic()
     config = load_config(config_path)
@@ -615,6 +699,22 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
         findings["needs_owner_items"].extend(extra_autos)
         findings["summary"]["needs_owner_items"] = len(findings["needs_owner_items"])
         findings["has_action"] = True
+
+    # 换卷健康：只读本地状态文件（自动换卷停摆 / 自动化固定子聊超硬线）
+    rollover_health = check_rollover_health()
+    findings["rollover_health"] = {
+        "stalled": rollover_health["stalled"],
+        "stalled_hours": rollover_health["stalled_hours"],
+        "reason": rollover_health["reason"],
+        "last_run_at": rollover_health["last_run_at"],
+        "automation_bound_overflow": len(rollover_health["automation_bound_overflow"]),
+    }
+    if rollover_health["needs_owner_items"]:
+        findings["needs_owner_items"].extend(rollover_health["needs_owner_items"])
+        findings["summary"]["needs_owner_items"] = len(findings["needs_owner_items"])
+        findings["has_action"] = True
+
+    findings["should_wake"] = bool(findings.get("has_action"))
     findings["duration_ms"] = int((time.monotonic() - t0) * 1000)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     FINDINGS_PATH.write_text(json.dumps(findings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -723,8 +823,29 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.command == "precheck":
-        findings = run_patrol_scan(args.config)
-        if not findings["has_action"]:
+        try:
+            findings = run_patrol_scan(args.config)
+        except Exception as exc:
+            # precheck 自身报错绝不能被当成「全绿 exit 1」吞掉：写错误文件并返回 exit 0 唤醒巡查建 Needs you
+            payload = {
+                "status": "error",
+                "error": f"{type(exc).__name__}: {exc}",
+                "traceback": traceback.format_exc()[-2000:],
+                "checked_at": utc_now_iso(),
+                "hint": "precheck 自身报错（不是扫描全绿），必须唤醒巡查建 Needs you",
+            }
+            try:
+                OUT_DIR.mkdir(parents=True, exist_ok=True)
+                PRECHECK_ERROR_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            except OSError:
+                pass
+            print(json.dumps({"precheck_error": payload["error"], "error_file": str(PRECHECK_ERROR_PATH)}, ensure_ascii=False))
+            return 0
+        if not findings.get("should_wake", findings.get("has_action", False)):
+            try:
+                PRECHECK_ERROR_PATH.unlink(missing_ok=True)
+            except OSError:
+                pass
             print("ALL_CLEAN")
             return 1
         print(json.dumps(findings["summary"], ensure_ascii=False))

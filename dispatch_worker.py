@@ -9,7 +9,7 @@ import subprocess
 import sys
 from typing import Any
 
-from quota_router import CONFIG_PATH, load_config
+from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 
 def worker_spec(worker: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -67,7 +67,7 @@ def launch_worker(
     selected = worker_spec(worker, config)
     task_title = title or task.splitlines()[0][:100]
     command = [
-        "orca",
+        resolve_orca_bin(),
         "orchestration",
         "worker-start",
         "--worktree",

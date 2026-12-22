@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from quota_router import CONFIG_PATH, load_config
+from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 import switch_chat
 
 BUSY_STATES = frozenset({"working", "running", "streaming", "thinking", "in_progress"})
@@ -25,7 +25,7 @@ def utc_now_iso() -> str:
 
 def _run_orca_json(args: list[str], timeout: int = 30) -> dict[str, Any]:
     proc = subprocess.run(
-        ["orca", *args, "--json"],
+        [resolve_orca_bin(), *args, "--json"],
         capture_output=True,
         text=True,
         encoding="utf-8",

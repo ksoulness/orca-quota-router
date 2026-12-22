@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from quota_router import CONFIG_PATH, load_config
+from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 
 OWNER_APPROVED_CHOICES = frozenset({"self-neon", "self-sol"})
@@ -196,7 +196,7 @@ def main() -> int:
     spec = build_worker_spec(title, args.task, args.handoff, choice)
 
     command = [
-        "orca",
+        resolve_orca_bin(),
         "orchestration",
         "worker-start",
         "--worktree",

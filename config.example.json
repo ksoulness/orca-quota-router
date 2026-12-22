@@ -248,6 +248,21 @@
     "max_messages": 40,
     "max_chars": 60000
   },
+  "branch_rollover": {
+    "warn_messages": 60,
+    "warn_chars": 80000,
+    "max_messages": 100,
+    "max_chars": 140000,
+    "note": "普通支线长聊（非固定 0.🧭主控、非自动化绑定）：超 max 后 auto 只向该 Bot Home 发支线换卷 nudge，由该 Bot 整理摘要后执行 rollover-branch 续接。"
+  },
+  "automation_rollover": {
+    "warn_messages": 80,
+    "warn_chars": 120000,
+    "max_messages": 120,
+    "max_chars": 180000,
+    "note": "绑定了固定 chat/session 的自动化专用子聊天：auto 绝不盲目新建换卷（防断绑），超 max 只输出 action=warn_automation_migrate 提醒人工原子迁绑。"
+  },
+  "rollover_exempt_sessions": [],
   "three_layer_exempt_bots": [
     "Router",
     "Hub"

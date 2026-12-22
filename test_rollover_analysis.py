@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rollover_analysis 单测：Router / Hub 等三层豁免 Bot 的 L1 Home 纳入水位采集与自动换卷（L2 保持 exempt）。"""
+"""rollover_analysis 单测：全服动态发现、Router/Hub L1 监控、支线/自动化子聊分级、auto 调度与 rollover-branch。"""
 
 import copy
 import json
@@ -22,34 +22,160 @@ def _context_ok(sid, **kwargs):
     }
 
 
-class RouterHomeMonitoringTests(unittest.TestCase):
+CHATS = {
+    "Router": [
+        {"id": "home-router", "title": "Home", "home": True, "closed": False},
+        {"id": "l2-router", "title": "1.🛡️ 全服额度与模型自动巡查救援（每30m）", "closed": False},
+        {"id": "arch-1", "title": "归档·旧聊（12-01）", "closed": False},
+        {"id": "worker-1", "title": "[工作者] 任务X", "closed": False},
+        {"id": "exempt-1", "title": "被豁免的支线", "closed": False},
+    ],
+    "Win": [
+        {"id": "home-win", "title": "Home", "home": True, "closed": False},
+        {"id": "s-win", "title": "0.🧭主控：分析与规划，Neon", "closed": False},
+        {"id": "branch-1", "title": "长支线 A", "closed": False},
+        {"id": "closed-1", "title": "已关闭支线", "closed": True},
+    ],
+    "Hub": [
+        {"id": "home-hub", "title": "Home", "home": True, "closed": False},
+    ],
+}
+
+
+def _fake_orca_json(args, timeout=30.0):
+    if args[:2] == ["bot", "list"]:
+        return {"result": {"bots": [{"name": "Router"}, {"name": "Win"}, {"name": "Alpha"}]}}
+    if args[:2] == ["bot", "chats"]:
+        bot = args[args.index("--bot") + 1]
+        return {"result": {"chats": CHATS.get(bot, [])}}
+    if args[:2] == ["automations", "list"]:
+        return {
+            "result": {
+                "automations": [
+                    {"id": "a1", "bot": {"runsIn": "chat", "chat": {"sessionId": "l2-router"}}},
+                    {"id": "a2", "bot": {"runsIn": "new"}},
+                ]
+            }
+        }
+    return None
+
+
+class BotDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = copy.deepcopy(quota_router.load_config())
+
+    def test_dynamic_bot_discovery_unions_orca_bot_list_and_config(self):
+        with mock.patch.object(rollover_analysis, "_orca_json", side_effect=_fake_orca_json):
+            names = rollover_analysis.list_bot_names(self.cfg)
+        self.assertIn("Alpha", names, "新建 Bot（只在 orca bot list 里）也必须被纳入")
+        self.assertIn("Router", names)
+        self.assertIn("Hub", names, "config 里的三层豁免 Bot 仍要合并")
+
+    def test_bot_list_failure_falls_back_to_config_lists(self):
+        with mock.patch.object(rollover_analysis, "_orca_json", return_value=None):
+            names = rollover_analysis.list_bot_names(self.cfg)
+        expected = set(self.cfg.get("analysis_chats") or {}) | set(self.cfg.get("three_layer_exempt_bots") or [])
+        self.assertTrue(expected <= set(names))
+        self.assertIn("Router", names)
+        self.assertIn("Hub", names)
+
+    def test_automation_bound_session_ids_reads_bound_chat(self):
+        with mock.patch.object(rollover_analysis, "_orca_json", side_effect=_fake_orca_json):
+            bound = rollover_analysis.automation_bound_session_ids()
+        self.assertEqual(bound, {"l2-router"})
+
+    def test_automation_list_failure_degrades_to_empty_set(self):
+        with mock.patch.object(rollover_analysis, "_orca_json", return_value=None):
+            self.assertEqual(rollover_analysis.automation_bound_session_ids(), set())
+
+
+class CollectContextLevelsTests(unittest.TestCase):
     def setUp(self):
         self.cfg = copy.deepcopy(quota_router.load_config())
         self.cfg["analysis_chats"] = {
             "Win": {"session_id": "s-win", "title": "0.🧭主控：分析与规划，Neon"}
         }
+        self.cfg["rollover_exempt_sessions"] = ["exempt-1"]
 
-    def test_collect_context_levels_includes_router_and_hub_home_with_l2_exempt(self):
-        home_map = {"Router": "home-router", "Hub": "home-hub", "Win": "home-win"}
-        with mock.patch.object(
-            rollover_analysis, "get_bot_home_chat_id", side_effect=lambda name: home_map.get(name)
-        ), mock.patch.object(
-            rollover_analysis, "measure_session_context", side_effect=_context_ok
-        ), mock.patch.object(
-            rollover_analysis, "measure_recent_dsh_mb", return_value=0.4
-        ):
-            result = rollover_analysis.collect_context_levels(self.cfg)
+    def _collect(self, bot_names=None, levels=None):
+        levels = levels or {}
+        calls = []
 
-        rows = {row["bot"]: row for row in result["bots"]}
-        self.assertIn("Router", rows, "Router 必须纳入 L1 Home 水位采集")
-        self.assertIn("Hub", rows, "Hub 必须纳入 L1 Home 水位采集")
+        def fake_measure(sid, **kwargs):
+            calls.append((sid, kwargs))
+            lvl = levels.get(sid, "ok")
+            return {
+                "checked": True,
+                "messages": 10,
+                "chars": 100,
+                "level": lvl,
+                "rollover_recommended": lvl == "rollover",
+            }
+
+        with mock.patch.object(rollover_analysis, "_orca_json", side_effect=_fake_orca_json), \
+             mock.patch.object(rollover_analysis, "measure_session_context", side_effect=fake_measure), \
+             mock.patch.object(rollover_analysis, "measure_recent_dsh_mb", return_value=None):
+            result = rollover_analysis.collect_context_levels(
+                self.cfg, bot_names=bot_names, use_cache=False
+            )
+        return result, calls
+
+    def test_collect_includes_router_and_hub_home_and_keeps_l2_exempt(self):
+        result, _ = self._collect(bot_names=["Router", "Hub", "Win"])
+        rows = {r["bot"]: r for r in result["bots"]}
+        self.assertIn("Router", rows)
+        self.assertIn("Hub", rows)
         self.assertEqual(rows["Router"]["home"]["session_id"], "home-router")
-        self.assertEqual(rows["Router"]["home"]["level"], "ok")
         self.assertEqual(rows["Router"]["analysis"]["level"], "exempt")
         self.assertEqual(rows["Hub"]["analysis"]["level"], "exempt")
-        self.assertIn("Win", rows)
 
-    def test_router_home_rollover_is_triggered_by_auto_rollover(self):
+    def test_dynamic_discovery_scans_every_bot_from_orca_bot_list(self):
+        result, _ = self._collect()  # 不传 bot_names -> 走动态发现
+        bots = {r["bot"] for r in result["bots"]}
+        self.assertIn("Alpha", bots, "orca bot list 新 Bot 必须自动纳入")
+        self.assertIn("Router", bots)
+        self.assertIn("Win", bots)
+
+    def test_extra_chat_roles_and_exclusions(self):
+        result, calls = self._collect(bot_names=["Router", "Win"])
+        rows = {r["bot"]: r for r in result["bots"]}
+
+        router_branches = {b["session_id"]: b for b in rows["Router"]["branches"]}
+        self.assertIn("l2-router", router_branches, "自动化绑定子聊必须纳入")
+        self.assertEqual(router_branches["l2-router"]["role"], "automation_bound")
+        self.assertEqual(router_branches["l2-router"]["action"], "none")
+        self.assertNotIn("home-router", router_branches)
+        self.assertNotIn("arch-1", router_branches, "归档· 旧聊排除")
+        self.assertNotIn("worker-1", router_branches, "[工作者] 临时子聊排除")
+        self.assertNotIn("exempt-1", router_branches, "rollover_exempt_sessions 豁免")
+
+        win_branches = {b["session_id"]: b for b in rows["Win"]["branches"]}
+        self.assertEqual(win_branches["branch-1"]["role"], "branch")
+        self.assertNotIn("s-win", win_branches, "固定 0.🧭主控 分析聊不重复算支线")
+        self.assertNotIn("closed-1", win_branches, "已关闭聊天排除")
+
+        # 阈值：自动化 80/120000/120/180000；普通支线 60/80000/100/140000
+        by_sid = {sid: kw for sid, kw in calls}
+        self.assertEqual(by_sid["l2-router"]["warn_messages"], 80)
+        self.assertEqual(by_sid["l2-router"]["max_messages"], 120)
+        self.assertEqual(by_sid["l2-router"]["max_chars"], 180000)
+        self.assertEqual(by_sid["branch-1"]["warn_messages"], 60)
+        self.assertEqual(by_sid["branch-1"]["max_messages"], 100)
+        self.assertEqual(by_sid["branch-1"]["max_chars"], 140000)
+
+    def test_branch_and_automation_rollover_actions(self):
+        levels = {"branch-1": "rollover", "l2-router": "rollover"}
+        result, _ = self._collect(bot_names=["Router", "Win"], levels=levels)
+        rows = {r["bot"]: r for r in result["bots"]}
+        win_branch = rows["Win"]["branches"][0]
+        self.assertEqual(win_branch["level"], "rollover")
+        self.assertEqual(win_branch["action"], "branch_rollover")
+        router_auto = next(b for b in rows["Router"]["branches"] if b["session_id"] == "l2-router")
+        self.assertEqual(router_auto["action"], "warn_automation_migrate")
+        self.assertEqual(result["summary"]["branch_rollover"], 1)
+        self.assertEqual(result["summary"]["automation_rollover"], 1)
+
+    def test_router_home_rollover_cooldown_state_is_persisted(self):
         levels = {
             "checked_at": "2026-12-22T16:00:00Z",
             "bots": [
@@ -57,46 +183,252 @@ class RouterHomeMonitoringTests(unittest.TestCase):
                     "bot": "Router",
                     "home": {"session_id": "home-router", "level": "rollover"},
                     "analysis": {"session_id": None, "level": "exempt"},
+                    "branches": [],
                 }
             ],
             "summary": {"total": 1, "home_rollover": 1},
         }
         with tempfile.TemporaryDirectory() as tmp:
             state_path = Path(tmp) / "auto-rollover-state.json"
-            with mock.patch.object(
-                rollover_analysis, "collect_context_levels", return_value=levels
-            ), mock.patch.object(
-                rollover_analysis, "is_session_idle", return_value=True
-            ), mock.patch.object(
-                rollover_analysis,
-                "nudge_bot_rollover",
-                return_value={"ok": True, "bot": "Router", "layer": "home"},
-            ) as nudge:
-                result = rollover_analysis.run_auto_rollover(
-                    self.cfg, state_path=state_path, now_ts=1797900000.0
-                )
+            with mock.patch.object(rollover_analysis, "collect_context_levels", return_value=levels), \
+                 mock.patch.object(rollover_analysis, "is_session_idle", return_value=True), \
+                 mock.patch.object(
+                     rollover_analysis, "nudge_bot_rollover", return_value={"ok": True, "bot": "Router", "layer": "home"}
+                 ) as nudge:
+                result = rollover_analysis.run_auto_rollover(self.cfg, state_path=state_path, now_ts=1797900000.0)
             saved = json.loads(state_path.read_text(encoding="utf-8"))
 
         nudge.assert_called_once_with("Router", "home")
-        self.assertEqual(len(result["triggered"]), 1)
         self.assertEqual(result["triggered"][0]["bot"], "Router")
         self.assertEqual(result["triggered"][0]["layer"], "home")
-        # cooldown 状态落盘
         self.assertIn("Router:home:home-router", saved["last_triggered"])
+        self.assertEqual(saved["automation_bound_rollover"], [])
+        self.assertIn("last_run_at", saved)
 
-    def test_hub_home_is_monitored_but_never_gets_l2_row(self):
-        home_map = {"Router": "home-router", "Hub": "home-hub"}
-        with mock.patch.object(
-            rollover_analysis, "get_bot_home_chat_id", side_effect=lambda name: home_map.get(name)
-        ), mock.patch.object(
-            rollover_analysis, "measure_session_context", side_effect=_context_ok
-        ), mock.patch.object(
-            rollover_analysis, "measure_recent_dsh_mb", return_value=None
-        ):
-            result = rollover_analysis.collect_context_levels(self.cfg)
-        rows = {row["bot"]: row for row in result["bots"]}
-        self.assertEqual(rows["Hub"]["analysis"]["level"], "exempt")
-        self.assertIsNone(rows["Hub"]["analysis"]["session_id"])
+
+class AutoRolloverBranchTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = copy.deepcopy(quota_router.load_config())
+
+    def _levels(self):
+        return {
+            "checked_at": "2026-12-22T16:00:00Z",
+            "bots": [
+                {
+                    "bot": "Win",
+                    "home": {"session_id": "home-win", "level": "ok"},
+                    "analysis": {"session_id": "s-win", "level": "ok"},
+                    "branches": [
+                        {
+                            "session_id": "branch-1",
+                            "title": "长支线 A",
+                            "role": "branch",
+                            "level": "rollover",
+                            "messages": 120,
+                            "chars": 150000,
+                            "action": "branch_rollover",
+                        }
+                    ],
+                },
+                {
+                    "bot": "Router",
+                    "home": {"session_id": "home-router", "level": "ok"},
+                    "analysis": {"session_id": None, "level": "exempt"},
+                    "branches": [
+                        {
+                            "session_id": "l2-router",
+                            "title": "1.🛡️ 自动巡查",
+                            "role": "automation_bound",
+                            "level": "rollover",
+                            "messages": 150,
+                            "chars": 200000,
+                            "action": "warn_automation_migrate",
+                        }
+                    ],
+                },
+            ],
+            "summary": {"total": 2, "branch_rollover": 1, "automation_rollover": 1},
+        }
+
+    def test_auto_nudges_branch_and_never_auto_creates_automation_bound_chat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "auto-rollover-state.json"
+            with mock.patch.object(rollover_analysis, "collect_context_levels", return_value=self._levels()), \
+                 mock.patch.object(rollover_analysis, "is_session_idle", return_value=True), \
+                 mock.patch.object(
+                     rollover_analysis, "nudge_bot_rollover", return_value={"ok": True}
+                 ) as nudge:
+                result = rollover_analysis.run_auto_rollover(self.cfg, state_path=state_path, now_ts=1797900000.0)
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+
+        # branch -> Home 发支线 nudge（带 --session 语义）
+        nudge.assert_called_once()
+        args, kwargs = nudge.call_args
+        self.assertEqual(args, ("Win", "branch"))
+        self.assertEqual(kwargs.get("session_id"), "branch-1")
+        self.assertEqual(kwargs.get("title"), "长支线 A")
+        self.assertEqual(result["triggered"][0]["layer"], "branch")
+        self.assertEqual(result["triggered"][0]["session_id"], "branch-1")
+
+        # automation_bound -> 只 warn，绝不自动换卷
+        self.assertEqual(len(result["warn_automation_migrate"]), 1)
+        self.assertEqual(result["warn_automation_migrate"][0]["session_id"], "l2-router")
+        self.assertEqual(result["warn_automation_migrate"][0]["action"], "warn_automation_migrate")
+        self.assertEqual(saved["automation_bound_rollover"][0]["session_id"], "l2-router")
+
+    def test_branch_nudge_dry_run_marks_triggered_without_sending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "auto-rollover-state.json"
+            with mock.patch.object(rollover_analysis, "collect_context_levels", return_value=self._levels()), \
+                 mock.patch.object(rollover_analysis, "is_session_idle", return_value=True), \
+                 mock.patch.object(rollover_analysis, "nudge_bot_rollover") as nudge:
+                result = rollover_analysis.run_auto_rollover(
+                    self.cfg, dry_run=True, state_path=state_path, now_ts=1797900000.0
+                )
+        nudge.assert_not_called()
+        self.assertTrue(any(t.get("dry_run") and t["layer"] == "branch" for t in result["triggered"]))
+
+
+class LevelsCacheTests(unittest.TestCase):
+    def test_unchanged_chats_reuse_cache_and_changed_are_remeasured(self):
+        cfg = copy.deepcopy(quota_router.load_config())
+        cfg["analysis_chats"] = {}
+        chats = [
+            {"id": "home-a", "title": "Home", "home": True, "lastActivityAt": 1000},
+            {"id": "b-1", "title": "支线X", "lastActivityAt": 2000},
+        ]
+
+        def fake_orca(args, timeout=30.0):
+            if args[:2] == ["bot", "list"]:
+                return {"result": {"bots": [{"name": "Alpha"}]}}
+            if args[:2] == ["bot", "chats"]:
+                return {"result": {"chats": chats}}
+            if args[:2] == ["automations", "list"]:
+                return {"result": {"automations": []}}
+            return None
+
+        calls = []
+
+        def fake_measure(sid, **kw):
+            calls.append(sid)
+            return {"checked": True, "messages": 5, "chars": 500, "level": "ok", "rollover_recommended": False}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "rollover-levels-cache.json"
+            with mock.patch.object(rollover_analysis, "_orca_json", side_effect=fake_orca), \
+                 mock.patch.object(rollover_analysis, "measure_session_context", side_effect=fake_measure), \
+                 mock.patch.object(rollover_analysis, "measure_recent_dsh_mb", return_value=None):
+                first = rollover_analysis.collect_context_levels(cfg, bot_names=["Alpha"], cache_path=cache)
+                self.assertEqual(sorted(calls), ["b-1", "home-a"])
+                calls.clear()
+                second = rollover_analysis.collect_context_levels(cfg, bot_names=["Alpha"], cache_path=cache)
+                self.assertEqual(calls, [], "lastActivityAt 未变化的聊天应命中缓存，不再 orca agent read")
+                self.assertEqual(second["summary"], first["summary"])
+                self.assertTrue(cache.is_file())
+
+                chats[0]["lastActivityAt"] = 3000  # 有新活动 -> 必须重新测量
+                third = rollover_analysis.collect_context_levels(cfg, bot_names=["Alpha"], cache_path=cache)
+                self.assertEqual(calls, ["home-a"])
+                self.assertEqual(third["bots"][0]["home"]["level"], "ok")
+
+    def test_cache_can_be_disabled(self):
+        cfg = copy.deepcopy(quota_router.load_config())
+        cfg["analysis_chats"] = {}
+        chats = [{"id": "home-a", "title": "Home", "home": True, "lastActivityAt": 1000}]
+
+        def fake_orca(args, timeout=30.0):
+            if args[:2] == ["bot", "list"]:
+                return {"result": {"bots": [{"name": "Alpha"}]}}
+            if args[:2] == ["bot", "chats"]:
+                return {"result": {"chats": chats}}
+            if args[:2] == ["automations", "list"]:
+                return {"result": {"automations": []}}
+            return None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "rollover-levels-cache.json"
+            with mock.patch.object(rollover_analysis, "_orca_json", side_effect=fake_orca), \
+                 mock.patch.object(rollover_analysis, "measure_session_context", return_value={"checked": True, "messages": 1, "chars": 10, "level": "ok"}), \
+                 mock.patch.object(rollover_analysis, "measure_recent_dsh_mb", return_value=None):
+                rollover_analysis.collect_context_levels(
+                    cfg, bot_names=["Alpha"], cache_path=cache, use_cache=False
+                )
+        self.assertFalse(cache.exists(), "use_cache=False 不写缓存文件")
+
+
+class RolloverBranchTests(unittest.TestCase):
+    def test_rollover_branch_writes_memory_renames_and_continues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "bots"
+            bot_dir = root / "win-bot"
+            bot_dir.mkdir(parents=True)
+            (bot_dir / "bot.json").write_text(json.dumps({"name": "Win"}), encoding="utf-8")
+            continue_calls = []
+
+            def fake_continue(bot, session_id, title, summary_path, *, workspace="active", config_path=None):
+                continue_calls.append((bot, session_id, title, summary_path, workspace))
+                return {"launched": True, "sessionId": "new-branch-1"}
+
+            with mock.patch.object(
+                rollover_analysis,
+                "rename_branch_chat_archive",
+                return_value={"ok": True, "title": "归档·长支线 A（12-22）"},
+            ) as rename:
+                res = rollover_analysis.rollover_branch(
+                    "Win",
+                    "branch-1",
+                    "- 已定方案\n- 未完事项",
+                    title="长支线 A",
+                    bot_root=root,
+                    continue_fn=fake_continue,
+                )
+            memory_file = Path(res["memory_file"])
+            self.assertTrue(memory_file.is_file())
+            self.assertIn("branch-handover-", memory_file.name)
+            self.assertIn("长支线", memory_file.name)
+            content = memory_file.read_text(encoding="utf-8")
+            self.assertIn("branch-1", content)
+            self.assertIn("已定方案", content)
+            rename.assert_called_once_with("branch-1", "长支线 A")
+            self.assertEqual(continue_calls[0][0], "Win")
+            self.assertEqual(continue_calls[0][1], "branch-1")
+            self.assertEqual(continue_calls[0][2], "长支线 A")
+            self.assertTrue(res["branch_rollover"])
+            self.assertEqual(res["archive_title"], "归档·长支线 A（12-22）")
+
+    def test_rollover_branch_requires_summary(self):
+        with self.assertRaises(SystemExit):
+            rollover_analysis.rollover_branch("Win", "branch-1", "")
+
+
+class NudgeCopyTests(unittest.TestCase):
+    def _run_nudge(self, layer, **kwargs):
+        captured = {}
+
+        def fake_run(cmd, **run_kwargs):
+            body_path = Path(cmd[cmd.index("--body-file") + 1])
+            captured["body"] = body_path.read_text(encoding="utf-8")
+            captured["subject"] = cmd[cmd.index("--subject") + 1]
+            captured["cmd"] = cmd
+            return mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"messageId": "m1"}}))
+
+        with mock.patch("subprocess.run", side_effect=fake_run):
+            rollover_analysis.nudge_bot_rollover("Win", layer, **kwargs)
+        return captured["subject"], captured["body"]
+
+    def test_home_nudge_requires_memory_md_topline_handover(self):
+        subject, body = self._run_nudge("home")
+        self.assertIn("第一层主聊天", subject)
+        self.assertIn("置顶写入 `MEMORY.md`", body)
+        self.assertIn("memory/handover-", body)
+        self.assertIn("orca bot new-chat", body)
+
+    def test_branch_nudge_points_to_rollover_branch_command(self):
+        subject, body = self._run_nudge("branch", session_id="branch-1", title="长支线 A")
+        self.assertIn("支线长聊", subject)
+        self.assertIn("rollover-branch", body)
+        self.assertIn("--session branch-1", body)
+        self.assertIn("长支线 A", body)
 
 
 if __name__ == "__main__":

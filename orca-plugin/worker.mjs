@@ -342,7 +342,7 @@ export default function activate(orca) {
     const bot = typeof input?.bot === 'string' ? input.bot.trim() : ''
     const args = ['levels']
     if (bot) args.push('--bot', bot)
-    const out = await runPython('rollover_analysis.py', args, 120_000)
+    const out = await runPython('rollover_analysis.py', args, 180_000)
     return JSON.parse(out)
   })
 
@@ -428,7 +428,7 @@ export default function activate(orca) {
     try {
       const cfg = await readJsonSafe(CONFIG_FILE)
       if (cfg?.auto_rollover?.enabled === false) return
-      const out = await runPython('rollover_analysis.py', ['auto'], 120_000)
+      const out = await runPython('rollover_analysis.py', ['auto'], 180_000)
       const res = JSON.parse(out)
       if (Array.isArray(res?.triggered) && res.triggered.length > 0) {
         orca.log(`auto-rollover triggered: ${res.triggered.map((t) => `${t.bot}:${t.layer}`).join(', ')}`)

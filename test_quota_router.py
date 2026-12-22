@@ -2,8 +2,10 @@
 """Quota router tests for the two-account policy (Neon 20x main + GPT Pro Sol)."""
 
 import json
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import collect_quota
 import dispatch_branch
@@ -530,6 +532,69 @@ class DispatchExecutionChoiceTests(unittest.TestCase):
         self.assertIn("owner_approval", reason)
         allowed, _ = dispatch_execution.execution_choice_allowed("self-sol", self.SNAPSHOT, owner_approved=True)
         self.assertTrue(allowed)
+
+
+class BinaryResolutionTests(unittest.TestCase):
+    def test_resolve_orca_bin_prefers_env_override(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "orca.exe"
+            fake.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"ORCA_BIN": str(fake)}):
+                self.assertEqual(quota_router.resolve_orca_bin(), str(fake))
+
+    def test_resolve_orca_bin_uses_path_lookup(self):
+        with mock.patch.dict(os.environ, {"ORCA_BIN": ""}), mock.patch.object(
+            quota_router.shutil, "which", side_effect=lambda name: "/fake/orca" if name == "orca" else None
+        ):
+            self.assertEqual(quota_router.resolve_orca_bin(), "/fake/orca")
+
+    def test_resolve_orca_bin_uses_common_install_candidates(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "orca.exe"
+            exe.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"ORCA_BIN": ""}), mock.patch.object(
+                quota_router.shutil, "which", return_value=None
+            ), mock.patch.object(quota_router, "_orca_candidate_paths", return_value=[exe]):
+                self.assertEqual(quota_router.resolve_orca_bin(), str(exe))
+
+    def test_resolve_orca_bin_falls_back_to_literal_orca(self):
+        with mock.patch.dict(os.environ, {"ORCA_BIN": ""}), mock.patch.object(
+            quota_router.shutil, "which", return_value=None
+        ), mock.patch.object(quota_router, "_orca_candidate_paths", return_value=[]):
+            self.assertEqual(quota_router.resolve_orca_bin(), "orca")
+
+    def test_resolve_agy_bin_env_path_and_fallback(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "agy.exe"
+            fake.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"AGY_BIN": str(fake)}):
+                self.assertEqual(quota_router.resolve_agy_bin(), str(fake))
+
+        with mock.patch.dict(os.environ, {"AGY_BIN": ""}), mock.patch.object(
+            quota_router.shutil, "which", side_effect=lambda name: "/fake/agy.cmd" if name == "agy.cmd" else None
+        ):
+            self.assertEqual(quota_router.resolve_agy_bin(), "/fake/agy.cmd")
+
+        with mock.patch.dict(os.environ, {"AGY_BIN": ""}), mock.patch.object(
+            quota_router.shutil, "which", return_value=None
+        ), mock.patch.object(quota_router, "_agy_candidate_paths", return_value=[]):
+            self.assertEqual(quota_router.resolve_agy_bin(), "agy")
+
+    def test_common_candidate_paths_do_not_hardcode_usernames(self):
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": r"C:\Users\someone\AppData\Local"}):
+            orca_paths = [str(p) for p in quota_router._orca_candidate_paths()]
+            agy_paths = [str(p) for p in quota_router._agy_candidate_paths()]
+        self.assertTrue(any(p.endswith(r"Programs\Orca\resources\bin\orca.exe") for p in orca_paths))
+        self.assertTrue(any(p.endswith(r"agy\bin\agy.exe") for p in agy_paths))
+        # 未设置 LOCALAPPDATA 时不凭空猜用户名路径
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": ""}):
+            self.assertEqual([str(p) for p in quota_router._agy_candidate_paths()], [])
 
 
 if __name__ == "__main__":

@@ -2,6 +2,9 @@ import unittest
 from unittest import mock
 
 import manage_queues
+import quota_router
+
+ORCA_BIN = quota_router.resolve_orca_bin()
 
 
 class ManageQueuesTests(unittest.TestCase):
@@ -21,11 +24,11 @@ class ManageQueuesTests(unittest.TestCase):
         ]
 
         def fake_run(cmd, timeout=30):
-            if cmd[:3] == ["orca", "bot", "list"]:
+            if cmd[:3] == [ORCA_BIN, "bot", "list"]:
                 return {"result": {"bots": fake_bots}}
-            if cmd[:3] == ["orca", "agent", "list"]:
+            if cmd[:3] == [ORCA_BIN, "agent", "list"]:
                 return {"result": {"agents": fake_agents}}
-            if cmd[:3] == ["orca", "bot", "chats"]:
+            if cmd[:3] == [ORCA_BIN, "bot", "chats"]:
                 return {"result": {"chats": fake_chats}}
             if "queue" in cmd and "--clear-failed" in cmd:
                 return {"result": {"requested": 2, "deletedCount": 2, "deleted": [{"messageId": "m1", "ok": True}, {"messageId": "m2", "ok": True}]}}

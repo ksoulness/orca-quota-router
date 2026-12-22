@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""v3 Context Watermark & Rollover Engine (Layer 1 Home + Layer 2 Fixed Analysis).
+"""v3 Context Watermark & Rollover Engine (Layer 1 Home + Layer 2 Fixed Analysis + all extra chats).
 
 Deterministic execution layer (0 tokens):
 - `check`: check one Bot's fixed Layer 2 chat watermark.
-- `levels`: scan all (or one) Bots' Layer 1 Home Chat + Layer 2 Analysis Chat watermarks (`ok`/`warn`/`rollover`).
+- `levels`: scan all (or one) Bots' Layer 1 Home Chat + Layer 2 Analysis Chat + every extra chat
+  (`automation_bound` / `branch`) watermarks (`ok`/`warn`/`rollover`). Bots are discovered
+  dynamically via `orca bot list --json` (union with config) and measured in parallel.
+- `rollover-branch`: summarize a long branch chat into `memory/branch-handover-<slug>-YYYY-MM-DD.md`,
+  rename the old chat to `归档·<原标题>（MM-DD）`, and open a same-name new chat via `continue_branch.py`.
 - `rebuild`: rebuild a Bot's fixed Layer 2 chat with Layer 1's distilled summary, archive-rename the old Layer 2
   chat to `归档·分析与规划（MM-DD）`, persist the summary into the Bot's `memory/` folder, and atomically update
   `config.json -> analysis_chats[bot]`.
-- `nudge`: send an Orca handoff waking a Bot's Layer 1 Home Chat to summarize memory & execute rollover.
+- `nudge`: send an Orca handoff waking a Bot's Layer 1 Home Chat to summarize memory & execute rollover
+  (`--layer home|analysis|branch`, `--session` for branch).
+- `auto`: 0-token scan; nudges idle over-limit chats, never auto-creates chats for automation-bound
+  sub-chats (emits `warn_automation_migrate` instead).
 """
 
 from __future__ import annotations
@@ -15,9 +22,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -27,7 +36,7 @@ from dispatch_branch import (
     run_collector,
     update_analysis_chat_record,
 )
-from quota_router import CONFIG_PATH, load_config, utc_now_iso
+from quota_router import CONFIG_PATH, load_config, utc_now_iso, resolve_orca_bin
 from switch_chat import DEFAULT_ANALYSIS_BASE_TITLE, format_analysis_title
 
 
@@ -71,7 +80,7 @@ def measure_session_context(
     read_limit = min(max(max_messages, 60), 100)
     try:
         proc = subprocess.run(
-            ["orca", "agent", "read", session_id, "--limit", str(read_limit), "--json"],
+            [resolve_orca_bin(), "agent", "read", session_id, "--limit", str(read_limit), "--json"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -204,7 +213,7 @@ def rename_old_analysis_chat(old_session: str | None) -> dict[str, Any] | None:
     archive_title = f"归档·分析与规划（{datetime.now().strftime('%m-%d')}）"
     try:
         proc = subprocess.run(
-            ["orca", "chat", "rename", "--session", old_session, "--name", archive_title, "--json"],
+            [resolve_orca_bin(), "chat", "rename", "--session", old_session, "--name", archive_title, "--json"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -219,31 +228,267 @@ def rename_old_analysis_chat(old_session: str | None) -> dict[str, Any] | None:
         return {"ok": False, "title": archive_title, "error": str(exc)[:160]}
 
 
-def get_bot_home_chat_id(bot_name: str) -> str | None:
+_ANALYSIS_TITLE_PREFIX = "0.🧭主控"
+_ARCHIVE_TITLE_PREFIX = "归档·"
+_WORKER_CHAT_MARKER = "[工作者]"
+
+
+def _orca_json(args: list[str], timeout: float = 30.0) -> Any:
+    """Run one read-only orca CLI command and parse JSON (None on any failure)."""
     try:
         proc = subprocess.run(
-            ["orca", "bot", "chats", "--bot", bot_name, "--json"],
+            [resolve_orca_bin(), *args, "--json"],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=30,
+            timeout=timeout,
         )
         if proc.returncode != 0:
             return None
-        chats = json.loads(proc.stdout).get("result", {}).get("chats", [])
-        home = next((c for c in chats if c.get("title") == "Home"), None)
-        return str(home.get("id")) if home and home.get("id") else None
+        return json.loads(proc.stdout)
     except Exception:
         return None
+
+
+def list_bot_chats(bot_name: str) -> list[dict[str, Any]]:
+    """All chats of one Bot via `orca bot chats --bot <name> --json` ([] on failure)."""
+    data = _orca_json(["bot", "chats", "--bot", bot_name])
+    chats = ((data or {}).get("result") or {}).get("chats") if isinstance(data, dict) else None
+    return [c for c in chats if isinstance(c, dict)] if isinstance(chats, list) else []
+
+
+def get_bot_home_chat_id(bot_name: str, chats: list[dict[str, Any]] | None = None) -> str | None:
+    rows = chats if chats is not None else list_bot_chats(bot_name)
+    home = next(
+        (c for c in rows if c.get("home") or str(c.get("title") or "").strip().lower() == "home"),
+        None,
+    )
+    return str(home.get("id")) if home and home.get("id") else None
+
+
+def list_bot_names(config: dict[str, Any]) -> list[str]:
+    """动态枚举全服所有 Bot（`orca bot list --json`），失败时平滑回退到 config 列表。"""
+    discovered: list[str] = []
+    data = _orca_json(["bot", "list"])
+    bots = ((data or {}).get("result") or {}).get("bots") if isinstance(data, dict) else None
+    if isinstance(bots, list):
+        for bot in bots:
+            if isinstance(bot, dict):
+                name = str(bot.get("name") or "").strip()
+                if name:
+                    discovered.append(name)
+    configured = {str(k).strip() for k in (config.get("analysis_chats") or {}) if str(k).strip()}
+    configured |= {
+        str(x).strip() for x in (config.get("three_layer_exempt_bots") or []) if str(x).strip()
+    }
+    return sorted(set(discovered) | configured)
+
+
+def automation_bound_session_ids() -> set[str]:
+    """绑定了固定 chat/session 的自动化专用子聊天 id 集合（读 `orca automations list --json`，失败降级空集）。"""
+    data = _orca_json(["automations", "list"])
+    autos: Any = None
+    if isinstance(data, dict):
+        res = data.get("result")
+        if isinstance(res, dict):
+            autos = res.get("automations")
+        elif isinstance(res, list):
+            autos = res
+        if autos is None:
+            autos = data.get("automations")
+    if isinstance(autos, dict):
+        autos = autos.get("automations")
+    out: set[str] = set()
+    for auto in autos if isinstance(autos, list) else []:
+        if not isinstance(auto, dict):
+            continue
+        bot = auto.get("bot") if isinstance(auto.get("bot"), dict) else {}
+        chat = bot.get("chat") if isinstance(bot.get("chat"), dict) else {}
+        sid = str(chat.get("sessionId") or "").strip()
+        if sid:
+            out.add(sid)
+    return out
+
+
+def _role_action(role: str, level: str) -> str:
+    if role == "automation_bound":
+        return "warn_automation_migrate" if level == "rollover" else ("warn" if level == "warn" else "none")
+    return "branch_rollover" if level == "rollover" else ("warn" if level == "warn" else "none")
+
+
+def select_extra_chats(
+    chats: list[dict[str, Any]],
+    *,
+    analysis_sid: str | None = None,
+    bound_sessions: set[str] | None = None,
+    exempt_sessions: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Metadata-only selection of monitored extra chats (no measurement).
+
+    Excludes Home, fixed ``0.🧭主控`` analysis chat, ``归档·`` archived chats, ``[工作者]`` temp
+    worker chats, closed chats, and ``config.json -> rollover_exempt_sessions``.
+    """
+    bound = set(bound_sessions or set())
+    exempt = set(exempt_sessions or set())
+    rows: list[dict[str, Any]] = []
+    for chat in chats or []:
+        if not isinstance(chat, dict):
+            continue
+        sid = str(chat.get("id") or chat.get("session_id") or "").strip()
+        title = str(chat.get("title") or "").strip()
+        if not sid or chat.get("closed"):
+            continue
+        if chat.get("home") or title.lower() == "home":
+            continue
+        if analysis_sid and sid == analysis_sid:
+            continue
+        if title.startswith(_ANALYSIS_TITLE_PREFIX):
+            continue
+        if title.startswith(_ARCHIVE_TITLE_PREFIX) or _WORKER_CHAT_MARKER in title:
+            continue
+        if sid in exempt:
+            continue
+        rows.append(
+            {
+                "session_id": sid,
+                "title": title[:120],
+                "role": "automation_bound" if sid in bound else "branch",
+            }
+        )
+    return rows
+
+
+def build_branch_row(meta: dict[str, Any], health: dict[str, Any]) -> dict[str, Any]:
+    """Combine one extra-chat metadata record with its measured watermark."""
+    level = str((health or {}).get("level") or "unknown")
+    role = str(meta.get("role") or "branch")
+    return {
+        "session_id": meta.get("session_id"),
+        "title": meta.get("title") or "",
+        "role": role,
+        "level": level,
+        "messages": (health or {}).get("messages"),
+        "chars": (health or {}).get("chars"),
+        "checked": bool((health or {}).get("checked")),
+        "rollover_recommended": level == "rollover",
+        "action": _role_action(role, level),
+    }
+
+
+def classify_extra_chats(
+    chats: list[dict[str, Any]],
+    *,
+    analysis_sid: str | None = None,
+    bound_sessions: set[str] | None = None,
+    exempt_sessions: set[str] | None = None,
+    branch_thresholds: tuple[int, int, int, int] = (60, 80000, 100, 140000),
+    automation_thresholds: tuple[int, int, int, int] = (80, 120000, 120, 180000),
+    measure: Any = None,
+) -> list[dict[str, Any]]:
+    """Serial helper: select + measure one Bot's extra chats (single-bot scans / tests)."""
+    runner = measure or measure_session_context
+    rows: list[dict[str, Any]] = []
+    for meta in select_extra_chats(
+        chats,
+        analysis_sid=analysis_sid,
+        bound_sessions=bound_sessions,
+        exempt_sessions=exempt_sessions,
+    ):
+        w_m, w_c, m_m, m_c = (
+            automation_thresholds if meta["role"] == "automation_bound" else branch_thresholds
+        )
+        health = runner(
+            meta["session_id"],
+            warn_messages=w_m,
+            warn_chars=w_c,
+            max_messages=m_m,
+            max_chars=m_c,
+        )
+        rows.append(build_branch_row(meta, health or {}))
+    return rows
+
+
+LEVELS_CACHE_PATH = HERE / "out" / "rollover-levels-cache.json"
+
+
+def _load_levels_cache(path: Path | None) -> dict[str, dict[str, Any]]:
+    if path is None or not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    entries = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    return {str(k): v for k, v in entries.items() if isinstance(v, dict)}
+
+
+def _save_levels_cache(path: Path | None, entries: dict[str, dict[str, Any]]) -> None:
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"updated_at": utc_now_iso(), "entries": entries}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _health_from_counts(
+    messages: int,
+    chars: int,
+    *,
+    warn_messages: int,
+    warn_chars: int,
+    max_messages: int,
+    max_chars: int,
+) -> dict[str, Any]:
+    level = classify_level(
+        int(messages),
+        int(chars),
+        warn_messages=warn_messages,
+        warn_chars=warn_chars,
+        max_messages=max_messages,
+        max_chars=max_chars,
+    )
+    return {
+        "checked": True,
+        "messages": int(messages),
+        "chars": int(chars),
+        "warn_messages": warn_messages,
+        "warn_chars": warn_chars,
+        "max_messages": max_messages,
+        "max_chars": max_chars,
+        "level": level,
+        "rollover_recommended": level == "rollover",
+        "cached": True,
+    }
 
 
 def collect_context_levels(
     config: dict[str, Any],
     *,
     bot_filter: str | None = None,
+    bot_names: list[str] | None = None,
+    bound_sessions: set[str] | None = None,
+    max_workers: int = 6,
+    chat_workers: int = 16,
+    cache_path: Path | str | None = None,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Measure both Layer 1 Home Chat and Layer 2 Fixed Analysis Chat context watermarks."""
+    """Measure L1 Home Chat + L2 Fixed Analysis Chat + all extra branch/automation chats.
+
+    Bots are discovered dynamically via ``orca bot list --json`` (union with config lists,
+    falling back to config lists when the CLI is unavailable). Bot metadata is collected in
+    parallel (``max_workers``), then every session watermark is measured on one flat
+    ``ThreadPoolExecutor`` (``chat_workers``). Unchanged chats (same ``lastActivityAt``) reuse
+    the cached message/char counts from ``out/rollover-levels-cache.json`` so a fleet-wide scan
+    of hundreds of chats stays under 30 seconds.
+    """
     home_cfg = config.get("home_rollover", {})
     l2_cfg = config.get("analysis_rollover", {})
     analysis_chats = config.get("analysis_chats", {})
@@ -260,40 +505,156 @@ def collect_context_levels(
     l2_mm = int(l2_cfg.get("max_messages", 40))
     l2_mc = int(l2_cfg.get("max_chars", 60000))
 
+    branch_cfg = config.get("branch_rollover", {})
+    branch_thresholds = (
+        int(branch_cfg.get("warn_messages", 60)),
+        int(branch_cfg.get("warn_chars", 80000)),
+        int(branch_cfg.get("max_messages", 100)),
+        int(branch_cfg.get("max_chars", 140000)),
+    )
+    automation_cfg = config.get("automation_rollover", {})
+    automation_thresholds = (
+        int(automation_cfg.get("warn_messages", 80)),
+        int(automation_cfg.get("warn_chars", 120000)),
+        int(automation_cfg.get("max_messages", 120)),
+        int(automation_cfg.get("max_chars", 180000)),
+    )
+
     exempt_set = {
         str(x).strip().lower()
         for x in (config.get("three_layer_exempt_bots") or [])
         if str(x).strip()
     }
-    # 三层豁免 Bot（Router / Hub）只免 L2 固定分析聊，L1 Home Chat 一样纳入水位采集与自动换卷。
-    home_only_bots = [
-        str(x).strip()
-        for x in (config.get("three_layer_exempt_bots") or [])
-        if str(x).strip()
-    ]
-    bot_names = (
-        [bot_filter]
-        if bot_filter
-        else sorted(set(analysis_chats.keys()) | set(home_only_bots))
-    )
-    rows: list[dict[str, Any]] = []
-    for name in bot_names:
+    exempt_sessions = {
+        str(x).strip() for x in (config.get("rollover_exempt_sessions") or []) if str(x).strip()
+    }
+    if bot_filter:
+        names = [bot_filter]
+    elif bot_names is not None:
+        names = list(bot_names)
+    else:
+        names = list_bot_names(config)
+    bound = automation_bound_session_ids() if bound_sessions is None else set(bound_sessions)
+
+    def _meta(name: str) -> dict[str, Any]:
         rec = analysis_chats.get(name) if isinstance(analysis_chats.get(name), dict) else {}
         l2_sid = str(rec.get("session_id") or "").strip() or None
-        is_exempt = name.lower() in exempt_set and not l2_sid
-        home_sid = get_bot_home_chat_id(name)
-        home_health = (
-            measure_session_context(
-                home_sid,
-                warn_messages=h_wm,
-                warn_chars=h_wc,
-                max_messages=h_mm,
-                max_chars=h_mc,
-            )
-            if home_sid
-            else {"checked": False, "level": "missing", "rollover_recommended": False}
+        chats = list_bot_chats(name)
+        home_sid = get_bot_home_chat_id(name, chats)
+        extras = select_extra_chats(
+            chats,
+            analysis_sid=l2_sid,
+            bound_sessions=bound,
+            exempt_sessions=exempt_sessions,
         )
-        dsh_mb = measure_recent_dsh_mb(name)
+        activity: dict[str, Any] = {}
+        for chat in chats:
+            cid = str(chat.get("id") or "").strip()
+            if cid:
+                activity[cid] = chat.get("lastActivityAt")
+        return {
+            "bot": name,
+            "rec": rec,
+            "l2_sid": l2_sid,
+            "is_exempt": name.lower() in exempt_set and not l2_sid,
+            "home_sid": home_sid,
+            "extras": extras,
+            "activity": activity,
+            "dsh_mb": measure_recent_dsh_mb(name),
+        }
+
+    if len(names) > 1 and max_workers > 1:
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(names))) as pool:
+            metas = list(pool.map(_meta, names))
+    else:
+        metas = [_meta(name) for name in names]
+
+    cache_file: Path | None = None
+    if use_cache:
+        cache_file = Path(cache_path) if cache_path is not None else LEVELS_CACHE_PATH
+    cache = _load_levels_cache(cache_file)
+
+    tasks: list[tuple[Any, tuple[str, int, int, int, int, Any]]] = []
+    for meta in metas:
+        activity = meta["activity"]
+        if meta["home_sid"]:
+            tasks.append(
+                (("home", meta["bot"]), (meta["home_sid"], h_wm, h_wc, h_mm, h_mc, activity.get(meta["home_sid"])))
+            )
+        if meta["l2_sid"] and not meta["is_exempt"]:
+            tasks.append(
+                (("analysis", meta["bot"]), (meta["l2_sid"], l2_wm, l2_wc, l2_mm, l2_mc, activity.get(meta["l2_sid"])))
+            )
+        for idx, extra in enumerate(meta["extras"]):
+            w_m, w_c, m_m, m_c = (
+                automation_thresholds if extra["role"] == "automation_bound" else branch_thresholds
+            )
+            sid = extra["session_id"]
+            tasks.append(
+                (("branch", meta["bot"], idx), (sid, w_m, w_c, m_m, m_c, activity.get(sid)))
+            )
+
+    measured: dict[Any, dict[str, Any]] = {}
+    pending: list[tuple[Any, tuple[str, int, int, int, int, Any]]] = []
+    for key, task in tasks:
+        sid, w_m, w_c, m_m, m_c, act = task
+        cached = cache.get(sid)
+        if (
+            isinstance(cached, dict)
+            and act is not None
+            and cached.get("last_activity_at") == act
+            and isinstance(cached.get("messages"), int)
+            and isinstance(cached.get("chars"), int)
+        ):
+            measured[key] = _health_from_counts(
+                cached["messages"],
+                cached["chars"],
+                warn_messages=w_m,
+                warn_chars=w_c,
+                max_messages=m_m,
+                max_chars=m_c,
+            )
+            measured[key]["cached"] = True
+        else:
+            pending.append((key, task))
+
+    def _measure(task: tuple[str, int, int, int, int, Any]) -> dict[str, Any]:
+        sid, w_m, w_c, m_m, m_c, _act = task
+        return (
+            measure_session_context(
+                sid,
+                warn_messages=w_m,
+                warn_chars=w_c,
+                max_messages=m_m,
+                max_chars=m_c,
+            )
+            or {}
+        )
+
+    if pending:
+        workers = max(1, min(chat_workers, len(pending)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for (key, _task), health in zip(pending, pool.map(_measure, [t[1] for t in pending])):
+                measured[key] = health
+
+    new_cache: dict[str, dict[str, Any]] = {}
+    for key, task in tasks:
+        sid, _w_m, _w_c, _m_m, _m_c, act = task
+        health = measured.get(key) or {}
+        if health.get("checked") and isinstance(health.get("messages"), int) and isinstance(health.get("chars"), int):
+            new_cache[sid] = {
+                "last_activity_at": act,
+                "messages": int(health["messages"]),
+                "chars": int(health["chars"]),
+            }
+    _save_levels_cache(cache_file, new_cache)
+
+    missing_health = {"checked": False, "level": "missing", "rollover_recommended": False}
+    rows: list[dict[str, Any]] = []
+    for meta in metas:
+        name = meta["bot"]
+        home_health = dict(measured.get(("home", name)) or missing_health)
+        dsh_mb = meta["dsh_mb"]
         if dsh_mb is not None and home_health.get("checked"):
             home_health["dsh_recent_max_mb"] = dsh_mb
             if int(home_health.get("messages") or 0) >= 8:
@@ -304,26 +665,26 @@ def collect_context_levels(
                 elif h_wmb > 0 and dsh_mb >= h_wmb and home_health.get("level") == "ok":
                     home_health["level"] = "warn"
                     home_health["dsh_mb_trigger"] = True
-        if is_exempt:
+        if meta["is_exempt"]:
             l2_health = {"checked": True, "level": "exempt", "rollover_recommended": False}
-        elif l2_sid:
-            l2_health = measure_session_context(
-                l2_sid,
-                warn_messages=l2_wm,
-                warn_chars=l2_wc,
-                max_messages=l2_mm,
-                max_chars=l2_mc,
-            )
+        elif meta["l2_sid"]:
+            l2_health = dict(measured.get(("analysis", name)) or missing_health)
         else:
-            l2_health = {"checked": False, "level": "missing", "rollover_recommended": False}
+            l2_health = dict(missing_health)
+        branches = [
+            build_branch_row(extra, measured.get(("branch", name, idx)) or {})
+            for idx, extra in enumerate(meta["extras"])
+        ]
         rows.append(
             {
                 "bot": name,
-                "home": {"session_id": home_sid, **home_health},
-                "analysis": {"session_id": l2_sid, "title": rec.get("title"), **l2_health},
+                "home": {"session_id": meta["home_sid"], **home_health},
+                "analysis": {"session_id": meta["l2_sid"], "title": meta["rec"].get("title"), **l2_health},
+                "branches": branches,
             }
         )
 
+    all_branches = [b for r in rows for b in r.get("branches", [])]
     return {
         "checked_at": utc_now_iso(),
         "bots": rows,
@@ -333,12 +694,28 @@ def collect_context_levels(
             "home_rollover": sum(r["home"].get("level") == "rollover" for r in rows),
             "analysis_warn": sum(r["analysis"].get("level") == "warn" for r in rows),
             "analysis_rollover": sum(r["analysis"].get("level") == "rollover" for r in rows),
+            "branch_warn": sum(b.get("role") == "branch" and b.get("level") == "warn" for b in all_branches),
+            "branch_rollover": sum(b.get("role") == "branch" and b.get("level") == "rollover" for b in all_branches),
+            "automation_warn": sum(b.get("role") == "automation_bound" and b.get("level") == "warn" for b in all_branches),
+            "automation_rollover": sum(
+                b.get("role") == "automation_bound" and b.get("level") == "rollover" for b in all_branches
+            ),
         },
     }
 
 
-def nudge_bot_rollover(bot_name: str, layer: str) -> dict[str, Any]:
-    """Wake a Bot's Layer 1 Home Chat with the exact v3 rollover SOP instruction."""
+def nudge_bot_rollover(
+    bot_name: str,
+    layer: str,
+    *,
+    session_id: str | None = None,
+    title: str | None = None,
+) -> dict[str, Any]:
+    """Wake a Bot's Layer 1 Home Chat with the exact v3 rollover SOP instruction.
+
+    ``layer`` is one of ``home`` / ``analysis`` / ``branch``. A ``branch`` nudge is emitted for
+    an ordinary long branch chat over its hard line (``--session`` identifies which chat).
+    """
     today = datetime.now().strftime("%Y-%m-%d")
     if layer == "home":
         subject = f"上下文水位提醒：{bot_name} 第一层主聊天建议换卷"
@@ -346,8 +723,25 @@ def nudge_bot_rollover(bot_name: str, layer: str) -> dict[str, Any]:
             f"Router / 控制台监测到你（{bot_name}）的第一层主聊天（Home Chat）上下文已接近或达到换卷线。\n\n"
             "请按 v3 第一层主聊天换卷 SOP 执行：\n"
             f"1. 将近期未完事项、待跟踪 Item 与关键结论落盘写入 `memory/handover-{today}.md`（长期稳定事实进 `MEMORY.md`）；\n"
-            "2. 确认当前无半截待拍板操作后，由你在 Home Chat 自己执行 `orca bot new-chat --json` 开启新主聊天；\n"
-            "3. 旧 Home Chat 保留作审计，固定第二层分析聊不受影响。完成后无需额外回报。"
+            f"2. **务必把交接文件路径（`memory/handover-{today}.md`）与核心未完事项置顶写入 `MEMORY.md`**，"
+            "这样 `orca bot new-chat` 开出新卷后第一轮即可自动看到并读回旧卷上下文；\n"
+            "3. 确认当前无半截待拍板操作后，由你在 Home Chat 自己执行 `orca bot new-chat --json` 开启新主聊天；\n"
+            "4. 旧 Home Chat 保留作审计，固定第二层分析聊不受影响。完成后无需额外回报。"
+        )
+    elif layer == "branch":
+        subject = f"上下文水位提醒：{bot_name} 支线长聊建议总结换卷"
+        label = f"「{title}」" if title else f"`{session_id or ''}`"
+        body = (
+            f"Router / 控制台监测到你（{bot_name}）的支线长聊 {label}（session `{session_id or ''}`）上下文已达换卷线。\n\n"
+            "该聊天不是固定第二层分析聊，也不是自动化绑定子聊，按支线换卷 SOP 由你（第一层主聊天）主导执行：\n"
+            "1. 确认该支线当前不在工作态；\n"
+            "2. 用 `orca agent read` 提炼 <=500 字核心摘要（已定方案、未完事项、关键结论）；\n"
+            "3. 把摘要写入临时文件并执行：\n"
+            f"   `python {HERE}\\rollover_analysis.py rollover-branch --bot \"{bot_name}\" --session {session_id or '<session>'}"
+            " --summary-file <摘要文件>`\n"
+            "   （会归档摘要到 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、把原聊改名 `归档·<原标题>（MM-DD）`、"
+            "并用 continue_branch 同名新开一聊接上摘要；旧聊保留为审计上下文，不声称已删除）\n"
+            "4. 新支线就绪后无需额外回报。"
         )
     else:
         subject = f"上下文水位提醒：{bot_name} 第二层固定分析聊建议总结换卷"
@@ -367,7 +761,7 @@ def nudge_bot_rollover(bot_name: str, layer: str) -> dict[str, Any]:
     try:
         proc = subprocess.run(
             [
-                "orca",
+                resolve_orca_bin(),
                 "orchestration",
                 "send",
                 "--to",
@@ -406,7 +800,7 @@ def is_session_idle(session_id: str | None) -> bool:
         return False
     try:
         proc = subprocess.run(
-            ["orca", "agent", "show", session_id, "--json"],
+            [resolve_orca_bin(), "agent", "show", session_id, "--json"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -474,6 +868,7 @@ def run_auto_rollover(
     triggered: list[dict[str, Any]] = []
     skipped_cooldown: list[dict[str, Any]] = []
     skipped_busy: list[dict[str, Any]] = []
+    automation_bound_rollover: list[dict[str, Any]] = []
 
     for row in levels.get("bots", []):
         bot_name = row["bot"]
@@ -498,7 +893,49 @@ def run_auto_rollover(
                 last_map[dedupe_key] = utc_now_iso()
                 triggered.append({"bot": bot_name, "layer": layer, "session_id": sid, "result": res})
 
+        for branch in row.get("branches") or []:
+            sid = str(branch.get("session_id") or "").strip()
+            if not sid or branch.get("level") != "rollover":
+                continue
+            if branch.get("role") == "automation_bound":
+                # 自动化固定子聊：绝不盲目新建换卷（会断绑），只提醒人工/原子迁绑
+                automation_bound_rollover.append(
+                    {
+                        "bot": bot_name,
+                        "session_id": sid,
+                        "title": branch.get("title"),
+                        "messages": branch.get("messages"),
+                        "chars": branch.get("chars"),
+                        "action": "warn_automation_migrate",
+                    }
+                )
+                continue
+            dedupe_key = f"{bot_name}:branch:{sid}"
+            if _in_cooldown(last_map.get(dedupe_key), cooldown_hours, ref_ts):
+                skipped_cooldown.append({"bot": bot_name, "layer": "branch", "session_id": sid})
+                continue
+            if require_idle and not is_session_idle(sid):
+                skipped_busy.append({"bot": bot_name, "layer": "branch", "session_id": sid})
+                continue
+            if dry_run:
+                triggered.append(
+                    {"bot": bot_name, "layer": "branch", "session_id": sid, "dry_run": True}
+                )
+            else:
+                res = nudge_bot_rollover(
+                    bot_name,
+                    "branch",
+                    session_id=sid,
+                    title=str(branch.get("title") or "") or None,
+                )
+                last_map[dedupe_key] = utc_now_iso()
+                triggered.append(
+                    {"bot": bot_name, "layer": "branch", "session_id": sid, "result": res}
+                )
+
     state["last_checked_at"] = utc_now_iso()
+    state["last_run_at"] = state["last_checked_at"]
+    state["automation_bound_rollover"] = automation_bound_rollover
     if not dry_run:
         _save_auto_state(state, state_path)
 
@@ -510,6 +947,168 @@ def run_auto_rollover(
         "triggered": triggered,
         "skipped_busy": skipped_busy,
         "skipped_cooldown": skipped_cooldown,
+        "warn_automation_migrate": automation_bound_rollover,
+    }
+
+
+def _slugify_branch_title(title: str, session_id: str) -> str:
+    raw = str(title or "").strip() or session_id[:8]
+    slug = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", raw).strip("-")
+    slug = slug[:40].strip("-")
+    return slug or session_id[:8]
+
+
+def archive_branch_summary_to_bot_memory(
+    bot_name: str,
+    summary: str,
+    *,
+    session_id: str,
+    title: str,
+    bot_root: Path = BOT_ROOT,
+) -> str | None:
+    """Persist a branch rollover summary into `<bot_home>/memory/branch-handover-<slug>-YYYY-MM-DD.md`."""
+    bot_dir = find_bot_dir(bot_name, bot_root=bot_root)
+    if bot_dir is None:
+        return None
+    mem_dir = bot_dir / "memory"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    today = datetime.now().strftime("%Y-%m-%d")
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    path = mem_dir / f"branch-handover-{_slugify_branch_title(title, session_id)}-{today}.md"
+    block = (
+        f"\n## {now_str} · 支线长聊换卷交接 · {title or session_id}\n\n"
+        f"- 旧会话（已归档）：`{session_id}`\n\n"
+        f"{summary.strip()}\n"
+    )
+    if path.exists():
+        path.write_text(path.read_text(encoding="utf-8").rstrip() + "\n" + block, encoding="utf-8")
+    else:
+        path.write_text(f"# {bot_name} · 支线长聊换卷交接（{today}）\n" + block, encoding="utf-8")
+    return str(path)
+
+
+def rename_branch_chat_archive(session_id: str, title: str) -> dict[str, Any]:
+    """Rename an over-limit branch chat to `归档·<原标题>（MM-DD）` so the sidebar shows no duplicates."""
+    archive_title = f"归档·{str(title or '').strip()[:60]}（{datetime.now().strftime('%m-%d')}）"
+    try:
+        proc = subprocess.run(
+            [resolve_orca_bin(), "chat", "rename", "--session", session_id, "--name", archive_title, "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            return {"ok": False, "title": archive_title, "error": (proc.stderr or proc.stdout).strip()[:160]}
+        data = json.loads(proc.stdout)
+        return {"ok": True, "title": archive_title, "result": data.get("result", data)}
+    except Exception as exc:
+        return {"ok": False, "title": archive_title, "error": str(exc)[:160]}
+
+
+def continue_branch_new_chat(
+    bot_name: str,
+    session_id: str,
+    title: str,
+    summary_path: str,
+    *,
+    workspace: str = "active",
+    config_path: str | None = None,
+    timeout: float = 180.0,
+) -> dict[str, Any]:
+    """Open a same-name new chat for the branch via ``continue_branch.py --mode new-branch``."""
+    script = HERE / "continue_branch.py"
+    name = title or f"支线续接 {session_id[:8]}"
+    cmd = [
+        sys.executable,
+        str(script),
+        "--task",
+        name,
+        "--progress-file",
+        str(summary_path),
+        "--title",
+        name,
+        "--workspace",
+        workspace,
+        "--mode",
+        "new-branch",
+        "--old-session",
+        session_id,
+    ]
+    if config_path:
+        cmd += ["--config", str(config_path)]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout).strip()[:240])
+    return json.loads(proc.stdout)
+
+
+def rollover_branch(
+    bot_name: str,
+    session_id: str,
+    summary: str,
+    *,
+    title: str | None = None,
+    workspace: str = "active",
+    config_path: str | None = None,
+    bot_root: Path = BOT_ROOT,
+    continue_fn: Any = None,
+) -> dict[str, Any]:
+    """支线长聊换卷：摘要落盘 memory/ + 原聊改名归档 + continue_branch 同名新开并把摘要喂给新聊。"""
+    if not session_id:
+        raise SystemExit("rollover-branch 需要 --session")
+    if not summary or not summary.strip():
+        raise SystemExit("支线换卷必须提供 --summary 或 --summary-file（由该 Bot 整理摘要）")
+    if not title:
+        for chat in list_bot_chats(bot_name):
+            if str(chat.get("id")) == session_id:
+                title = str(chat.get("title") or "")
+                break
+    title = (title or f"支线-{session_id[:8]}").strip()
+    memory_file = archive_branch_summary_to_bot_memory(
+        bot_name,
+        summary,
+        session_id=session_id,
+        title=title,
+        bot_root=bot_root,
+    )
+    rename = rename_branch_chat_archive(session_id, title)
+    tmp = tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8", delete=False)
+    try:
+        tmp.write(summary)
+        tmp.close()
+        runner = continue_fn or continue_branch_new_chat
+        launched = runner(
+            bot_name,
+            session_id,
+            title,
+            tmp.name,
+            workspace=workspace,
+            config_path=config_path,
+        )
+    finally:
+        try:
+            Path(tmp.name).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {
+        "branch_rollover": True,
+        "bot": bot_name,
+        "session_id": session_id,
+        "old_title": title,
+        "archive_title": rename.get("title"),
+        "rename": rename,
+        "memory_file": memory_file,
+        "continue": launched,
+        "note": "旧支线聊天已改名归档保留为审计记录（未声称删除）；摘要已存档到 Bot memory/；新支线已同名新开并带上摘要。",
     }
 
 
@@ -550,7 +1149,8 @@ def main() -> int:
 
     p_nudge = sub.add_parser("nudge", help="Send a handoff waking a Bot's Layer 1 Home Chat to roll over.")
     p_nudge.add_argument("--bot", required=True)
-    p_nudge.add_argument("--layer", choices=("home", "analysis"), required=True)
+    p_nudge.add_argument("--layer", choices=("home", "analysis", "branch"), required=True)
+    p_nudge.add_argument("--session", help="layer=branch 时必填：要提醒换卷的支线聊天 session id")
 
     p_auto = sub.add_parser("auto", help="Run 0-token watermark check and auto-trigger rollover only for idle over-limit chats.")
     p_auto.add_argument("--dry-run", action="store_true")
@@ -562,6 +1162,17 @@ def main() -> int:
     p_rebuild.add_argument("--summary-file")
     p_rebuild.add_argument("--title")
 
+    p_branch = sub.add_parser(
+        "rollover-branch",
+        help="Roll over a long branch chat: archive summary to memory/, rename old chat, continue_branch new chat.",
+    )
+    p_branch.add_argument("--bot", required=True)
+    p_branch.add_argument("--session", required=True)
+    p_branch.add_argument("--summary", default="")
+    p_branch.add_argument("--summary-file")
+    p_branch.add_argument("--title")
+    p_branch.add_argument("--workspace", default="active")
+
     args = parser.parse_args()
     config = load_config(args.config)
     analysis_chats = config.setdefault("analysis_chats", {})
@@ -571,7 +1182,31 @@ def main() -> int:
         return 0
 
     if args.command == "nudge":
-        print(json.dumps(nudge_bot_rollover(args.bot, args.layer), ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                nudge_bot_rollover(args.bot, args.layer, session_id=args.session),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.command == "rollover-branch":
+        summary = load_summary(args.summary_file, args.summary)
+        print(
+            json.dumps(
+                rollover_branch(
+                    args.bot,
+                    args.session,
+                    summary,
+                    title=args.title,
+                    workspace=args.workspace,
+                    config_path=args.config,
+                ),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0
 
     if args.command == "auto":
@@ -628,7 +1263,7 @@ def main() -> int:
     prompt = rollover_prompt(args.bot, old_session, summary, route)
     launched = subprocess.run(
         [
-            "orca",
+            resolve_orca_bin(),
             "agent",
             "launch",
             "--agent",
@@ -659,7 +1294,7 @@ def main() -> int:
     handover_file = None
     if new_session:
         renamed = subprocess.run(
-            ["orca", "chat", "rename", "--session", new_session, "--name", title, "--json"],
+            [resolve_orca_bin(), "chat", "rename", "--session", new_session, "--name", title, "--json"],
             check=True,
             capture_output=True,
             text=True,

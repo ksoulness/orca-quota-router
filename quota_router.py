@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -76,6 +78,75 @@ _DEFAULT_WINDOW_ALIASES = {
 def utc_now_iso() -> str:
     """当前 UTC 时间，秒级 ISO-8601 + Z。"""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --------------------------------------------------------------------------- #
+# 外部 CLI 解析（precheck / 插件后台无 PATH orca.exe 时也必须能找到）
+# --------------------------------------------------------------------------- #
+def _orca_candidate_paths() -> list[Path]:
+    """Common install locations for the Orca CLI (no hardcoded usernames)."""
+    local = str(os.environ.get("LOCALAPPDATA") or "").strip()
+    paths: list[Path] = []
+    if local:
+        paths.append(Path(local) / "Programs" / "Orca" / "resources" / "bin" / "orca.exe")
+    return paths
+
+
+def _agy_candidate_paths() -> list[Path]:
+    """Common install locations for the AGY CLI (no hardcoded usernames)."""
+    local = str(os.environ.get("LOCALAPPDATA") or "").strip()
+    if not local:
+        return []
+    base = Path(local)
+    return [
+        base / "agy" / "bin" / "agy.exe",
+        base / "agy" / "bin" / "agy.cmd",
+        base / "Programs" / "Antigravity" / "bin" / "agy.cmd",
+        base / "Programs" / "Antigravity" / "bin" / "agy.exe",
+    ]
+
+
+def resolve_orca_bin() -> str:
+    """解析 Orca CLI 可执行文件：ORCA_BIN -> PATH -> 常见安装路径 -> "orca" 兜底。"""
+    env_bin = str(os.environ.get("ORCA_BIN") or "").strip()
+    if env_bin:
+        try:
+            if Path(env_bin).is_file():
+                return env_bin
+        except OSError:
+            pass
+    found = shutil.which("orca")
+    if found:
+        return found
+    for cand in _orca_candidate_paths():
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    return "orca"
+
+
+def resolve_agy_bin() -> str:
+    """解析 AGY CLI：AGY_BIN -> PATH(agy/agy.cmd/agy.exe) -> 常见安装路径 -> "agy" 兜底。"""
+    env_bin = str(os.environ.get("AGY_BIN") or "").strip()
+    if env_bin:
+        try:
+            if Path(env_bin).is_file():
+                return env_bin
+        except OSError:
+            pass
+    for name in ("agy", "agy.cmd", "agy.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    for cand in _agy_candidate_paths():
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    return "agy"
 
 
 def _iso_from_ms(value: Any) -> str | None:

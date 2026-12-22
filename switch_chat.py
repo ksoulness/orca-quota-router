@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from quota_router import CONFIG_PATH, load_config
+from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 HERE = Path(__file__).resolve().parent
 COLLECTOR = HERE / "collect_quota.py"
@@ -81,7 +81,7 @@ def sync_registered_analysis_title(
 
     base_title = cfg.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
     new_title = format_analysis_title(base_title, agent, model)
-    renamed = _run_cli_json(["orca", "chat", "rename", "--session", session_id, "--name", new_title, "--json"], timeout=30)
+    renamed = _run_cli_json([resolve_orca_bin(), "chat", "rename", "--session", session_id, "--name", new_title, "--json"], timeout=30)
 
     # Atomically update title in config.json under lock
     target = Path(config_path) if config_path else CONFIG_PATH
@@ -137,9 +137,9 @@ def resolve_chat_model_cli(
     switch_cfg = cfg.get("chat_switch", {}) if isinstance(cfg, dict) else {}
     prefer_official = bool(switch_cfg.get("prefer_official_when_supported", True))
 
-    if prefer_official and probe_official and shutil.which("orca"):
+    if prefer_official and probe_official and resolve_orca_bin():
         probe = subprocess.run(
-            ["orca", "chat", "model", "--help"],
+            [resolve_orca_bin(), "chat", "model", "--help"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -150,7 +150,7 @@ def resolve_chat_model_cli(
             return {
                 "available": True,
                 "source": "official",
-                "command": ["orca"],
+                "command": [resolve_orca_bin()],
                 "sidecar_path": None,
             }
 
@@ -443,7 +443,7 @@ def switch_chat(
     send_receipt = None
     if send_text_same_agent and (text or "").strip():
         send_receipt = _run_cli_json(
-            ["orca", "agent", "send", session_id, text.strip(), "--json"]
+            [resolve_orca_bin(), "agent", "send", session_id, text.strip(), "--json"]
         )
     effective_agent = current_agent or target_agent
     title_sync = sync_registered_analysis_title(

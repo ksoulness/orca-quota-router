@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from quota_router import CONFIG_PATH, load_config, utc_now_iso
+from quota_router import CONFIG_PATH, load_config, utc_now_iso, resolve_orca_bin
 from switch_chat import (
     DEFAULT_ANALYSIS_BASE_TITLE,
     format_analysis_title,
@@ -89,7 +89,7 @@ def update_analysis_chat_record(
 def _orca_json_safe(args: list[str], timeout: int = 20) -> dict[str, Any] | None:
     try:
         proc = subprocess.run(
-            ["orca", *args, "--json"],
+            [resolve_orca_bin(), *args, "--json"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -283,7 +283,7 @@ def check_rollover_health(session_id: str, config: dict[str, Any]) -> dict[str, 
     max_chars = int(limits.get("max_chars", 60000))
     try:
         proc = subprocess.run(
-            ["orca", "agent", "read", session_id, "--limit", str(min(max_messages + 10, 100)), "--json"],
+            [resolve_orca_bin(), "agent", "read", session_id, "--limit", str(min(max_messages + 10, 100)), "--json"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -440,7 +440,7 @@ def main() -> int:
 
         # Already on exact target agent/model/effort -> send task directly to fixed Layer 2 chat.
         sent = subprocess.run(
-            ["orca", "agent", "send", existing_session, prompt, "--json"],
+            [resolve_orca_bin(), "agent", "send", existing_session, prompt, "--json"],
             check=True,
             capture_output=True,
             text=True,
@@ -473,7 +473,7 @@ def main() -> int:
     # First time (or explicit --new-chat): create the single fixed Layer 2 Analysis chat and register it.
     prompt = analysis_prompt(args.task, snapshot, args.context, is_new_chat=True)
     command = [
-        "orca",
+        resolve_orca_bin(),
         "agent",
         "launch",
         "--agent",
@@ -504,7 +504,7 @@ def main() -> int:
     rename = None
     if session_id:
         renamed = subprocess.run(
-            ["orca", "chat", "rename", "--session", session_id, "--name", title, "--json"],
+            [resolve_orca_bin(), "chat", "rename", "--session", session_id, "--name", title, "--json"],
             check=True,
             capture_output=True,
             text=True,

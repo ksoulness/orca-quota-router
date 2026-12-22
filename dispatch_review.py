@@ -9,7 +9,7 @@ import subprocess
 import sys
 from typing import Any
 
-from quota_router import CONFIG_PATH, load_config
+from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 
 def launch_reviewer(
@@ -38,7 +38,7 @@ def launch_reviewer(
 """
     task_title = f"会审[{reviewer['name']}] · {title}"[:100]
     command = [
-        "orca",
+        resolve_orca_bin(),
         "orchestration",
         "worker-start",
         "--worktree",

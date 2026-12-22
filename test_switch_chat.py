@@ -11,6 +11,8 @@ import quota_router
 import rollover_analysis
 import switch_chat
 
+ORCA_BIN = quota_router.resolve_orca_bin()
+
 
 class SwitchChatAndV3Tests(unittest.TestCase):
     def setUp(self):
@@ -169,7 +171,7 @@ class SwitchChatAndV3Tests(unittest.TestCase):
             rc = dispatch_execution.main()
         self.assertEqual(rc, 0)
         cmd = m_run.call_args[0][0]
-        self.assertEqual(cmd[:3], ["orca", "orchestration", "worker-start"])
+        self.assertEqual(cmd[:3], [ORCA_BIN, "orchestration", "worker-start"])
         self.assertIn("--agent", cmd)
         self.assertIn("dsh", cmd)
         payload = json.loads(m_print.call_args[0][0])
@@ -236,7 +238,7 @@ class SwitchChatAndV3Tests(unittest.TestCase):
 
         def fake_run(cmd, timeout=90):
             calls.append(cmd)
-            if cmd[:3] == ["orca", "chat", "rename"]:
+            if cmd[:3] == [ORCA_BIN, "chat", "rename"]:
                 return {"result": {"name": cmd[cmd.index("--name") + 1], "applied": True}}
             if "--model" not in cmd:
                 return {"result": {"sessionId": "s-fixed", "agent": "antigravity", "model": "gemini-4-neon", "effort": "high"}}
@@ -257,7 +259,7 @@ class SwitchChatAndV3Tests(unittest.TestCase):
         self.assertEqual(out["title_sync"]["bot"], "Win")
         self.assertEqual(out["title_sync"]["title"], "0.🧭主控：分析与规划，Sol")
         rename_cmd = calls[2]
-        self.assertEqual(rename_cmd[:3], ["orca", "chat", "rename"])
+        self.assertEqual(rename_cmd[:3], [ORCA_BIN, "chat", "rename"])
         self.assertIn("0.🧭主控：分析与规划，Sol", rename_cmd)
 
     def test_classify_level_warn_and_rollover_thresholds(self):
@@ -301,7 +303,7 @@ class SwitchChatAndV3Tests(unittest.TestCase):
             res = rollover_analysis.rename_old_analysis_chat("old-1")
         self.assertTrue(res["ok"])
         self.assertTrue(res["title"].startswith("归档·分析与规划（"))
-        self.assertEqual(m_run.call_args[0][0][:5], ["orca", "chat", "rename", "--session", "old-1"])
+        self.assertEqual(m_run.call_args[0][0][:5], [ORCA_BIN, "chat", "rename", "--session", "old-1"])
 
     def test_auto_rollover_respects_idle_and_cooldown(self):
         import tempfile

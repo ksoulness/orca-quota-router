@@ -1,6 +1,12 @@
 import copy
+import io
+import contextlib
+import json
+import tempfile
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
 
 import auto_patrol_rescue
 import quota_router
@@ -340,6 +346,113 @@ class ResetSignalPatrolTests(unittest.TestCase):
         self.assertEqual(res["cleared_cooldown_sessions"], ["s-gpt"])
         self.assertNotIn("s-gpt", state["rescued"])
         self.assertEqual([s["provider"] for s in res["quota_surges"]], ["gpt-sol"])
+
+
+class RolloverHealthTests(unittest.TestCase):
+    def test_missing_state_file_counts_as_stalled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = auto_patrol_rescue.check_rollover_health(
+                state_path=Path(tmp) / "auto-rollover-state.json",
+                now=datetime(2026, 12, 22, 16, 0, tzinfo=timezone.utc),
+            )
+        self.assertTrue(res["stalled"])
+        self.assertEqual(res["reason"], "state_file_missing_or_unreadable")
+        cats = [x["category"] for x in res["needs_owner_items"]]
+        self.assertIn("auto_rollover_stalled", cats)
+
+    def test_state_older_than_six_hours_is_stalled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "auto-rollover-state.json"
+            path.write_text(
+                json.dumps({"last_triggered": {}, "last_checked_at": "2026-12-22T09:00:00Z"}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            res = auto_patrol_rescue.check_rollover_health(
+                state_path=path,
+                now=datetime(2026, 12, 22, 16, 0, tzinfo=timezone.utc),
+            )
+        self.assertTrue(res["stalled"])
+        self.assertAlmostEqual(res["stalled_hours"], 7.0, places=1)
+        self.assertEqual(res["needs_owner_items"][0]["category"], "auto_rollover_stalled")
+
+    def test_fresh_state_with_automation_overflow_raises_migration_item(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "auto-rollover-state.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "last_run_at": "2026-12-22T15:30:00Z",
+                        "automation_bound_rollover": [
+                            {
+                                "bot": "Router",
+                                "session_id": "l2-router",
+                                "title": "1.🛡️ 自动巡查",
+                                "messages": 150,
+                                "chars": 200000,
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            res = auto_patrol_rescue.check_rollover_health(
+                state_path=path,
+                now=datetime(2026, 12, 22, 16, 0, tzinfo=timezone.utc),
+            )
+        self.assertFalse(res["stalled"])
+        self.assertEqual(len(res["automation_bound_overflow"]), 1)
+        self.assertEqual(res["needs_owner_items"][0]["category"], "automation_chat_needs_migration")
+        self.assertEqual(res["needs_owner_items"][0]["session_id"], "l2-router")
+
+
+class PrecheckHardeningTests(unittest.TestCase):
+    def _run_main(self, tmp, scan_mock):
+        err_path = Path(tmp) / "patrol-precheck-error.json"
+        out = io.StringIO()
+        with mock.patch.object(auto_patrol_rescue, "run_patrol_scan", scan_mock), \
+             mock.patch.object(auto_patrol_rescue, "PRECHECK_ERROR_PATH", err_path), \
+             mock.patch.object(auto_patrol_rescue, "OUT_DIR", Path(tmp)), \
+             mock.patch("sys.argv", ["auto_patrol_rescue.py", "precheck"]), \
+             contextlib.redirect_stdout(out):
+            rc = auto_patrol_rescue.main()
+        return rc, err_path, out.getvalue()
+
+    def test_scan_exception_returns_exit_0_and_writes_error_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, err_path, out = self._run_main(tmp, mock.Mock(side_effect=FileNotFoundError("orca")))
+            self.assertEqual(rc, 0, "precheck 自身报错绝不能返回 exit 1 伪装成全绿")
+            self.assertTrue(err_path.is_file())
+            payload = json.loads(err_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["status"], "error")
+            self.assertIn("FileNotFoundError", payload["error"])
+            self.assertIn("precheck_error", out)
+
+    def test_scan_clean_returns_exit_1_and_clears_stale_error_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            err_path = Path(tmp) / "patrol-precheck-error.json"
+            err_path.write_text("{}", encoding="utf-8")
+            rc, err_path, out = self._run_main(
+                tmp, mock.Mock(return_value={"has_action": False, "should_wake": False, "summary": {}})
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("ALL_CLEAN", out)
+            self.assertFalse(err_path.exists())
+
+    def test_scan_with_action_returns_exit_0(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, _, out = self._run_main(
+                tmp,
+                mock.Mock(
+                    return_value={
+                        "has_action": True,
+                        "should_wake": True,
+                        "summary": {"auto_switchable": 1, "needs_owner_items": 0},
+                    }
+                ),
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("auto_switchable", out)
 
 
 if __name__ == "__main__":

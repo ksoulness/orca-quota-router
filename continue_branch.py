@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from dispatch_branch import branch_spec, run_collector
-from quota_router import load_config
+from quota_router import load_config, resolve_orca_bin
 from switch_chat import resolve_chat_model_cli, switch_chat
 
 
@@ -159,7 +159,7 @@ def main() -> int:
 - 完成后把结果回报原主聊天。
 """
     command = [
-        "orca",
+        resolve_orca_bin(),
         "agent",
         "launch",
         "--agent",
@@ -190,7 +190,7 @@ def main() -> int:
     rename = None
     if session_id:
         renamed = subprocess.run(
-            ["orca", "chat", "rename", "--session", session_id, "--name", title, "--json"],
+            [resolve_orca_bin(), "chat", "rename", "--session", session_id, "--name", title, "--json"],
             check=True,
             capture_output=True,
             text=True,

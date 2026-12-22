@@ -73,7 +73,7 @@ orca-quota-router/
 ├── dispatch_review.py                     # 主人指定双/三方会审派发器（Carbon / Astra / Opus）
 ├── dispatch_worker.py                     # 主人指定特殊 Worker 派发器（pjdsh / pjpi）
 ├── continue_branch.py                     # 撞限续接（原地优先，被拒才兜底新分支）
-├── rollover_analysis.py                   # L1/L2 双水位检测（含底层 DSH 文件体积）、自动换卷与重建
+├── rollover_analysis.py                   # 全服动态发现 + 全聊天分级水位（Home / L2 / 支线 / 自动化子聊）+ 并行缓存 + 自动换卷
 ├── scan_model_chats.py                    # 全服聊天真实模型核查（0 Token）与批量原地切换
 ├── manage_queues.py                       # 全服失败排队消息扫描与 0-Token 一键清理
 ├── supervise_bots.py                      # 全服异常巡查（6h 窗口 + 真实报错降噪，0 误报）
@@ -81,7 +81,7 @@ orca-quota-router/
 ├── configure_router.py                    # 非敏感 DIY 阈值与分层模型直改 CLI
 ├── install_orca_integration.py            # 全服 Bot SOUL 顶置硬禁令 + 技能双路径同步 + 更名自动迁移
 ├── fixtures/                              # 脱敏离线测试夹具
-└── test_*.py                              # 7 组单元测试（100+ 用例，离线秒跑）
+└── test_*.py                              # 8 组单元测试（129 用例，离线秒跑）
 ```
 
 ---
@@ -180,9 +180,11 @@ python scan_model_chats.py batch-switch --to gemini --sessions <id1,id2>
 python manage_queues.py scan --out out/failed-queues-live.json
 python manage_queues.py clear --all-failed
 
-# 7. L1/L2 双水位巡检（含 DSH 底层 session.v4.jsonl 体积）与换卷
+# 7. 全聊天分级水位巡检与换卷
 python rollover_analysis.py levels
 python rollover_analysis.py auto
+python rollover_analysis.py nudge --bot MyBot --layer branch --session <支线会话ID>
+python rollover_analysis.py rollover-branch --bot MyBot --session <支线会话ID> --summary-file summary.txt
 python rollover_analysis.py rebuild --bot MyBot --summary-file summary.txt
 
 # 8. 30m 全服预检与自动救援
@@ -245,6 +247,35 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
   - `routing.dynamic_budget.sprint_active == True` → 把空闲、且不在冲刺目标家族的固定 `0.🧭主控` 分析聊原地切到 `sol` / `neon`，切换前家族记在状态文件 `sprint_switched`；冲刺结束、常规主力换回另一通道后自动原地切回并清空；
   - 存在未 ack 的 `notify_owner` 信号 → 进入 `needs_owner_items`（`precheck` exit 0 唤醒 Router 建 `Needs you` 卡，附「立刻切 Sol/Neon 冲刺」与「按原计划等待」两个选项）；
   - `reset_card` 与 `possible` 信号**绝不**触发 `precheck` exit 0，保持全绿 0 Token 跳过。
+
+---
+
+## 全聊天分级换卷 + precheck 硬化
+
+### 1. 动态发现与全聊天分级（`rollover_analysis.py`）
+
+- `collect_context_levels()` 用 `orca bot list --json` 动态枚举全服 Bot（与 `config.json` 的 `analysis_chats` / `three_layer_exempt_bots` 取并集；命令失败回退 config 列表），新建 Bot 自动纳入。
+- 每个 Bot 的全部聊天都会测水位，排除 `Home`、固定 `0.🧭主控`、`归档·` 旧聊、`[工作者]` 临时子聊、已关闭聊天与 `config.json -> rollover_exempt_sessions`：
+
+| role | 识别方式 | warn / max | auto 行为 |
+| --- | --- | --- | --- |
+| `automation_bound` | `orca automations list --json` 里 `bot.chat.sessionId` 绑定的固定子聊 | `automation_rollover`: 80 条/12 万字 · 120 条/18 万字 | **绝不自动新建换卷（防断绑）**，超硬线输出 `action: warn_automation_migrate` |
+| `branch` | 其余普通支线长聊 | `branch_rollover`: 60 条/8 万字 · 100 条/14 万字 | 超硬线且空闲时向该 Bot Home 发支线换卷 nudge |
+
+- `rollover-branch --bot <Bot> --session <id> --summary-file <file>`：摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md` → 原聊改名 `归档·<原标题>（MM-DD）` → 调 `continue_branch.py --mode new-branch` 同名新开并把摘要喂给新聊。
+- Home 换卷 nudge 明确要求把 `memory/handover-YYYY-MM-DD.md` 路径与核心未完事项**置顶写入 `MEMORY.md`**，新卷第一轮即可读回旧上下文。
+- 性能：bot 元数据 6 并发 + 全部会话 16 并发测量，并用 `out/rollover-levels-cache.json` 按 `lastActivityAt` 复用未变化聊天的计数（冷跑约 33s，热跑约 3s）。
+
+### 2. Orca/AGY 二进制解析（`quota_router.py`）
+
+- `resolve_orca_bin()`：`ORCA_BIN` → `shutil.which("orca")` → 常见安装路径（`%LOCALAPPDATA%\Programs\Orca\resources\bin\orca.exe`）→ 字面量 `"orca"` 兜底。
+- `resolve_agy_bin()`：`AGY_BIN` → `shutil.which`（`agy` / `agy.cmd` / `agy.exe`）→ `%LOCALAPPDATA%\agy\bin\agy.exe` 等常见路径 → `"agy"` 兜底。
+- 全仓所有 `subprocess` 的 `orca` / `agy` 调用都改用解析结果，避免 Orca 调度器（`--precheck`）环境 PATH 里没有 `orca.exe` 时一路 `FileNotFoundError`。
+
+### 3. `precheck` 不再假装「全绿」
+
+- `auto_patrol_rescue.py precheck` 顶层 `try/except`：扫描自身抛错时写 `out/patrol-precheck-error.json` 并返回 **exit 0**（唤醒巡查建 `Needs you`）；只有扫描真正成功且 `should_wake == False` 才返回 `exit 1`（0 Token 跳过），成功时清掉历史错误文件。
+- 巡查另加两项只读本地状态文件的兜底：`out/auto-rollover-state.json` 超过 6 小时未更新 → `auto_rollover_stalled`；自动化固定子聊超硬线 → `automation_chat_needs_migration`。
 
 ---
 

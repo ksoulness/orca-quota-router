@@ -33,6 +33,8 @@ from quota_router import (  # noqa: E402
     decide_route,
     load_config,
     neon_mapping_check,
+    resolve_agy_bin,
+    resolve_orca_bin,
     utc_now_iso,
     validate_entry,
 )
@@ -43,8 +45,6 @@ OUT_DIR = HERE / "out"
 RESET_SIGNALS_NAME = "reset-signals.json"
 SNAPSHOT_NAME = "last-quota-snapshot.json"
 
-ORCA_FALLBACK = r"D:\Agent-Trials\Orca\resources\bin\orca.exe"
-AGY_FALLBACK = os.path.expandvars(r"%LOCALAPPDATA%\agy\bin\agy.exe")
 SSH_FALLBACK = r"C:\Program Files\OpenSSH-Win64\OpenSSH-Win64\ssh.exe"
 
 
@@ -252,7 +252,7 @@ def collect(
                 }
             except Exception as exc:  # noqa: BLE001
                 return None, {"name": "orca.account.list", "ok": False, "mode": "fixture", "error": type(exc).__name__}
-        exe = _first_existing(shutil.which("orca"), ORCA_FALLBACK)
+        exe = resolve_orca_bin()
         if not exe:
             return None, {"name": "orca.account.list", "ok": False, "error": "orca_cli_not_found"}
         data, st = _run_json([exe, "account", "list", "--json"], timeout)
@@ -266,7 +266,7 @@ def collect(
                 }
             except Exception as exc:  # noqa: BLE001
                 return None, {"name": "agy.usage", "ok": False, "mode": "fixture", "error": type(exc).__name__}
-        exe = _first_existing(shutil.which("agy"), AGY_FALLBACK)
+        exe = resolve_agy_bin()
         if not exe:
             return None, {"name": "agy.usage", "ok": False, "error": "agy_cli_not_found"}
         data, st = _run_json([exe, "usage", "--json"], timeout)
