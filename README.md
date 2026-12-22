@@ -5,7 +5,7 @@
 一套面向本地 **Orca 多 Bot 协作集群** 的生产级额度治理与成本优化体系，包含四个完整组件：
 
 1. **核心路由与运维引擎（Python）**：只读并行额度采集、5h/周双窗口门控、原地跨 Agent 切模型、上下文双水位防膨胀换卷、0-Token 失败队列清理、全服 30m 自动巡查救援。
-2. **Orca 实时控制台插件（`orca-plugin/` · `trusted-worker` v0.3.0）**：闪电图标独立入口、右下角实时显示 Magpie GPT 额度（每 15 分钟 0-Token 自动刷新，点击直开面板）、全服聊天模型扫描与勾选/批量切换（`Gemini / GPT / Lite免 / Free免 / DSH`）、失败排队一键清理、双水位监测与 DIY 配置直改。
+2. **Orca 实时控制台插件（`orca-plugin/` · `trusted-worker` v0.4.0）**：闪电图标独立入口、右下角实时显示 Magpie GPT 额度（每 15 分钟 0-Token 自动刷新，点击直开面板）、全服聊天模型扫描与勾选/批量切换（`Gemini / GPT / Lite免 / Free免 / DSH`）、失败排队一键清理、双水位监测与 DIY 配置直改。
 3. **双角色技能包（`skills/`）**：
    - `quota-router`：注入全部三层业务 Bot，自带**顶置第一层工具硬禁令**与 `handoff` 防吞单规则。
    - `quota-router-supervisor`：Router 监督 Bot 专用技能。
@@ -29,7 +29,7 @@ flowchart TD
     Patrol -->|"明确规则内<br/>(Neon↔Sol / 过期失败队列)"| AutoFix["原地切换 / 清理队列"]
     Patrol -->|"规则外 / 无替代模型 / ENOENT / runsIn=new"| NeedsYou["单独建 Needs you 事项请主人拍板"]
 
-    Plugin["Orca 插件（trusted-worker v0.3.0）<br/>右下角 ⚡ Magpie GPT 实时额度 + 侧边栏控制台"] -.->|"0-Token 读写 / 15m 静默刷新"| Router
+    Plugin["Orca 插件（trusted-worker v0.4.0）<br/>右下角 ⚡ Magpie GPT 实时额度 + 侧边栏控制台"] -.->|"0-Token 读写 / 15m 静默刷新"| Router
 ```
 
 ### 为什么需要三层 + 顶置硬禁令？
@@ -60,7 +60,7 @@ orca-quota-router/
 ├── skills/
 │   ├── quota-router/SKILL.md              # 业务 Bot 三层路由技能
 │   └── quota-router-supervisor/SKILL.md   # Router 监督技能
-├── orca-plugin/                           # Orca trusted-worker 控制台插件（v0.3.0）
+├── orca-plugin/                           # Orca trusted-worker 控制台插件（v0.4.0）
 │   ├── orca-plugin.json
 │   ├── worker.mjs
 │   └── panel/index.html

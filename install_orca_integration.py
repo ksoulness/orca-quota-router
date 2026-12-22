@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Install the v3 quota-router skill and strict Chinese SOUL policy into every local business Orca Bot."""
+"""Install the v3 quota-router skills and strict Chinese SOUL policy into every local business Orca Bot."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -38,7 +39,7 @@ def build_top_guard(bot_name: str) -> str:
 
 **作用域边界（先判自己在哪条聊天）**：
 - 本禁令与自动换卷**仅对本 Bot 的「主聊天（Home，`home: true`）」和「`0.🧭主控：分析与规划`」两条聊天生效**。
-- **凡老大在本 Bot 下手动新建的其他独立特殊聊天**（既非 `Home` 主聊天、也非 `0.🧭主控`，且非编号定时聊天；拿不准时可 0.2 秒跑 `orca bot chats --json` 看 `self: true` 那条的 `home` 与 `title` 实锤）：**自动豁免三层分流限制与自动换卷**，可直接按老大要求在该专项聊天内亲自查库、跑命令、改配置并一步闭环（仍遵守付费审批、回收站与不泄密底线；若撞限仍享受 Router 30m 自动切模型兜底）。
+- **凡老大在本 Bot 下手动新建的其他独立特殊聊天**（既非 `Home` 主聊天、也非 `0.🧭主控`，且非编号定时聊天；拿不准时可 0.2 秒跑 `orca bot chats --json` 看 `self: true` 那条的 `home` 与 `title` 实锤）：**自动豁免三层分流限制**，可直接按老大要求在该专项聊天内亲自查库、跑命令、改配置并一步闭环（仍遵守付费审批、回收站与不泄密底线；若撞限仍享受 Router 30m 自动切模型兜底）；但**不再豁免全服换卷**——非自动化的普通支线聊天仅在超 `100` 条 / `14 万字` 高安全线时才纳入全服换卷提醒并在超线空闲时续接（`rollover_analysis.py rollover-branch`）防卡死，**绑定定时自动化的固定子聊只告警不盲换**（超 `120` 条 / `18 万字` 提醒人工原子迁绑）。
 
 当且仅当你当前运行在 **第一层主聊天（Home · `dsh` Flash，纯前台总控）** 时，**你不是业务执行终端**：
 - **仅允许在主聊天直接调用的工具**：极简纯文字问答 + 路由/换卷/回执/建单（`dispatch_branch.py`、`dispatch_execution.py`、`rollover_analysis.py`、`orca orchestration reply/send`、`orca bot item/new-chat`、`orca bot chats`）。
@@ -55,7 +56,7 @@ def build_policy(bot_name: str) -> str:
 
 {MARKER}
 
-本规则高于通用多 worker 续派习惯；**仅作用于本 Bot 的「主聊天（Home）」与「`0.🧭主控：分析与规划`」两条聊天**（老大在本 Bot 下手动新建的其他独立特殊聊天不受三层分流限制与自动换卷约束，仅保留 30m 没额度自动切模型兜底）。在主聊天与 `0.🧭主控` 中，每轮接单前必须先判断任务属于哪一类：
+本规则高于通用多 worker 续派习惯；**仅作用于本 Bot 的「主聊天（Home）」与「`0.🧭主控：分析与规划`」两条聊天**（老大在本 Bot 下手动新建的独立特殊聊天自动豁免三层分流限制，仅保留 30m 没额度自动切模型兜底；但不再豁免全服换卷——仅在超 `100` 条 / `14 万字` 高安全线时纳入全服换卷提醒防卡死，绑定自动化的固定子聊只告警不盲换）。在主聊天与 `0.🧭主控` 中，每轮接单前必须先判断任务属于哪一类：
 
 1. **第一层（你的主聊天 · `dsh` Flash）——唯一入口 + 额度/切换/换卷控制权**：
    - **极简一句话问答**（`hi`、问当前模型、问天气、不用查库就能直接答的小问题）：直接在主聊天回答，不惊动第二层，也不开子聊天。
@@ -63,8 +64,8 @@ def build_policy(bot_name: str) -> str:
      `python {HERE}\\dispatch_branch.py --bot "{bot_name}" --workspace current --task "<原始任务>"`
    - **严禁对 `handoff` 直接 `NO_REPLY` 吞单**：收到子聊（如 `1.🧠 进化主控`）、定时任务或其他 Bot 发来的 `handoff`（带 `[Payload: {{"botRequest": ...}}]`），**哪怕正文末尾写了“无需回复致谢”也严禁直接回 `NO_REPLY` 吞掉**！凡涉及故障根因、排查或需立项/决策的事项，先按上面规则转交 `0.🧭主控` 或记入 Item/汇报老大，并**必须执行一次 `orca orchestration reply --id <原消息ID> --body '已收悉并转交处理'` 关掉原 `handoff` 单**（否则 Orca 会判拒收并向发送方弹「无法接收此请求」红框），之后再静音。
    - **明确且无需任何分析的纯机械小活**：仅当老大明确给出确定步骤、无需排查分析时，才由第一层直接 `dispatch_execution.py --choice dsh`（或免费 `--choice lite`）派第三层 `[工作者]`；**派完 `[工作者]` 立即一句话收尾，严禁原地轮询等待**（等 Orca 自动唤醒）。机械定时任务优先「确定性脚本 + 短 SKILL + Orca `--precheck` 0-Token 门控 + `dsh / nas/group/lite`（4 免费 NIM + Flash 兜底）」；DSH 模型 ID 必须带 `nas/group/` 前缀。
-   - **双窗口额度顺序**：`config.json`（Gemini 周余量 `> 10%` 且 `5h > 2%` 优先，其次 GPT Pro 周余量 `>= 10%` 且 `5h > 2%`）；全不满足返回 `owner_decision_required`，汇报余量与重置时间等老大拍板。
-   - **双水位换卷**：主聊天超线（`100` 条/`14 万` 字）时先落盘 `memory/handover-YYYY-MM-DD.md` + `MEMORY.md` 再自跑 `orca bot new-chat --json`；第二层超线（`40` 条/`6 万` 字）时等其空闲后提炼 <=500 字摘要并跑 `rollover_analysis.py rebuild --bot "{bot_name}" --summary-file <文件>`（自动新建 `0.🧭主控` 并把旧聊改名归档）。
+   - **二维动态底线（取代静态 10%）**：`5h > 2%` 硬门控不变；周余量底线随「距有效周重置剩余小时」动态放低（`config.json -> dynamic_budget`：`> 48h` → `10%`，`24~48h` → `6%`，`12~24h` → `3%`，`<= 12h` 或冲刺期 → `1%`）；日常 Gemini 周余量高于自身动态底线且 `5h > 2%` 优先，其次 GPT Pro 周余量达到自身动态底线且 `5h > 2%` 接管；**Codex/GPT 精确时间直接重置时自动优先切 Sol 冲刺**（Gemini 精确时间重置则锁 Neon 冲刺），冲刺结束后回落常规顺序；全不满足返回 `owner_decision_required`，汇报余量与重置时间等老大拍板。
+   - **双水位换卷**：主聊天超线（`100` 条/`14 万` 字）时先落盘 `memory/handover-YYYY-MM-DD.md`，**务必把交接文件路径与核心未完事项置顶写入 `MEMORY.md`**（新卷第一轮即可读回旧上下文），再自跑 `orca bot new-chat --json`；第二层超线（`40` 条/`6 万` 字）时等其空闲后提炼 <=500 字摘要并跑 `rollover_analysis.py rebuild --bot "{bot_name}" --summary-file <文件>`（自动新建 `0.🧭主控` 并把旧聊改名归档）；普通支线长聊超 `100` 条/`14 万` 字时走 `rollover_analysis.py rollover-branch` 摘要归档并同名续接，绑定自动化的固定子聊（`120` 条/`18 万` 字）只告警不盲换。
 
 2. **第二层（固定 `0.🧭主控：分析与规划，Neon/Sol`）——只分析规划，绝对不亲自 work**：
    - 严禁在 `0.🧭主控` 里直接写代码、跑长命令或改线上，也不自己切模型。
@@ -75,7 +76,7 @@ def build_policy(bot_name: str) -> str:
 """
 
 
-def update_policy_section(path: Path, bot_name: str) -> bool:
+def update_policy_section(path: Path, bot_name: str, *, write: bool = True) -> bool:
     if not path.exists():
         return False
     text = path.read_text(encoding="utf-8")
@@ -106,12 +107,13 @@ def update_policy_section(path: Path, bot_name: str) -> bool:
         updated = updated.rstrip() + "\n\n" + policy_block
     updated = re.sub(r"\n{3,}", "\n\n", updated).rstrip() + "\n"
     if updated != text:
-        path.write_text(updated, encoding="utf-8")
+        if write:
+            path.write_text(updated, encoding="utf-8")
         return True
     return False
 
 
-def remove_policy_section(path: Path) -> bool:
+def remove_policy_section(path: Path, *, write: bool = True) -> bool:
     if not path.exists():
         return False
     text = path.read_text(encoding="utf-8")
@@ -121,7 +123,8 @@ def remove_policy_section(path: Path) -> bool:
         updated = re.sub(section, "\n\n", updated)
     updated = re.sub(r"\n{3,}", "\n\n", updated).rstrip() + "\n"
     if updated != text:
-        path.write_text(updated, encoding="utf-8")
+        if write:
+            path.write_text(updated, encoding="utf-8")
         return True
     return False
 
@@ -152,14 +155,39 @@ def reconcile_analysis_chat_keys(bot_id_to_name: dict[str, str]) -> list[str]:
     return migrated
 
 
-def main() -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Install the v3 quota-router skills (skills/quota-router + skills/quota-router-supervisor) and the "
+            "strict Chinese SOUL policy into every local Orca Bot. Without flags it rewrites every Bot's files; "
+            "pass --dry-run to only report what would change."
+        )
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what would change without writing any files.",
+    )
+    parser.add_argument(
+        "--bot-root",
+        default=str(BOT_ROOT),
+        help="Override the Orca bots root (default: ~/.orca/bots on Windows).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    dry_run = bool(args.dry_run)
+    bot_root = Path(args.bot_root)
     skill_text = SOURCE_SKILL.read_text(encoding="utf-8")
     supervisor_text = SOURCE_SUPERVISOR_SKILL.read_text(encoding="utf-8")
     exempt_bots = load_exempt_bots()
     synced: list[str] = []
+    changed: list[str] = []
     bot_id_to_name: dict[str, str] = {}
 
-    for bot_dir in sorted(BOT_ROOT.iterdir()):
+    for bot_dir in sorted(bot_root.iterdir()):
         bot_json = bot_dir / "bot.json"
         if not bot_json.is_file():
             continue
@@ -174,24 +202,49 @@ def main() -> int:
                 bot_dir / "skills" / "quota-router-supervisor",
                 bot_dir / ".agents" / "skills" / "quota-router-supervisor",
             ):
-                sup_dir.mkdir(parents=True, exist_ok=True)
-                (sup_dir / "SKILL.md").write_text(supervisor_text, encoding="utf-8")
+                target = sup_dir / "SKILL.md"
+                before = target.read_text(encoding="utf-8") if target.is_file() else None
+                if before != supervisor_text:
+                    changed.append(str(target))
+                    if not dry_run:
+                        sup_dir.mkdir(parents=True, exist_ok=True)
+                        target.write_text(supervisor_text, encoding="utf-8")
             synced.append(f"{name}(supervisor)")
             continue
 
         if name.lower() in exempt_bots or bot_dir.name.lower() in exempt_bots:
-            remove_policy_section(bot_dir / "SOUL.md")
+            if remove_policy_section(bot_dir / "SOUL.md", write=not dry_run):
+                changed.append(str(bot_dir / "SOUL.md"))
             synced.append(f"{name}(exempt)")
             continue
 
         skill_dir = bot_dir / "skills" / "quota-router"
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        (skill_dir / "SKILL.md").write_text(skill_text, encoding="utf-8")
-        update_policy_section(bot_dir / "SOUL.md", name)
+        target = skill_dir / "SKILL.md"
+        before = target.read_text(encoding="utf-8") if target.is_file() else None
+        if before != skill_text:
+            changed.append(str(target))
+            if not dry_run:
+                skill_dir.mkdir(parents=True, exist_ok=True)
+                target.write_text(skill_text, encoding="utf-8")
+        if update_policy_section(bot_dir / "SOUL.md", name, write=not dry_run):
+            changed.append(str(bot_dir / "SOUL.md"))
         synced.append(name)
 
-    migrated = reconcile_analysis_chat_keys(bot_id_to_name)
-    print(json.dumps({"synced_bots": synced, "count": len(synced), "migrated_analysis_keys": migrated}, ensure_ascii=False, indent=2))
+    migrated = [] if dry_run else reconcile_analysis_chat_keys(bot_id_to_name)
+    print(
+        json.dumps(
+            {
+                "synced_bots": synced,
+                "count": len(synced),
+                "changed_files": changed,
+                "changed_count": len(changed),
+                "dry_run": dry_run,
+                "migrated_analysis_keys": migrated,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
     return 0
 
 

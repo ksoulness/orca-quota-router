@@ -1,19 +1,19 @@
 ---
 name: quota-router-supervisor
-description: 监督所有 Orca Bot 的 v3 三层额度路由、5h/周双窗口门控、30m 0-Token 自动巡查救援、全服模型切换、失败排队清理、防膨胀换卷与插件/技能一致性。
+description: 监督所有 Orca Bot 的 v3.1 三层额度路由、二维动态底线与 5h/周双窗口门控、Muse 重置信号冲刺、30m 0-Token 自动巡查救援、全服模型切换、失败排队清理、全聊天分级防膨胀换卷与插件/技能一致性。
 ---
 
-# Quota Router Supervisor (v3)
+# Quota Router Supervisor (v3.1)
 
-这是 Router Bot 的专用技能。负责全机 Bot 额度巡查、30 分钟自动救援与 `Needs you` 异常上报、固定第二层分析聊原地切换与防膨胀换卷、全服模型盘点/批量切换、失败排队清理与路由资产维护，不替代业务 Bot 执行具体业务任务。
+这是 Router Bot 的专用技能。负责全机 Bot 额度巡查、30 分钟自动救援与 `Needs you` 异常上报、二维动态底线与冲刺路由、Muse 重置信号入库判定、固定第二层分析聊原地切换与全聊天分级防膨胀换卷、全服模型盘点/批量切换、失败排队清理与路由资产维护，不替代业务 Bot 执行具体业务任务。
 
 ## 1. v3 三层分工与豁免边界
 
 - **第一层（主聊天 · `dsh / nas/group/deepseek-v4-1-flash`）**：唯一入口与切模型/换卷控制权；极简问答直接答，明确机械小活直接派 `[工作者]`，复杂分析路由给固定第二层。
 - **第二层（每 Bot 固定 1 条 `0.🧭主控：分析与规划，Neon/Sol`）**：只分析规划与拍板派第三层 `[工作者]`，**严禁亲自干活**，不自行切模型。
-- **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；默认 `dsh` Flash（可选免费 `lite`/`free` 或 `helium`）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
+- **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；默认 `dsh` Flash（可选免费 `lite`/`free`、`helium`，或 `--choice auto --complexity low|medium|high`）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
 - **三层豁免 Bot**（`config.json -> three_layer_exempt_bots`）：**`Router` 与 `Hub`** 不建 `0.🧭主控`，保持单主聊轻架构（Router 另挂专用巡查子聊 `1.🛡️ 全服额度与模型自动巡查救援（每30m）`）。
-- **专项聊天作用域豁免**：三层分流限制与自动换卷仅约束各业务 Bot 的 **`主聊天（Home）` 与 `0.🧭主控`**；主人在任意 Bot 下手动新建的独立特殊聊天不受三层干活限制与自动换卷约束，但仍保留 Router 30m 撞限/无额度自动原地切模型兜底。
+- **全聊天分级作用域**：三层分流限制**仅约束各业务 Bot 的 `主聊天（Home）` 与 `0.🧭主控`**；主人在任意 Bot 下手动新建的独立特殊聊天**豁免三层干活限制**（可直接按主人要求在该聊天内干活，仍保留 Router 30m 撞限/无额度自动原地切模型兜底），但**不再豁免全服换卷**：非自动化的普通支线聊天超过 `100` 条 / `14 万字` 高安全线时纳入全服换卷提醒并续接（`rollover-branch`）防卡死；**绑定了定时自动化的固定子聊只告警不盲换**（超 `120` 条 / `18 万字` 提醒人工原子迁绑）。
 - **机械任务免费降本规范**：机械重复巡检/盘点走「确定性脚本 + 短 SKILL + Orca 原生 `--precheck`（0 Token 跳过）+ `dsh / nas/group/lite`（4 免费 NIM + 第 5 顺位 Flash 自动兜底）」；DSH 模型 ID 必须带 `nas/group/` 前缀。
 
 ## 2. 实采、30m 巡查与模型/队列管理
@@ -22,7 +22,7 @@ description: 监督所有 Orca Bot 的 v3 三层额度路由、5h/周双窗口�
 # 实时额度采集（3 源并行：Orca + AGY + ssh linux Magpie）
 python <QUOTA_ROUTER_DIR>\collect_quota.py --out <QUOTA_ROUTER_DIR>\out\unified-quota-live.json
 
-# 30m 全服 0-Token 预检与自动救援（正常全绿返回 exit 1 跳过；异常返回 exit 0）
+# 30m 全服 0-Token 预检与自动救援（正常全绿返回 exit 1 跳过；异常返回 exit 0；脚本自身崩溃也返 exit 0 防假绿）
 python <QUOTA_ROUTER_DIR>\auto_patrol_rescue.py precheck
 python <QUOTA_ROUTER_DIR>\auto_patrol_rescue.py execute
 
@@ -38,7 +38,7 @@ python <QUOTA_ROUTER_DIR>\manage_queues.py clear --all-failed
 python <QUOTA_ROUTER_DIR>\supervise_bots.py --out <QUOTA_ROUTER_DIR>\out\supervise-bots-live.json
 ```
 
-## 3. 原地切换与防膨胀换卷
+## 3. 原地切换与全聊天分级换卷
 
 ```powershell
 # 探测 / 原地救援 / 指定预设切换（neon / sol / dsh / lite / free / helium）
@@ -46,16 +46,78 @@ python <QUOTA_ROUTER_DIR>\switch_chat.py inspect --session <session_id>
 python <QUOTA_ROUTER_DIR>\switch_chat.py rescue --session <session_id>
 python <QUOTA_ROUTER_DIR>\switch_chat.py switch --session <session_id> --to sol --text "承接进度继续"
 
-# 双水位检查、自动换卷与手动提醒/重建
+# 全聊天分级水位巡检、自动换卷与人工兜底
 python <QUOTA_ROUTER_DIR>\rollover_analysis.py levels
 python <QUOTA_ROUTER_DIR>\rollover_analysis.py auto
-python <QUOTA_ROUTER_DIR>\rollover_analysis.py nudge --bot <Bot名> --layer home
+python <QUOTA_ROUTER_DIR>\rollover_analysis.py nudge --bot <Bot名> --layer home|analysis|branch --session <id>
+python <QUOTA_ROUTER_DIR>\rollover_analysis.py rollover-branch --bot <Bot名> --session <id> --summary-file <文件>
 python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <Bot名> --summary-file <文件>
 ```
 
-## 4. 路由铁律与升级边界
+## 4. 二维动态底线与冲刺路由（v3.1）
 
-- **双窗口门控**：Gemini 周余量 `> 10%` 且 `5h > 2%` 优先；GPT Pro 周余量 `>= 10%` 且 `5h > 2%` 接管。
-- **规则外必建 `Needs you`**：凡双额度均不足、未约定模型（DeepSeek/wb2api/`lite` 兜底耗尽/`free`/Claude 等）出错无替代、受保护模型出错、`ENOENT` 会话损坏、`runsIn=new` 定时任务停在耗尽通道、24h 连续救援仍失败，严禁擅自猜测，立即单独建 `Needs you` 事项请老大拍板。
-- 所有切换与派发显式传 `effort`；Astra / Carbon / Opus / `pjdsh` / `pjpi` / `self-neon` / `self-sol` 必须有老大明确授权。
+- **`5h > 2%` 硬门控不变**：冲刺与动态底线都绕不过它。
+- **周底线随「距有效周重置剩余小时」动态放低**（`config.json -> dynamic_budget -> floor_schedule`）：
+
+| 距周重置 | 动态底线 |
+| --- | --- |
+| `> 48h` | `10.0%` |
+| `24 ~ 48h` | `6.0%` |
+| `12 ~ 24h` | `3.0%` |
+| `<= 12h` | `1.0%` |
+
+- **冲刺底线**：精确时间直接重置（`<= 48h`，`direct_reset_sprint_max_hours`）或临近自然重置（`<= 18h`，`natural_sprint_hours`）时底线降到 `sprint_floor_percent = 1.0%`；无 `reset_at` 时回退静态 `10.0%`。
+- **档位**：`sprint / abundant / normal / conserve / exhausted`；`decide_route(..., reset_signals=None)` 返回 `dynamic_budget` 摘要（两通道各自 `hours_to_reset` / `dynamic_floor` / `budget_tier` / `effective_reset_at` / `sprint_active`）。
+- **精确时间直接重置冲刺**：Codex/GPT 重置 → 自动优先切 `Sol` 冲刺（`reason = sol_direct_reset_sprint`）；Gemini 重置 → 锁定 `Neon` 冲刺（`neon_direct_reset_sprint`）；超过 `48h` 只提前预期重置时间，待进入 48h 窗自动转冲刺；冲刺结束/已重置后回落常规优先级（Neon → GPT Pro Sol）。
+
+## 5. Muse 重置通知 4 条策略（`reset_signals.py`）
+
+通知链路：Muse → Hub `codex-gemini-reset-forward` → Router，由 `reset_signals.py` 写入 `out/reset-signals.json`（运行态文件，不入库）并判定：
+
+| # | 信号 | action | 处理 |
+| --- | --- | --- | --- |
+| 1 | `kind == reset_card`（重置卡 / banked reset / 到期提醒） | `ignore` | 完全忽略：不改时间/阈值、不冲刺、不推送；靠 `collect_quota.py` 周余量突增 `>= 15%`（`out/last-quota-snapshot.json`）自动识别手动兑换并解救援冷却 |
+| 2 | `certainty == possible`（可能重置 / 未确认落地）或 `kind == unknown`（类型未说明） | `ignore_keep_plan` | 仅落盘留痕，按原计划走；**绝不冲刺、不改时间、不切模型** |
+| 3 | `direct_reset` + `confirmed_scheduled` + `time_precision == exact` | `reset_at > now` → `sprint`；否则 `refresh_now` | 提前该通道有效重置时间并激活冲刺（Codex→Sol / Gemini→Neon）；已过重置时刻则清冲刺并立刻强刷额度 |
+| 4 | `direct_reset` + `confirmed_scheduled` + `time_precision in (estimated, none)` | `notify_owner` | 不自动冲刺、不擅自切模型；`needs_owner_push = True`，巡查进 `needs_owner_items` 建 **`Needs you`** 卡片请主人拍板「立刻切 Sol/Neon 冲刺 vs 按原计划等待」 |
+| 5 | `direct_reset` + `completed`（已重置落地） | `refresh_now` | 终结该通道此前所有活跃冲刺信号，强刷实时额度、解冷却、恢复常规路由 |
+
+- 事件去重/状态升级：按 `event_id`（`reset-watch-<ID>`）存储；同一事件从 `possible` / `estimated` 升级到 `exact` / `completed` 会覆盖更新，同级或更低状态才被去重忽略。
+- CLI：
+
+```powershell
+python <QUOTA_ROUTER_DIR>\reset_signals.py ingest --text "<Muse 转发正文>"   # 兼容 #161/#163 中文格式
+python <QUOTA_ROUTER_DIR>\reset_signals.py ingest --text-file muse.txt
+python <QUOTA_ROUTER_DIR>\reset_signals.py record --provider gpt-sol --kind direct_reset --certainty confirmed_scheduled --time-precision exact --reset-at "2026-12-23 04:00" --event-id reset-watch-161 --summary "已确认直接重置"
+python <QUOTA_ROUTER_DIR>\reset_signals.py status          # 活跃冲刺 / 待推送 notify_owner / 最近信号
+python <QUOTA_ROUTER_DIR>\reset_signals.py ack-notify --event-id reset-watch-161
+python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
+```
+
+## 6. 全服动态枚举 + 全聊天分级自动换卷（v3.1）
+
+- **动态发现全服 Bot**：`rollover_analysis.py` 用 `orca bot list --json` 枚举全部 Bot（与 `analysis_chats` / `three_layer_exempt_bots` 取并集；命令失败平滑回退 config），新建 Bot 自动纳入，不再靠手工登记。
+- **全聊天分级**（每 Bot 都扫，排除 `Home`、固定 `0.🧭主控`、`归档·` 旧聊、`[工作者]` 临时子聊、已关闭聊天与 `config.json -> rollover_exempt_sessions`）：
+
+| 角色 | 判定 | warn / max | auto 行为 |
+| --- | --- | --- | --- |
+| `Home` | 主聊天 | `60` 条/`8 万字` → `100` 条/`14 万字` | 超线空闲 → 向该 Bot Home 发换卷 nudge（自落盘 `memory/handover-YYYY-MM-DD.md` 并把路径与核心未完事项置顶写入 `MEMORY.md`，再自跑 `orca bot new-chat --json`）；**仅当 Home 自身 `agent == dsh` 时才看 `5MB` 的 `dsh_mb` 触发**（`antigravity`/`codex` 永不触发，且自动排除同目录 worker 会话 jsonl） |
+| `0.🧭主控` | 固定第二层 | `30` 条/`4.5 万字` → `40` 条/`6 万字` | 超线空闲 → nudge 该 Bot Home 后 `rollover_analysis.py rebuild` |
+| `branch` | 非自动化普通支线 | `60` 条/`8 万字` → `100` 条/`14 万字` | 超线空闲 → 向该 Bot Home 发支线 nudge，由该 Bot 整理摘要后跑 `rollover-branch`（摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、原聊改名 `归档·<原标题>（MM-DD）`、`continue_branch.py --mode new-branch` 同名新开并喂摘要） |
+| `automation_bound` | `orca automations list --json` 绑定固定 chat/session 的自动化子聊 | `80` 条/`12 万字` → `120` 条/`18 万字` | **只输出 `action: warn_automation_migrate`，绝不自动新建换卷（防断绑）**，超硬线进 `Needs you` 提醒人工原子迁绑 |
+
+- **插件后台**：`worker.mjs` 每 2h 0-Token 跑 `rollover_analysis.py auto`（超时 180s）；无终端句柄的独立进程会自动补 `--from bot:Router`（`config.auto_rollover.sender_bot`，可用环境变量 `QUOTA_ROUTER_SENDER_BOT` 覆盖），有 session env 时不传；`out/rollover-levels-cache.json` 按 `lastActivityAt` 复用未变聊天，冷跑约 33s / 热跑约 3s。
+
+## 7. `1.🛡️` 30m 巡查兜底（v3.1）
+
+- `auto_patrol_rescue.py precheck`：真正全绿才返回 exit 1（0 Token 跳过）；有可行动项返回 exit 0；**脚本自身崩溃（顶层 try/except）写 `out/patrol-precheck-error.json` 并返回 exit 0**，唤醒巡查建 `Needs you`，绝不伪装全绿。
+- 规则内自动处理：原地切模型、清过期失败队列、精确时间直接重置冲刺切空闲固定分析聊、未给具体时间重置推送 `needs_owner_items`、周余量突增清救援冷却。
+- **换卷健康兜底（只读本地状态文件，0 额外开销）**：`out/auto-rollover-state.json` 超过 6h 未更新 → `auto_rollover_stalled`；自动化固定子聊超硬线 → `automation_chat_needs_migration`。
+- **CLI 解析**：全脚本统一 `resolve_orca_bin()` / `resolve_agy_bin()`（`ORCA_BIN`/`AGY_BIN` → `shutil.which` → 常见安装路径 → 字面量兜底），Orca 调度器 PATH 无 `orca.exe` 时不再 `FileNotFoundError`。
+
+## 8. 路由铁律与升级边界
+
+- **二维动态门控**：`5h > 2%` 硬门控不变；周余量按上面的动态底线判定（日常 Gemini 优先、GPT Pro 接管；精确时间直接重置冲刺优先锁目标通道）。
+- **规则外必建 `Needs you`**：凡双额度均不足、未约定模型（DeepSeek/wb2api/`lite` 兜底耗尽/`free`/Claude 等）出错无替代、受保护模型出错、`ENOENT` 会话损坏、`runsIn=new` 定时任务停在耗尽通道、24h 连续救援仍失败、**已确认直接重置但未给具体时间、插件自动换卷停摆超 6h、自动化固定子聊超硬线**，严禁擅自猜测，立即单独建 `Needs you` 事项请主人拍板。
+- 所有切换与派发显式传 `effort`；Astra / Carbon / Opus / `pjdsh` / `pjpi` / `self-neon` / `self-sol` 必须有主人明确授权。
 - 不执行业务 Bot 的具体业务任务，不修改业务项目/外部服务，不读取/打印任何凭据。

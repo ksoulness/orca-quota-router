@@ -1,11 +1,11 @@
 ---
 name: quota-router
-description: v3 3-layer routing policy: Layer 1 main chat (direct quick Q&A + quota/switch/rollover controller), fixed Layer 2 Analysis chat (no direct work), and Layer 3 supervised `[工作者]` workers + free `lite`/`--precheck` cost optimization.
+description: v3.1 3-layer routing policy: Layer 1 main chat (direct quick Q&A + quota/switch/rollover controller), fixed Layer 2 Analysis chat (no direct work), supervised Layer 3 `[工作者]` workers + free `lite`/`--precheck` cost optimization, two-dimensional dynamic quota floor, exact-time reset sprint and fleet-wide tiered rollover.
 ---
 
-# Quota Router (v3)
+# Quota Router (v3.1)
 
-> **Scope Boundary (Home & `0.🧭主控` Only)**: The three-layer dispatch restrictions and automatic rollover below apply **ONLY to this Bot's Home Chat (`home: true`) and fixed Layer 2 chat (`0.🧭主控：分析与规划`)**. Any standalone special chat manually created by the owner under this Bot (neither Home nor `0.🧭主控`; verify via `orca bot chats --json` checking `self: true` if unsure) is **exempt** from three-layer work bans and auto-rollover — it may execute tasks directly inside that chat while still keeping safety redlines and Router's 30m quota fallback rescue.
+> **Scope Boundary (Home & `0.🧭主控` Only)**: The three-layer dispatch restrictions below apply **ONLY to this Bot's Home Chat (`home: true`) and fixed Layer 2 chat (`0.🧭主控：分析与规划`)**. Any standalone chat manually created by the owner under this Bot (neither Home nor `0.🧭主控`; verify via `orca bot chats --json` checking `self: true` if unsure) is **exempt from the three-layer work bans** — it may execute tasks directly inside that chat while keeping safety redlines and Router's 30m quota fallback rescue. It is **no longer exempt from fleet-wide rollover**: an ordinary non-automation branch chat over the **100 msgs / 140k chars** safety line is included in the fleet-wide rollover reminder and continued via `rollover_analysis.py rollover-branch` (anti-freeze); a chat bound to a scheduled automation is **only warned, never blindly rolled over** (`120` msgs / `180k` chars hard line → migrate the binding manually with the owner).
 
 ## Layer 1 · Main Chat (`dsh` / `nas/group/deepseek-v4-1-flash`) — Single Entry & Switch/Rollover Controller
 
@@ -18,12 +18,13 @@ All owner messages enter the main chat first. Triage by task weight:
 2. **Clear, Simple Mechanical Execution Tasks** (no deep analysis/planning needed):
    - Dispatch a Layer 3 **`[工作者]`** child worker directly via:
      `python <QUOTA_ROUTER_DIR>\dispatch_execution.py --choice dsh --task "<task>" --handoff "<instructions>"`
+   - Choices for `dispatch_execution.py`: `--choice dsh|lite|free|helium|auto` plus `--complexity low|medium|high` (default `medium`). `auto` picks the execution tier from the live `budget_tier` + complexity: `low` → `lite` (free NVIDIA NIM pool), `medium` → `dsh` (falls back to free `lite` when the budget is exhausted), `high` → `dsh` and hints `helium` when available. `--choice self-neon|self-sol` still requires `--owner-approved`.
    - For pure scripted/mechanical low-risk tasks, `--choice lite` (`dsh` / `nas/group/lite`, 4 free NVIDIA NIM models + automatic 5th fallback to DeepSeek V4.1 Flash) or `--choice free` (`nas/group/free`) may be used.
 3. **Tasks Requiring Analysis & Planning**:
    - Run read-only quota preflight (`collect_quota.py`) and route into this Bot's **single fixed Layer 2 Analysis chat** via:
      `python <QUOTA_ROUTER_DIR>\dispatch_branch.py --bot <BotName> --workspace current --task "<task>"`
    - Layer 1 owns ALL model switching on the fixed Layer 2 chat (in-place Gemini Neon ↔ GPT Pro Sol via `switch_chat.py`; tab title auto-syncs as `0.🧭主控：分析与规划，Neon` / `0.🧭主控：分析与规划，Sol`) and quota rescue.
-   - **Dual-Window Quota Gate**: Gemini is preferred when weekly `> 10%` AND `5h > 2%`; GPT Pro takes over when weekly `>= 10%` AND `5h > 2%`. If neither qualifies (`owner_decision_required`), report real-time quotas and reset times and wait for the owner.
+   - **Dual-Window Quota Gate + 2-D Dynamic Floor** (`config.json -> dynamic_budget`): `5h > 2%` remains a hard gate that neither the dynamic floor nor a sprint may bypass. The weekly floor now lowers as the effective weekly reset approaches: `> 48h` → `10.0%`, `24~48h` → `6.0%`, `12~24h` → `3.0%`, `<= 12h` → `1.0%`; during a sprint period (exact-time direct reset `<= 48h` or natural reset `<= 18h`) the floor drops to `sprint_floor_percent = 1.0%`. Gemini is preferred when its weekly is above its dynamic floor AND `5h > 2%`; GPT Pro takes over when its weekly is at/above its dynamic floor AND `5h > 2%`. **Exact-time confirmed direct reset (`reset_signals.py`) activates a sprint**: a Codex/GPT reset automatically prefers the `Sol` sprint (`sol_direct_reset_sprint`), a Gemini reset locks the `Neon` sprint (`neon_direct_reset_sprint`); after the reset lands, routing falls back to the normal Neon → GPT Pro Sol order. If neither channel qualifies (`owner_decision_required`), report real-time quotas and reset times and wait for the owner. (A confirmed direct reset WITHOUT an exact time is never auto-sprinted — it creates a `Needs you` item for the owner; reset cards are ignored and detected by a `>= 15%` weekly jump.)
 4. **Never Silently Swallow `handoff` with `NO_REPLY`**:
    - Whenever Home Chat receives an orchestration `handoff` containing `[Payload: {"botRequest": ...}]` (even if the body says "无需回复致谢"), **NEVER reply with bare `NO_REPLY` without closing the handoff**. Route/record it first AND **always call `orca orchestration reply --id <msg_id> --body '已收悉并转交处理'`** so Orca never pops a refusal card on the sender.
 
@@ -34,20 +35,25 @@ All owner messages enter the main chat first. Triage by task weight:
 
 ### Context Rollover SOP (Owned by Layer 1)
 
-- **Layer 1 Home Chat nearing full** (warn `60` msgs / `80k` chars; rollover `100` msgs / `140k` chars):
+- **Layer 1 Home Chat nearing full** (warn `60` msgs / `80k` chars; rollover `100` msgs / `140k` chars; only a `dsh` Home chat also watches the `5MB` `dsh_mb` trigger — `antigravity`/`codex` Homes never trigger it and worker session jsonl is excluded):
   1. Persist unfinished items, key decisions, and open follow-ups to `memory/handover-YYYY-MM-DD.md` (durable 1-line facts to `MEMORY.md`).
-  2. Confirm no half-finished owner decision is mid-flight, then run **`orca bot new-chat --json`** from Home Chat itself.
+  2. **Put the handover file path (`memory/handover-YYYY-MM-DD.md`) and the core unfinished items at the TOP of `MEMORY.md`** — so the new chat opened by `orca bot new-chat --json` sees it and reads the old context back on its very first turn.
+  3. Confirm no half-finished owner decision is mid-flight, then run **`orca bot new-chat --json`** from Home Chat itself.
 - **Layer 2 Fixed Analysis Chat nearing full** (warn `30` msgs / `45k` chars; rollover `40` msgs / `60k` chars, or switching major topics):
   1. Wait until Layer 2 is `state == done` (running Layer 3 `[工作者]` workers are unaffected).
   2. Summarize Layer 2's core consensus, decisions, unfinished work, and pending workers (<=500 chars) into a temp file.
   3. Run `python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <BotName> --summary-file <file>`.
+- **Ordinary branch chat over the high safety line** (non-automation branch chat over `100` msgs / `140k` chars; `60`/`80k` is the warn line):
+  1. Wait until that branch chat is idle, summarize <=500 chars of its core consensus + open items into a temp file.
+  2. Run `python <QUOTA_ROUTER_DIR>\rollover_analysis.py rollover-branch --bot <BotName> --session <session_id> --summary-file <file>` — it archives the summary to `memory/branch-handover-<slug>-YYYY-MM-DD.md`, renames the old chat to `归档·<title>（MM-DD）`, and opens a same-name continuation chat with that summary via `continue_branch.py`.
+- **Automation-bound fixed sub-chat** (`80`/`120` msgs, `120k`/`180k` chars): only warned (`warn_automation_migrate`) — **never** blindly rolled over (it would break the automation binding); ask the owner to migrate the binding manually.
 
 ## Layer 2 · Fixed Analysis & Planning Chat (1 per Bot, `0.🧭主控：分析与规划，Neon/Sol`)
 
 - **STRICT RULE: Analysis & planning ONLY — NEVER execute concrete work yourself**.
 - Do NOT switch your own model or manage rollover; Layer 1 owns both.
 - Once planning is ready, **Layer 2 directly dispatches Layer 3 `[工作者]` child workers** (`dispatch_execution.py`, auto-closing 2m after completion):
-  - Default execution: `--choice dsh` (or `--choice lite` / `--choice helium`).
+  - Default execution: `--choice dsh` (or `--choice lite` / `--choice free` / `--choice helium` / `--choice auto --complexity low|medium|high`).
   - **Only exception**: when the owner explicitly approves "let Neon/Sol execute it itself", STILL do not work inside Layer 2 — spawn a Layer 3 `[工作者]` with `--choice self-neon --owner-approved` or `--choice self-sol --owner-approved`.
 - Reviews (`dispatch_review.py`: Carbon `high` / Astra 6.3 `medium` / Opus `high`) and special workers (`dispatch_worker.py`: `pjdsh` / `pjpi`) run ONLY on explicit owner request, also as `[工作者]` child workers.
 

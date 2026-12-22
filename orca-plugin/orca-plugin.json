@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "quota-router",
   "name": "Quota Router",
-  "version": "0.3.0",
-  "description": "v3 三层实时额度路由、Magpie GPT 状态栏监控、全服模型切换与 0-Token 队列清理控制台。",
+  "version": "0.4.0",
+  "description": "v3.1 三层实时额度路由、二维动态额度预算、重置冲刺监控、Magpie GPT 状态栏监控、全服动态自动换卷与 0-Token 队列清理控制台。",
   "engines": {
     "orca": ">=1.4.259"
   },
