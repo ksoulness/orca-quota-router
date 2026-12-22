@@ -127,14 +127,37 @@ def measure_session_context(
         }
 
 
+_WORKER_JSONL_MARKERS = (
+    "You are working inside Orca,",  # dispatched worker preamble (English)
+    "你是第三层执行",  # dispatch_execution.build_worker_spec 的角色首句
+    "完成后自动回报并关闭归档",
+)
+
+
+def looks_like_worker_session(path: Path) -> bool:
+    """Best-effort: is this DSH ``session.v4.jsonl`` a dispatched worker session rather than a Bot chat?
+
+    Workers run inside the Bot's own worktree, so their DSH session files land in the SAME project
+    slug folder as the Bot's chats. They must never be counted as the Home Chat's own DSH size.
+    """
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(256 * 1024)
+    except OSError:
+        return False
+    text = head.decode("utf-8", errors="ignore")
+    return any(marker in text for marker in _WORKER_JSONL_MARKERS)
+
+
 def measure_recent_dsh_mb(
     bot_name: str,
     *,
     max_age_hours: float = 6.0,
     bot_root: Path = BOT_ROOT,
     dsh_sessions_root: Path = DSH_SESSIONS_ROOT,
+    exclude_worker_sessions: bool = True,
 ) -> float | None:
-    """Return size (MB) of the most-recently-updated DSH session.v4.jsonl for this bot."""
+    """Return size (MB) of the most-recently-updated non-worker DSH session.v4.jsonl for this bot."""
     bot_dir = find_bot_dir(bot_name, bot_root=bot_root)
     if bot_dir is None or not dsh_sessions_root.is_dir():
         return None
@@ -148,12 +171,62 @@ def measure_recent_dsh_mb(
     for f in dsh_dir.glob("*/session.v4.jsonl"):
         try:
             st = f.stat()
-            if st.st_mtime >= cutoff and st.st_mtime > newest_mtime:
-                newest_mtime = st.st_mtime
-                newest_bytes = st.st_size
         except OSError:
             continue
+        if st.st_mtime < cutoff or st.st_mtime <= newest_mtime:
+            continue
+        if exclude_worker_sessions and looks_like_worker_session(f):
+            continue
+        newest_mtime = st.st_mtime
+        newest_bytes = st.st_size
     return round(newest_bytes / (1024 * 1024), 2) if newest_bytes > 0 else 0.0
+
+
+def list_chat_agents() -> dict[str, str]:
+    """``orcaSessionId -> agent`` from ``orca agent list --json`` ({} on failure)."""
+    data = _orca_json(["agent", "list"])
+    agents = ((data or {}).get("result") or {}).get("agents") if isinstance(data, dict) else None
+    out: dict[str, str] = {}
+    for agent in agents if isinstance(agents, list) else []:
+        if not isinstance(agent, dict):
+            continue
+        sid = str(agent.get("orcaSessionId") or "").strip()
+        kind = str(agent.get("agent") or "").strip().lower()
+        if sid and kind:
+            out[sid] = kind
+    return out
+
+
+def chat_agent_for(
+    chats: list[dict[str, Any]],
+    home_sid: str | None,
+    agents_map: dict[str, str] | None = None,
+) -> str:
+    """Home Chat's own agent: ``chat.agent`` / ``chat.agentId`` first, then the agent-list map."""
+    if not home_sid:
+        return ""
+    for chat in chats or []:
+        if isinstance(chat, dict) and str(chat.get("id") or "") == home_sid:
+            val = str(chat.get("agent") or chat.get("agentId") or "").strip().lower()
+            if val:
+                return val
+            break
+    return str((agents_map or {}).get(home_sid) or "").strip().lower()
+
+
+def dsh_mb_trigger_allowed(agent: str | None) -> bool:
+    """Only a Home Chat whose own agent is dsh may trigger ``dsh_mb_trigger``.
+
+    antigravity / codex chats never write a DSH ``session.v4.jsonl`` of their own, so a huge jsonl
+    in their folder belongs to a worker and must not be counted (false-positive guard).
+    Unknown agent (CLI unavailable) stays conservative: allowed, with worker jsonl still excluded.
+    """
+    value = str(agent or "").strip().lower()
+    if not value:
+        return True
+    if value in ("antigravity", "codex"):
+        return False
+    return value == "dsh"
 
 
 def find_bot_dir(bot_name: str, bot_root: Path = BOT_ROOT) -> Path | None:
@@ -535,12 +608,14 @@ def collect_context_levels(
     else:
         names = list_bot_names(config)
     bound = automation_bound_session_ids() if bound_sessions is None else set(bound_sessions)
+    agents_map = list_chat_agents()
 
     def _meta(name: str) -> dict[str, Any]:
         rec = analysis_chats.get(name) if isinstance(analysis_chats.get(name), dict) else {}
         l2_sid = str(rec.get("session_id") or "").strip() or None
         chats = list_bot_chats(name)
         home_sid = get_bot_home_chat_id(name, chats)
+        home_agent = chat_agent_for(chats, home_sid, agents_map)
         extras = select_extra_chats(
             chats,
             analysis_sid=l2_sid,
@@ -558,9 +633,11 @@ def collect_context_levels(
             "l2_sid": l2_sid,
             "is_exempt": name.lower() in exempt_set and not l2_sid,
             "home_sid": home_sid,
+            "home_agent": home_agent,
             "extras": extras,
             "activity": activity,
-            "dsh_mb": measure_recent_dsh_mb(name),
+            # 只有 Home Chat 自身 agent 是 dsh（或拿不到 agent 时保守放行）才会种 dsh_mb 触发
+            "dsh_mb": measure_recent_dsh_mb(name) if dsh_mb_trigger_allowed(home_agent) else None,
         }
 
     if len(names) > 1 and max_workers > 1:
@@ -678,7 +755,7 @@ def collect_context_levels(
         rows.append(
             {
                 "bot": name,
-                "home": {"session_id": meta["home_sid"], **home_health},
+                "home": {"session_id": meta["home_sid"], "agent": meta["home_agent"], **home_health},
                 "analysis": {"session_id": meta["l2_sid"], "title": meta["rec"].get("title"), **l2_health},
                 "branches": branches,
             }

@@ -498,5 +498,99 @@ class NudgeCopyTests(unittest.TestCase):
         self.assertEqual(res["from"], "bot:Router")
 
 
+class DshMbAgentGateTests(unittest.TestCase):
+    """Home Chat 自身 agent 不是 dsh 时，同目录 dsh 工作者的 6MB jsonl 绝不能再触发 dsh_mb_trigger。"""
+
+    def _collect(self, agent, *, dsh_mb=6.59, chat_agent=None):
+        cfg = copy.deepcopy(quota_router.load_config())
+        cfg["analysis_chats"] = {}
+        chats = [{"id": "home-a", "title": "Home", "home": True, "lastActivityAt": 1000}]
+        if chat_agent is not None:
+            chats[0]["agent"] = chat_agent
+
+        def fake_orca(args, timeout=30.0):
+            if args[:2] == ["bot", "list"]:
+                return {"result": {"bots": [{"name": "Alpha"}]}}
+            if args[:2] == ["bot", "chats"]:
+                return {"result": {"chats": chats}}
+            if args[:2] == ["automations", "list"]:
+                return {"result": {"automations": []}}
+            if args[:2] == ["agent", "list"]:
+                payload = {"orcaSessionId": "home-a"}
+                if agent:
+                    payload["agent"] = agent
+                return {"result": {"agents": [payload]}}
+            return None
+
+        def fake_measure(sid, **kw):
+            return {"checked": True, "messages": 27, "chars": 29000, "level": "ok", "rollover_recommended": False}
+
+        with mock.patch.object(rollover_analysis, "_orca_json", side_effect=fake_orca), \
+             mock.patch.object(rollover_analysis, "measure_session_context", side_effect=fake_measure), \
+             mock.patch.object(rollover_analysis, "measure_recent_dsh_mb", return_value=dsh_mb) as m_mb:
+            res = rollover_analysis.collect_context_levels(cfg, bot_names=["Alpha"], use_cache=False)
+        return res["bots"][0], m_mb
+
+    def test_antigravity_home_never_triggers_dsh_mb_even_with_huge_worker_jsonl(self):
+        row, m_mb = self._collect("antigravity")
+        self.assertEqual(row["home"]["agent"], "antigravity")
+        self.assertNotIn("dsh_mb_trigger", row["home"])
+        self.assertEqual(row["home"]["level"], "ok", "antigravity Home 27 条/29k 字不应被误判 rollover")
+        m_mb.assert_not_called()
+
+    def test_dsh_home_still_triggers_dsh_mb(self):
+        row, m_mb = self._collect("dsh")
+        self.assertEqual(row["home"]["agent"], "dsh")
+        self.assertTrue(row["home"]["dsh_mb_trigger"])
+        self.assertEqual(row["home"]["level"], "rollover")
+        m_mb.assert_called_once()
+
+    def test_chat_agent_field_beats_agent_list(self):
+        row, m_mb = self._collect("dsh", chat_agent="antigravity")
+        self.assertEqual(row["home"]["agent"], "antigravity")
+        self.assertNotIn("dsh_mb_trigger", row["home"])
+        m_mb.assert_not_called()
+
+    def test_unknown_agent_is_conservative_and_still_allowed(self):
+        row, m_mb = self._collect("")
+        self.assertEqual(row["home"]["agent"], "")
+        self.assertTrue(row["home"]["dsh_mb_trigger"], "拿不到 agent 时保守放行（jsonl 侧再排除 worker）")
+
+    def test_measure_recent_dsh_mb_excludes_worker_session_jsonl(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "bots"
+            bot_dir = root / "alpha-bot"
+            bot_dir.mkdir(parents=True)
+            (bot_dir / "bot.json").write_text(json.dumps({"name": "Alpha"}), encoding="utf-8")
+            sessions = Path(tmp) / "sessions"
+            slug = "--" + str(bot_dir).replace(":", "").replace("\\", "-") + "--"
+            dsh = sessions / slug
+            worker = dsh / "worker-1" / "session.v4.jsonl"
+            worker.parent.mkdir(parents=True)
+            worker.write_text(
+                '{"type":"session"}\nYou are working inside Orca, a multi-agent IDE. You are a dispatched worker.\n'
+                + ("x" * 400000),
+                encoding="utf-8",
+            )
+            chat = dsh / "chat-1" / "session.v4.jsonl"
+            chat.parent.mkdir(parents=True)
+            # 普通聊天里出现「[工作者]」字样不算 worker 会话（技能/提示词里很常见）
+            chat.write_text('{"type":"session","id":"chat-1"}\n提到 [工作者] 的普通聊天\n', encoding="utf-8")
+            now = time.time()
+            os.utime(chat, (now - 60, now - 60))
+            os.utime(worker, (now, now))  # worker 更新更大
+
+            self.assertTrue(rollover_analysis.looks_like_worker_session(worker))
+            self.assertFalse(rollover_analysis.looks_like_worker_session(chat))
+            mb = rollover_analysis.measure_recent_dsh_mb("Alpha", bot_root=root, dsh_sessions_root=sessions)
+            self.assertLess(mb, 0.01, "worker 的 6MB jsonl 必须被排除，只剩 chat 自己的小文件")
+            mb_all = rollover_analysis.measure_recent_dsh_mb(
+                "Alpha", bot_root=root, dsh_sessions_root=sessions, exclude_worker_sessions=False
+            )
+            self.assertGreater(mb_all, 0.1, "不过滤时才看得到 worker 文件")
+
+
 if __name__ == "__main__":
     unittest.main()
