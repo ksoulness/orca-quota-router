@@ -704,12 +704,37 @@ def collect_context_levels(
     }
 
 
+def has_orchestration_identity() -> bool:
+    """True when this process runs inside an Orca chat/terminal (session handle in env)."""
+    return bool(
+        str(os.environ.get("ORCA_AGENT_SESSION_ID") or "").strip()
+        or str(os.environ.get("ORCA_TERMINAL_HANDLE") or "").strip()
+    )
+
+
+def resolve_sender_bot(config: dict[str, Any] | None = None) -> str:
+    """``--from bot:<sender>`` identity used when running headless (plugin background).
+
+    Precedence: env ``QUOTA_ROUTER_SENDER_BOT`` -> ``config.json -> auto_rollover.sender_bot`` -> ``Router``.
+    Verified on this machine: ``orca orchestration send --from bot:Router --to bot:Router`` is allowed
+    (self-send via bot identity is accepted), while a session-scoped process must NOT pass ``--from``
+    (Orca rejects it with ``consumer_fenced``).
+    """
+    env_val = str(os.environ.get("QUOTA_ROUTER_SENDER_BOT") or "").strip()
+    if env_val:
+        return env_val
+    cfg = config if isinstance(config, dict) else {}
+    val = str((cfg.get("auto_rollover") or {}).get("sender_bot") or "").strip()
+    return val or "Router"
+
+
 def nudge_bot_rollover(
     bot_name: str,
     layer: str,
     *,
     session_id: str | None = None,
     title: str | None = None,
+    config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Wake a Bot's Layer 1 Home Chat with the exact v3 rollover SOP instruction.
 
@@ -759,27 +784,49 @@ def nudge_bot_rollover(
         tmp.write(body)
         tmp_path = Path(tmp.name)
     try:
+        cmd = [
+            resolve_orca_bin(),
+            "orchestration",
+            "send",
+            "--to",
+            f"bot:{bot_name}",
+            "--type",
+            "handoff",
+            "--subject",
+            subject,
+            "--body-file",
+            str(tmp_path),
+            "--json",
+        ]
+        # 插件后台（worker.mjs）是无 session env 的独立进程：不显式 --from 会被 Orca 判
+        # no_active_sender_terminal（自动换卷因此停摆）。无 orchestration 身份时补 --from bot:<sender>。
+        sender: str | None = None
+        if not has_orchestration_identity():
+            sender = resolve_sender_bot(config)
+            cmd[3:3] = ["--from", f"bot:{sender}"]
         proc = subprocess.run(
-            [
-                resolve_orca_bin(),
-                "orchestration",
-                "send",
-                "--to",
-                f"bot:{bot_name}",
-                "--type",
-                "handoff",
-                "--subject",
-                subject,
-                "--body-file",
-                str(tmp_path),
-                "--json",
-            ],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=30,
         )
+        if proc.returncode != 0 and sender is None:
+            combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+            if "no_active_sender_terminal" in combined or "no orchestration identity" in combined:
+                # 运行时才发现没有身份（env 判定失准）：兜底重试一次，显式带 --from bot:<sender>
+                sender = resolve_sender_bot(config)
+                retry_cmd = list(cmd)
+                retry_cmd[3:3] = ["--from", f"bot:{sender}"]
+                proc = subprocess.run(
+                    retry_cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                )
         if proc.returncode != 0:
             raise RuntimeError((proc.stderr or proc.stdout).strip()[:240])
         data = json.loads(proc.stdout)
@@ -788,6 +835,7 @@ def nudge_bot_rollover(
             "bot": bot_name,
             "layer": layer,
             "subject": subject,
+            "from": f"bot:{sender}" if sender else None,
             "result": data.get("result", data),
         }
     finally:
@@ -889,7 +937,7 @@ def run_auto_rollover(
             if dry_run:
                 triggered.append({"bot": bot_name, "layer": layer, "session_id": sid, "dry_run": True})
             else:
-                res = nudge_bot_rollover(bot_name, layer)
+                res = nudge_bot_rollover(bot_name, layer, config=config)
                 last_map[dedupe_key] = utc_now_iso()
                 triggered.append({"bot": bot_name, "layer": layer, "session_id": sid, "result": res})
 
@@ -927,6 +975,7 @@ def run_auto_rollover(
                     "branch",
                     session_id=sid,
                     title=str(branch.get("title") or "") or None,
+                    config=config,
                 )
                 last_map[dedupe_key] = utc_now_iso()
                 triggered.append(
@@ -1184,7 +1233,7 @@ def main() -> int:
     if args.command == "nudge":
         print(
             json.dumps(
-                nudge_bot_rollover(args.bot, args.layer, session_id=args.session),
+                nudge_bot_rollover(args.bot, args.layer, session_id=args.session, config=config),
                 ensure_ascii=False,
                 indent=2,
             )

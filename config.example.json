@@ -231,7 +231,9 @@
     "enabled": true,
     "interval_minutes": 120,
     "cooldown_hours": 6,
-    "require_idle": true
+    "require_idle": true,
+    "sender_bot": "Router",
+    "sender_note": "插件后台无 session env 时 nudge 用 --from bot:<sender_bot> 发送（Orca 需要显式发送身份，否则 no_active_sender_terminal）；可用环境变量 QUOTA_ROUTER_SENDER_BOT 覆盖。"
   },
   "home_rollover": {
     "warn_messages": 60,

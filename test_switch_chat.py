@@ -334,7 +334,8 @@ class SwitchChatAndV3Tests(unittest.TestCase):
                 self.assertEqual(first["triggered"][0]["session_id"], "a-idle")
                 self.assertEqual(len(first["skipped_busy"]), 1)
                 self.assertEqual(first["skipped_busy"][0]["session_id"], "h-busy")
-                m_nudge.assert_called_once_with("Win", "analysis")
+                m_nudge.assert_called_once()
+                self.assertEqual(m_nudge.call_args[0], ("Win", "analysis"))
 
                 # Second immediate run skips a-idle via cooldown
                 second = rollover_analysis.run_auto_rollover(self.config, state_path=state_file)

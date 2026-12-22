@@ -3,6 +3,7 @@
 
 import copy
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -198,7 +199,8 @@ class CollectContextLevelsTests(unittest.TestCase):
                 result = rollover_analysis.run_auto_rollover(self.cfg, state_path=state_path, now_ts=1797900000.0)
             saved = json.loads(state_path.read_text(encoding="utf-8"))
 
-        nudge.assert_called_once_with("Router", "home")
+        nudge.assert_called_once()
+        self.assertEqual(nudge.call_args[0], ("Router", "home"))
         self.assertEqual(result["triggered"][0]["bot"], "Router")
         self.assertEqual(result["triggered"][0]["layer"], "home")
         self.assertIn("Router:home:home-router", saved["last_triggered"])
@@ -402,33 +404,98 @@ class RolloverBranchTests(unittest.TestCase):
 
 
 class NudgeCopyTests(unittest.TestCase):
-    def _run_nudge(self, layer, **kwargs):
+    def _run_nudge(self, layer, *, bot_name="Win", env=None, config=None, **kwargs):
         captured = {}
 
         def fake_run(cmd, **run_kwargs):
             body_path = Path(cmd[cmd.index("--body-file") + 1])
             captured["body"] = body_path.read_text(encoding="utf-8")
             captured["subject"] = cmd[cmd.index("--subject") + 1]
-            captured["cmd"] = cmd
+            captured["cmd"] = list(cmd)
             return mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"messageId": "m1"}}))
 
-        with mock.patch("subprocess.run", side_effect=fake_run):
-            rollover_analysis.nudge_bot_rollover("Win", layer, **kwargs)
-        return captured["subject"], captured["body"]
+        env_patch = {
+            "ORCA_AGENT_SESSION_ID": "",
+            "ORCA_TERMINAL_HANDLE": "",
+            "QUOTA_ROUTER_SENDER_BOT": "",
+        }
+        if env:
+            env_patch.update(env)
+        with mock.patch.dict(os.environ, env_patch, clear=False), mock.patch(
+            "subprocess.run", side_effect=fake_run
+        ):
+            res = rollover_analysis.nudge_bot_rollover(bot_name, layer, config=config, **kwargs)
+        return captured["subject"], captured["body"], captured["cmd"], res
 
     def test_home_nudge_requires_memory_md_topline_handover(self):
-        subject, body = self._run_nudge("home")
+        subject, body, _cmd, _res = self._run_nudge("home")
         self.assertIn("第一层主聊天", subject)
         self.assertIn("置顶写入 `MEMORY.md`", body)
         self.assertIn("memory/handover-", body)
         self.assertIn("orca bot new-chat", body)
 
     def test_branch_nudge_points_to_rollover_branch_command(self):
-        subject, body = self._run_nudge("branch", session_id="branch-1", title="长支线 A")
+        subject, body, _cmd, _res = self._run_nudge("branch", session_id="branch-1", title="长支线 A")
         self.assertIn("支线长聊", subject)
         self.assertIn("rollover-branch", body)
         self.assertIn("--session branch-1", body)
         self.assertIn("长支线 A", body)
+
+    def test_headless_nudge_adds_from_bot_sender(self):
+        # 插件后台无 session env：必须显式 --from bot:Router（P0-3）
+        _subject, _body, cmd, res = self._run_nudge("home")
+        self.assertIn("--from", cmd)
+        self.assertEqual(cmd[cmd.index("--from") + 1], "bot:Router")
+        self.assertLess(cmd.index("--from"), cmd.index("--to"))
+        self.assertEqual(res["from"], "bot:Router")
+
+    def test_session_scoped_nudge_omits_from(self):
+        # 有 ORCA_AGENT_SESSION_ID 时 --from 会被 Orca 以 consumer_fenced 拒绝 -> 不能传
+        _subject, _body, cmd, res = self._run_nudge("home", env={"ORCA_AGENT_SESSION_ID": "sess-1"})
+        self.assertNotIn("--from", cmd)
+        self.assertIsNone(res["from"])
+
+    def test_terminal_handle_also_omits_from(self):
+        _subject, _body, cmd, _res = self._run_nudge("home", env={"ORCA_TERMINAL_HANDLE": "term-1"})
+        self.assertNotIn("--from", cmd)
+
+    def test_sender_bot_env_and_config_override(self):
+        _s, _b, cmd, _r = self._run_nudge("home", env={"QUOTA_ROUTER_SENDER_BOT": "Hub"})
+        self.assertEqual(cmd[cmd.index("--from") + 1], "bot:Hub")
+        _s, _b, cmd2, _r = self._run_nudge("home", config={"auto_rollover": {"sender_bot": "Alpha"}})
+        self.assertEqual(cmd2[cmd2.index("--from") + 1], "bot:Alpha")
+
+    def test_self_send_to_router_uses_bot_router_sender(self):
+        # 真机实测 --from bot:Router --to bot:Router 被 Orca 允许，无需换成其它 Bot
+        _s, _b, cmd, _r = self._run_nudge("home", bot_name="Router", config={"auto_rollover": {"sender_bot": "Router"}})
+        self.assertEqual(cmd[cmd.index("--from") + 1], "bot:Router")
+        self.assertEqual(cmd[cmd.index("--to") + 1], "bot:Router")
+
+    def test_headless_retries_with_from_when_orca_reports_no_active_sender_terminal(self):
+        calls = []
+
+        def fake_run(cmd, **run_kwargs):
+            calls.append(list(cmd))
+            if "--from" not in cmd:
+                return mock.Mock(
+                    returncode=1,
+                    stdout="",
+                    stderr='{"ok":false,"error":{"code":"no_active_sender_terminal","message":"no orchestration identity"}}',
+                )
+            return mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"messageId": "m2"}}), stderr="")
+
+        env_patch = {
+            "ORCA_AGENT_SESSION_ID": "sess-1",
+            "ORCA_TERMINAL_HANDLE": "",
+            "QUOTA_ROUTER_SENDER_BOT": "",
+        }
+        with mock.patch.dict(os.environ, env_patch, clear=False), mock.patch("subprocess.run", side_effect=fake_run):
+            res = rollover_analysis.nudge_bot_rollover("Win", "home", config={"auto_rollover": {}})
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("--from", calls[0])
+        self.assertEqual(calls[1][calls[1].index("--from") + 1], "bot:Router")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["from"], "bot:Router")
 
 
 if __name__ == "__main__":

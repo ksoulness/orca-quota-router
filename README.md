@@ -277,6 +277,12 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
 - `auto_patrol_rescue.py precheck` 顶层 `try/except`：扫描自身抛错时写 `out/patrol-precheck-error.json` 并返回 **exit 0**（唤醒巡查建 `Needs you`）；只有扫描真正成功且 `should_wake == False` 才返回 `exit 1`（0 Token 跳过），成功时清掉历史错误文件。
 - 巡查另加两项只读本地状态文件的兜底：`out/auto-rollover-state.json` 超过 6 小时未更新 → `auto_rollover_stalled`；自动化固定子聊超硬线 → `automation_chat_needs_migration`。
 
+### 4. nudge 的发送身份（`--from`）
+
+- 插件后台（`worker.mjs`）没有 `ORCA_AGENT_SESSION_ID` / `ORCA_TERMINAL_HANDLE`，`orca orchestration send` 不显式给 `--from` 会报 `no_active_sender_terminal`（自动换卷停摆的直接原因）。
+- `nudge_bot_rollover()` 在无 orchestration 身份时自动加 `--from bot:<sender_bot>`（`config.auto_rollover.sender_bot`，默认 `Router`；环境变量 `QUOTA_ROUTER_SENDER_BOT` 覆盖）；有 session env 时不加（否则 Orca 返回 `consumer_fenced`）；万一环境判断失准、Orca 返回 `no_active_sender_terminal`，会带 `--from` 自动重试一次。
+- `--from bot:<bot> --to bot:<同名 bot>` self-send 已被实测允许；若要换成别的 Bot，改 `sender_bot` 即可。
+
 ---
 
 ## 安全与隐私原则
