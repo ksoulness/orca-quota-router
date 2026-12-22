@@ -741,6 +741,23 @@ class DynamicBudgetGptHoursTests(unittest.TestCase):
         self.assertEqual(gpt["effective_reset_at"], "2026-12-27T01:00:00Z")
         self.assertEqual(gpt["budget_tier"], "exhausted")
 
+    def test_best_known_sol_ignores_disabled_plans(self):
+        entries = [
+            neon("main", "weekly", 80, reset_at="2026-12-27T01:00:00Z"),
+            neon("main", "5h", 50, reset_at="2026-12-27T01:00:00Z"),
+            sol("pro", "weekly", 7, account="codex/pro-a", reset_at="2026-12-26T22:21:23Z"),
+            sol("plus", "weekly", 35, account="codex/plus-disabled", reset_at="2026-12-23T01:00:00Z"),
+            sol("free", "weekly", 100, account="codex/free-disabled", reset_at="2026-12-23T01:00:00Z"),
+        ]
+        result = quota_router.decide_route(entries, CONFIG, now="2026-12-22T17:00:00Z")
+        self.assertEqual(result["decision"]["provider"], "gemini-neon")
+        gpt = result["dynamic_budget"]["gpt-sol"]
+        self.assertEqual(gpt["account"], "codex/pro-a", "只能选 allowed_plans 里的 pro 账号")
+        self.assertEqual(gpt["remaining_percent"], 7.0)
+        self.assertEqual(gpt["budget_tier"], "exhausted")
+        self.assertEqual(gpt["effective_reset_at"], "2026-12-26T22:21:23Z")
+        self.assertAlmostEqual(gpt["hours_to_reset"], 101.4, places=1)
+
     def test_sprint_route_also_keeps_gpt_hours_to_reset(self):
         entries = [
             neon("main", "weekly", 80, reset_at="2026-12-27T01:00:00Z"),

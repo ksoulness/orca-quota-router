@@ -1103,7 +1103,12 @@ def decide_route(
 
     # 已知（有读数）的 Sol 候选里最优的一条：即使本次路由走了 Neon 或无人可用，
     # 也用它来填 dynamic_budget 的 gpt-sol 摘要（否则 GPT 的 hours_to_reset/effective_reset_at 会是空）。
-    known_sol_rows = [row for row in sol_candidates if row.get("weekly_remaining_percent") is not None]
+    # 必须严格只看 allowed_plans（默认仅 pro）——plus / free 等被禁用账号绝不能被选成 GPT 的代表。
+    known_sol_rows = [
+        row
+        for row in sol_candidates
+        if row.get("weekly_remaining_percent") is not None and row.get("plan") in enabled_plans
+    ]
     best_known_sol = sorted(known_sol_rows, key=_sol_sort_key)[0] if known_sol_rows else None
 
     def _dynamic_summary(
