@@ -217,6 +217,52 @@ class MuseIngestTests(unittest.TestCase):
         self.assertEqual(parsed["kind"], "unknown")
         self.assertEqual(rs.classify_reset_signal(parsed, now=NOW)["action"], "ignore_keep_plan")
 
+    def test_parse_184_real_double_time_takes_expiry_not_announce(self):
+        """首次实弹 #184 真实报文：公告时间 + 到期时间（约/估算），必须抓到到期时间。"""
+        text = (
+            "云端协作板 #184（thread codex-gemini-reset-forward，author=muse，to_author=win）已用受控接口核验原文\n"
+            "- 事件唯一ID：2125784147889393806（refs: reset-watch-2125784147889393806-expiry-72h，带阶段后缀）\n"
+            "- 类型：重置卡（banked reset，需手动兑换才生效）｜已发卡｜到期提醒（72 小时阈值）\n"
+            "- 状态：到期提醒（72 小时阈值）\n"
+            "- 来源：Si Reset（Codex 专用 JSON 已核对一致，reset_type=banked、scope=all）\n"
+            "- 公告时间：2026-11-26 10:50:10 北京时间\n"
+            "- 到期时间：约/估算 2026-12-26 10:50:10 北京时间（按发卡公告后约 30 天估算）\n"
+            "- 按检测时间 2026-12-23 10:54:17 北京时间计，剩余约 71 小时 56 分"
+        )
+        parsed = rs.parse_muse_text(text)
+        self.assertEqual(parsed["event_id"], "reset-watch-2125784147889393806-expiry-72h")
+        self.assertEqual(parsed["provider"], "gpt-sol")
+        self.assertEqual(parsed["kind"], "reset_card")
+        self.assertEqual(parsed["reset_at"], "2026-12-26T02:50:10Z", "必须抓到「到期时间」，不能抓「公告时间」")
+        self.assertNotEqual(parsed["reset_at"], "2026-11-26T02:50:10Z")
+        self.assertEqual(rs.classify_reset_signal(parsed, now=NOW)["action"], "ignore")
+
+    def test_parse_announce_time_plus_detail_reset_time_takes_detail(self):
+        """带「公告时间 + 详细重置时间」的直接重置报文：reset_at 必须是详细重置时间。"""
+        text = (
+            "直接重置·已确认预告\n"
+            "通道：Codex/GPT\n"
+            "公告时间：2026-12-22 20:00 北京时间\n"
+            "详细重置时间：2026-12-23 04:00 北京时间\n"
+            "来源：官方状态页\n"
+            "事件唯一ID：reset-watch-183"
+        )
+        parsed = rs.parse_muse_text(text)
+        self.assertEqual(parsed["event_id"], "reset-watch-183")
+        self.assertEqual(parsed["kind"], "direct_reset")
+        self.assertEqual(parsed["certainty"], "confirmed_scheduled")
+        self.assertEqual(parsed["reset_at"], "2026-12-22T20:00:00Z", "必须抓「详细重置时间」，不能抓「公告时间」")
+        self.assertNotEqual(parsed["reset_at"], "2026-12-22T12:00:00Z")
+        self.assertEqual(rs.classify_reset_signal(parsed, now=NOW)["action"], "notify_owner")
+
+        # 没有目标时间标签时走回退扫描：先剔掉「公告时间」行，不把公告时间误当重置时间
+        fallback = rs.parse_muse_text(
+            "reset-watch-185 Codex/GPT 直接重置 已确认预告\n"
+            "公告时间：2026-12-22 18:00 北京时间\n"
+            "原帖后续更新：2026-12-23 06:00 北京时间"
+        )
+        self.assertEqual(fallback["reset_at"], "2026-12-22T22:00:00Z")
+
     def test_ingest_cli_writes_store_and_reruns_upgrade(self):
         with tempfile.TemporaryDirectory() as tmp:
             store_path = Path(tmp) / "reset-signals.json"

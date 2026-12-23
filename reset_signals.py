@@ -486,9 +486,18 @@ _TZ_RE = r"(Z|[+-]\d{2}:?\d{2})?"
 _EXACT_TIME_RE = re.compile(
     r"精确时间\s*[：:]\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*" + _TZ_RE
 )
+# #163 口径把「公告时间」和「详细重置时间」分开写：正文没带「精确时间：」前缀时先认目标时间标签，
+# 否则 any_match 会把第一行的公告时间抓成 reset_at（首次实弹 #184 踩到的误抓）
+_DETAIL_TIME_RE = re.compile(
+    r"(?:详细重置时间|预计重置时间|重置时间|到期时间)\s*[：:]\s*"
+    r"(?:(?:约|估算|预计|大概|大约)\s*[/／]?\s*)*"
+    r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*" + _TZ_RE
+)
 _ANY_TIME_RE = re.compile(
     r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*" + _TZ_RE
 )
+# 公告 / 发布 / 检测 / 发帖时间不是重置时间：回退扫全文前整行剔除
+_ANNOUNCE_LINE_RE = re.compile(r"^\s*[-*·•]?\s*(?:公告时间|发布时间|检测时间|发帖时间)")
 
 _NO_TIME_TOKENS = ("未给具体时间", "未给具体重置时间", "原文未给重置时间", "未给重置时间", "未给时间")
 _APPROX_TOKENS = ("约", "估算", "预计", "大概", "大约")
@@ -508,6 +517,11 @@ def _time_from_match(match: re.Match[str]) -> str | None:
     return _beijing_iso(year, month, day, hour, minute, second)
 
 
+def _strip_announce_lines(text: str) -> str:
+    """剔除「公告时间 / 发布时间 / 检测时间 / 发帖时间」开头的行，避免公告时间被误当重置时间。"""
+    return "\n".join(ln for ln in text.splitlines() if not _ANNOUNCE_LINE_RE.match(ln))
+
+
 def parse_muse_text(text: str) -> dict[str, Any]:
     """解析 Muse 转发正文 -> 未判定的 signal dict。
 
@@ -516,6 +530,7 @@ def parse_muse_text(text: str) -> dict[str, Any]:
     - ``已重置`` / ``已确认预告`` / ``可能重置（未确认落地）``
     - ``Codex/GPT`` vs ``Gemini``
     - ``精确时间：YYYY-MM-DD HH:MM 北京时间``（+08:00 -> UTC ISO）
+    - ``详细重置时间 / 预计重置时间 / 重置时间 / 到期时间：...``（#163 口径，优先级低于「精确时间：」）
     - ``约 / 估算`` vs ``未给具体时间`` / ``原文未给重置时间``
     - ``reset-watch-[A-Za-z0-9_-]+``
     """
@@ -549,8 +564,11 @@ def parse_muse_text(text: str) -> dict[str, Any]:
         certainty = "possible"  # 保守：未明确落地一律按可能重置（绝不冲刺）
 
     reset_at: str | None = None
+    # 时间提取优先级：① 精确时间： ② 详细重置 / 预计重置 / 重置 / 到期时间： ③ 回退扫全文（先剔公告时间行）
     exact_match = _EXACT_TIME_RE.search(raw)
-    any_match = _ANY_TIME_RE.search(raw)
+    detail_match = _DETAIL_TIME_RE.search(raw)
+    target_match = exact_match or detail_match
+    any_match = _ANY_TIME_RE.search(_strip_announce_lines(raw))
     if exact_match:
         precision = "exact"
         reset_at = _time_from_match(exact_match)
@@ -560,8 +578,13 @@ def parse_muse_text(text: str) -> dict[str, Any]:
         precision = "none"
     elif any(tok in raw for tok in _APPROX_TOKENS):
         precision = "estimated"
-        if any_match:
+        if target_match:
+            reset_at = _time_from_match(target_match)
+        elif any_match:
             reset_at = _time_from_match(any_match)
+    elif target_match:
+        precision = "estimated"
+        reset_at = _time_from_match(target_match)
     elif any_match:
         precision = "estimated"
         reset_at = _time_from_match(any_match)
