@@ -433,7 +433,7 @@ def analysis_prompt(
 1. 只做分析、规划、拆解方案与结果验收，**绝对不能自己动手执行具体 work**（改代码/跑长命令/改线上），以节省贵模型额度。
 2. 切模型、查额度、撞限救援与防膨胀换卷均由第一层主聊天负责，你无需自己切换模型。
 3. 分析规划完成后，由你直接拍板调用 `dispatch_execution.py`（底层 `orca orchestration worker-start`）派发挂在 Bot 下方的第三层 `[工作者]` 子聊天去落地，干完自动 2 分钟关闭归档：
-   - 默认用 DSH DeepSeek Flash：`python E:\\Code\\Ops\\tools\\quota-router\\dispatch_execution.py --choice dsh --task "<任务>" --handoff "<方案>"`
+   - 默认用 DSH DeepSeek Flash：`python <QUOTA_ROUTER_DIR>\\dispatch_execution.py --choice dsh --task "<任务>" --handoff "<方案>"`
    - 需要轻量 AGY 执行且 Neon 可用时可选 `--choice helium`
    - **唯一例外**：只有主人明确授权“用 Neon/Sol 自己做”时，才用 `--choice self-neon --owner-approved` 或 `--choice self-sol --owner-approved` 新建一个第三层 `[工作者]` 子聊天去执行，绝不在本固定分析聊天里直接动手！
 4. 双/三方会审或 `pjdsh`/`pjpi` 仅在主人明确点名时调用 `dispatch_review.py` / `dispatch_worker.py`（同样以 `[工作者]` 子聊天执行）。
