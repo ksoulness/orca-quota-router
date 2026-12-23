@@ -102,6 +102,206 @@ class AutoPatrolRescueTests(unittest.TestCase):
         self.assertIn("5h", res["auto_switchable"][0]["reason"])
 
 
+class TrailingErrorPatrolTests(unittest.TestCase):
+    """尾部 `kind == "error"` 实读项（supervise_bots error_source=trailing_error_entry）在 30m 巡查里的归类。"""
+
+    # Alpha Home 16:00 撞 wb2api 429 的 `orca agent read` 原文（截断后足够触发所有特征）。
+    ALPHA_429 = (
+        '429: {"code":null,"message":"Remote magpie: wb2api: {\\"code\\":6004,\\"msg\\":\\"您的使用量已超出频率限制，'
+        '将在 2026-12-23 20:00:49 UTC+8 重置，您也可以切换其他模型继续使用。\\",\\"requestId\\":\\"01a2a1ebf2b470b3\\",'
+        '\\"resetAt\\":1798027249}} (out of its allowance: not asked again before 08:03 UTC+0) '
+        '(HTTP 429, rate_limit_error)","param":null,"type":"rate_limit_error"}'
+    )
+
+    def setUp(self):
+        self.cfg = copy.deepcopy(quota_router.load_config())
+
+    def test_dsh_wb2api_trailing_429_escalates_to_needs_owner(self):
+        res = auto_patrol_rescue.classify_patrol(
+            quota={
+                "routing": {"decision": {"status": "ok", "provider": "gemini-neon"}, "dynamic_budget": {}},
+                "entries": _healthy_entries(),
+                "quota_surges": [],
+            },
+            supervise={
+                "issues": [
+                    {
+                        "kind": "model_or_quota_failure",
+                        "bot": "Alpha",
+                        "chat_id": "s-alpha-home",
+                        "title": "Home",
+                        "snippet": self.ALPHA_429[:260],
+                        "error_source": "trailing_error_entry",
+                        "tail_state": "done",
+                    }
+                ]
+            },
+            model_chats={
+                "chats": [
+                    {
+                        "bot": "Alpha",
+                        "session_id": "s-alpha-home",
+                        "title": "Home",
+                        "family": "dsh",
+                        "agent": "dsh",
+                        "model": "deepseek-v4-1-flash",
+                        "model_short": "deepseek",
+                        "busy": False,
+                    }
+                ]
+            },
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=self.cfg,
+        )
+        self.assertTrue(res["has_action"], "dsh / wb2api 429 绝不能再静默漏报")
+        self.assertEqual(res["auto_switchable"], [], "未约定模型不做自动互切")
+        items = [x for x in res["needs_owner_items"] if x["category"] == "trailing_error_needs_owner"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["session_id"], "s-alpha-home")
+        self.assertEqual(items[0]["error_source"], "trailing_error_entry")
+        self.assertIn("6004", items[0]["reason"] + items[0].get("snippet", ""))
+
+    def test_gemini_trailing_error_still_switches_in_place_when_other_channel_ok(self):
+        res = auto_patrol_rescue.classify_patrol(
+            quota={
+                "routing": {"decision": {"status": "ok", "provider": "gpt-sol"}, "dynamic_budget": {}},
+                "entries": [
+                    {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 5.0, "status": "ok"},
+                    {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 55.0, "status": "ok"},
+                ],
+                "quota_surges": [],
+            },
+            supervise={
+                "issues": [
+                    {
+                        "kind": "model_or_quota_failure",
+                        "bot": "Poly-GCN",
+                        "chat_id": "s-l2",
+                        "title": "0.🧭主控",
+                        "snippet": "429: quota exhausted",
+                        "error_source": "trailing_error_entry",
+                    }
+                ]
+            },
+            model_chats={
+                "chats": [
+                    {
+                        "bot": "Poly-GCN",
+                        "session_id": "s-l2",
+                        "title": "0.🧭主控",
+                        "family": "gemini",
+                        "agent": "antigravity",
+                        "model": "gemini-4-neon",
+                        "model_short": "gemini-4-neon (high)",
+                        "busy": False,
+                    }
+                ]
+            },
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=self.cfg,
+        )
+        self.assertTrue(res["has_action"])
+        self.assertEqual(len(res["auto_switchable"]), 1)
+        self.assertEqual(res["auto_switchable"][0]["to_preset"], "sol")
+        self.assertEqual(res["auto_switchable"][0]["error_source"], "trailing_error_entry")
+        self.assertEqual(res["needs_owner_items"], [])
+
+    def test_precheck_wakes_with_exit_0_for_dsh_wb2api_trailing_error(self):
+        supervise = {
+            "issues": [
+                {
+                    "kind": "model_or_quota_failure",
+                    "bot": "Alpha",
+                    "chat_id": "s-alpha-home",
+                    "title": "Home",
+                    "snippet": self.ALPHA_429[:260],
+                    "error_source": "trailing_error_entry",
+                }
+            ]
+        }
+        models = {
+            "chats": [
+                {
+                    "bot": "Alpha",
+                    "session_id": "s-alpha-home",
+                    "title": "Home",
+                    "family": "dsh",
+                    "agent": "dsh",
+                    "model": "deepseek-v4-1-flash",
+                    "model_short": "deepseek",
+                    "busy": False,
+                }
+            ]
+        }
+        sync_result = {
+            "checked_at": "2026-12-23T08:00:00Z",
+            "inbox_checked": True,
+            "inbox_matched": 0,
+            "newly_ingested": [],
+            "ignored_admin_posts": 0,
+            "messages_seen": 0,
+            "thread": "codex-gemini-reset-forward",
+            "errors": [],
+        }
+        healthy = {
+            "stalled": False,
+            "stalled_hours": None,
+            "reason": None,
+            "last_run_at": None,
+            "automation_bound_overflow": [],
+            "needs_owner_items": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            with mock.patch.object(
+                auto_patrol_rescue.reset_signal_engine, "sync_from_orca_inbox", return_value=sync_result
+            ), mock.patch.object(
+                auto_patrol_rescue.collect_quota,
+                "collect",
+                return_value={
+                    "routing": {"decision": {"status": "ok", "provider": "gemini-neon"}, "dynamic_budget": {}},
+                    "entries": _healthy_entries(),
+                    "quota_surges": [],
+                },
+            ), mock.patch.object(
+                auto_patrol_rescue.supervise_bots, "scan", return_value=supervise
+            ), mock.patch.object(
+                auto_patrol_rescue.scan_model_chats, "scan_all_bot_chats", return_value=models
+            ), mock.patch.object(
+                auto_patrol_rescue.manage_queues, "scan_failed_queues", return_value={"chats": []}
+            ), mock.patch.object(
+                auto_patrol_rescue, "_scan_runs_in_new_automations", return_value=[]
+            ), mock.patch.object(
+                auto_patrol_rescue, "check_rollover_health", return_value=healthy
+            ), mock.patch.object(
+                auto_patrol_rescue, "load_state", return_value={"rescued": {}}
+            ), mock.patch.object(
+                auto_patrol_rescue, "OUT_DIR", tmpdir
+            ), mock.patch.object(
+                auto_patrol_rescue, "FINDINGS_PATH", tmpdir / "patrol-findings-live.json"
+            ), mock.patch.object(
+                auto_patrol_rescue, "RESET_SIGNALS_PATH", tmpdir / "reset-signals.json"
+            ):
+                findings = auto_patrol_rescue.run_patrol_scan()
+            out = io.StringIO()
+            with mock.patch.object(
+                auto_patrol_rescue, "run_patrol_scan", return_value=findings
+            ), mock.patch.object(
+                auto_patrol_rescue, "PRECHECK_ERROR_PATH", tmpdir / "patrol-precheck-error.json"
+            ), mock.patch.object(
+                auto_patrol_rescue, "OUT_DIR", tmpdir
+            ), mock.patch("sys.argv", ["auto_patrol_rescue.py", "precheck"]), contextlib.redirect_stdout(out):
+                rc = auto_patrol_rescue.main()
+        self.assertTrue(findings["has_action"])
+        self.assertTrue(findings["should_wake"])
+        self.assertEqual(findings["summary"]["needs_owner_items"], 1)
+        self.assertEqual(findings["needs_owner_items"][0]["category"], "trailing_error_needs_owner")
+        self.assertEqual(rc, 0, "尾部错误必须唤醒 30m 巡查（exit 0），绝不能再 ALL_CLEAN exit 1")
+        self.assertNotIn("ALL_CLEAN", out.getvalue())
+
+
 def _healthy_entries():
     return [
         {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 80.0, "status": "ok", "account_role": "main"},

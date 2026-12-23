@@ -211,6 +211,13 @@ def classify_patrol(
         model_l = str((chat or {}).get("model") or "").lower()
         agent_l = str((chat or {}).get("agent") or "").lower()
         snippet = str(issue.get("snippet") or issue.get("lastSaid") or issue.get("reason") or "")
+        error_source = str(issue.get("error_source") or "").strip()
+        # 尾部错误实读（orca agent read 最后一条停在 kind == "error"）：lastSaid 仍是旧成功回复，
+        # 以前这一整类（429 / code:6004 / 503 / rate_limit_error）全被静默漏报。
+        trailing_tail = error_source == "trailing_error_entry"
+        issue_extra: dict[str, Any] = {"error_source": error_source} if error_source else {}
+        if trailing_tail:
+            issue_extra["snippet"] = snippet[:260]
 
         if any(k in model_l for k in PROTECTED_MODELS):
             needs_owner_items.append({
@@ -220,6 +227,7 @@ def classify_patrol(
                 "title": title,
                 "model": (chat or {}).get("model_short") or model_l,
                 "reason": f"受保护/主人指定模型出错，禁止自动改切：{snippet[:140]}",
+                **issue_extra,
             })
             continue
 
@@ -231,6 +239,7 @@ def classify_patrol(
                 "title": title,
                 "model": (chat or {}).get("model_short") or agent_l,
                 "reason": f"24 小时内已自动救援 >=2 次仍失败，需人工排查：{snippet[:140]}",
+                **issue_extra,
             })
             continue
 
@@ -242,6 +251,7 @@ def classify_patrol(
                 "title": title,
                 "model": (chat or {}).get("model_short") or agent_l,
                 "reason": f"底层会话文件缺失/损坏（ENOENT），需人工确认重建：{snippet[:140]}",
+                **issue_extra,
             })
             continue
 
@@ -255,6 +265,7 @@ def classify_patrol(
                     "title": title,
                     "model": (chat or {}).get("model_short") or agent_l,
                     "reason": "Gemini 与 GPT Pro 周额度均低于阈值，无法自动切换，请老大拍板强行使用或切免费 lite。",
+                    **issue_extra,
                 })
                 continue
             target_agent = "antigravity" if target_preset == "neon" else "codex"
@@ -267,6 +278,7 @@ def classify_patrol(
                     "title": title,
                     "model": (chat or {}).get("model_short") or agent_l,
                     "reason": f"当前可用主力通道（{target_preset}）自身报错且并非跨通道额度枯竭，需核查：{snippet[:140]}",
+                    **issue_extra,
                 })
                 continue
             auto_switchable.append({
@@ -277,16 +289,34 @@ def classify_patrol(
                 "to_preset": target_preset,
                 "busy": bool((chat or {}).get("busy")),
                 "reason": f"检测到额度/模型失败（{snippet[:90]}），按实时额度切换至 {target_preset}",
+                **issue_extra,
             })
         else:
-            needs_owner_items.append({
-                "category": "non_routed_agent_failure",
-                "bot": bot,
-                "session_id": sid,
-                "title": title,
-                "model": (chat or {}).get("model_short") or agent_l,
-                "reason": f"非 Neon/Sol 聊天报错（不在自动互切范围内），需确认处置：{snippet[:140]}",
-            })
+            if trailing_tail:
+                # dsh / wb2api 429（code:6004 / rate_limit_error）等未约定模型出错：不再静默漏报，
+                # 立刻进 needs_owner_items 唤醒 30m 巡查建 Needs you 卡片。
+                needs_owner_items.append({
+                    "category": "trailing_error_needs_owner",
+                    "bot": bot,
+                    "session_id": sid,
+                    "title": title,
+                    "model": (chat or {}).get("model_short") or agent_l or "unknown",
+                    "reason": (
+                        "尾部错误实读命中（orca agent read 最后一条停在 kind=error，不写进 lastSaid，"
+                        f"以前全部漏报）：{snippet[:160]} —— 非 Neon/Sol 通道（dsh / wb2api 429 / "
+                        "code:6004 / rate_limit_error 等未约定模型）不在自动互切规则内，请老大确认处置。"
+                    ),
+                    **issue_extra,
+                })
+            else:
+                needs_owner_items.append({
+                    "category": "non_routed_agent_failure",
+                    "bot": bot,
+                    "session_id": sid,
+                    "title": title,
+                    "model": (chat or {}).get("model_short") or agent_l,
+                    "reason": f"非 Neon/Sol 聊天报错（不在自动互切范围内），需确认处置：{snippet[:140]}",
+                })
 
     # 2. Check chats stranded on an exhausted/unavailable Gemini or GPT provider (including 5h window exhaustion)
     entries = quota.get("entries") or []

@@ -93,12 +93,12 @@ orca-quota-router/
 ├── rollover_analysis.py                   # 全服动态发现 + 全聊天分级水位（Home / L2 / 支线 / 自动化子聊）+ 并行缓存 + 自动换卷
 ├── scan_model_chats.py                    # 全服聊天真实模型核查（0 Token）与批量原地切换
 ├── manage_queues.py                       # 全服失败排队消息扫描与 0-Token 一键清理
-├── supervise_bots.py                      # 全服异常巡查（6h 窗口 + 真实报错降噪，0 误报）
+├── supervise_bots.py                      # 全服异常巡查（6h 窗口 + 真实报错降噪 + 尾部 kind=error 实读，0 误报）
 ├── auto_patrol_rescue.py                  # 30m 0-Token precheck + 规则内自动救援 + 规则外 Needs you
 ├── configure_router.py                    # 非敏感 DIY 阈值与分层模型直改 CLI
 ├── install_orca_integration.py            # 全服 Bot SOUL 顶置硬禁令 + 技能双路径同步 + `<QUOTA_ROUTER_DIR>` 自动渲染 + 更名自动迁移
 ├── fixtures/                              # 脱敏离线测试夹具
-└── test_*.py                              # 10 组单元测试（210 用例，离线秒跑）
+└── test_*.py                              # 10 组单元测试（220 用例，离线秒跑）
 ```
 
 ---
@@ -361,6 +361,16 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
 - 插件内 ssh 秒退 255 的根因：Orca 插件 worker 的 Electron 风格 env 缺 `PROGRAMDATA`（Windows OpenSSH 必需，少了会 ~12ms 退出 255 且 stderr 全空）；`worker.mjs -> ensureWindowsEnv()` 与 `collect_quota._ssh_subprocess_env()` 两侧按 `SystemDrive` / `USERPROFILE` 补齐 `PROGRAMDATA / SystemRoot / WINDIR / ComSpec / SYSTEMDRIVE / USERPROFILE / HOME`，已有变量一律不覆盖。
 - 原子写 + 快照兜底：`collect_quota.py` 写 `--out` 与 `out/last-quota-snapshot.json` 一律走 `_atomic_write_text()`（同目录临时文件 + `os.replace`），并发读者不会读到半截 JSON；`worker.mjs -> loadState()` 缓存 `lastValidQuota`，`QUOTA_OUT` 读失败时依次回退内存上次成功配额 → `out/last-quota-snapshot.json`（`restored_from_snapshot=true` + `generated_at`），面板显示「（历史快照）· 显示上次成功快照 · 等待下次刷新」而不是「暂无快照」；`state.quotaOrigin` 记录 `live / memory / snapshot / none`。
 - 顺修 `GPT 距重置 —`：`decide_route()` 在 Neon 命中/冲刺分支里也把「有读数的 Sol 候选里最优一条」传给 `_dynamic_summary()`，`dynamic_budget['gpt-sol']` 的 `hours_to_reset` / `effective_reset_at` 不再为空。
+
+### 6. 尾部 `kind == "error"` 实读：补齐 429 / `code:6004` 漏报盲区（`supervise_bots.py`）
+
+- **盲区根因**：Orca 的红色错误框在底层只存为 `orca agent read <sid> --limit 4 --json` 里的 `{"kind": "error", "text": "429: ..."}`，**不会写进 `orca bot chats --json` 的 `lastSaid`** —— `lastSaid` 仍保留上一轮成功的旧回复（常常还带 `— 执行端：`，直接命中 `COMPLETED_REPORT_RE` 返回 `False`）。只靠 `lastSaid` / `lastAsked` 的巡查因此把 `429` / `code:6004` / `503` / `rate_limit_error` / `usage limit` / `ENOENT` 整类漏报（真实事故：某 Bot Home 16:00 撞 wb2api 429 卡死 1h48m，期间 4 轮巡查全部报 `ALL_CLEAN`）。
+- **`check_trailing_error(chat_id, ...)`**：对全服所有非关闭、`max_age_hours`（默认 6h）内活跃的聊天（实测约 29 条）用 `ThreadPoolExecutor(max_workers=8)` 并行 `orca agent read <chat_id> --limit 4 --json`（`reader` 可注入/mock）；命中后产出 `kind = model_or_quota_failure` + `error_source = "trailing_error_entry"` + `snippet = error.text[:260]`，**无论 `lastSaid` 是什么（带 `— 执行端：` 也不拦截）**。
+- **判定逻辑**：从最新条目往前扫（跳过 `tool` 与空文本）：停在 `kind == "error"` → 真实失败；中途遇到带文本的 `role == "assistant"` → 干净成功、不误报（用户发「继续」并已拿到新回复即恢复，尾部不再是 `error`）；`state == "working"`（正在重试）→ 只记 `trailing_error_check.retrying` / `summary.trailing_error_retrying`，**不判失败、不误打断**。
+- **缓存**：`out/supervise-tail-cache.json` 按 `session_id + lastActivityAt` 缓存未变动聊天（仅首次扫码或 `lastActivityAt` 变更才重新 `orca agent read`），原子写入（`tmp + os.replace`）；热跑尾部检测约 0.6s，冷跑 27 条约 11s，不拖慢 30m `--precheck`。
+- **`FAILURE_RE` 扩展**：新增 `code":6004`、`超出频率限制`、`soft_rate`、`503 UNAVAILABLE`、`rate_limit_error` 等真实报错特征；同时给 `COMPLETED_REPORT_RE` 补 `已自愈 / 已处理完 / 不用换卷`，避免「已自愈汇报正文引用 503 UNAVAILABLE」被误伤。
+- **巡查归类（`auto_patrol_rescue.py`）**：`error_source == "trailing_error_entry"` 的 Gemini / GPT 撞限仍走原有规则内原地互切；`dsh / wb2api` 429（`code:6004` / `rate_limit_error`）及其他未约定模型 → 新类别 `trailing_error_needs_owner` 进 `needs_owner_items`，第一时间唤醒 30m 巡查建 `Needs you` 卡片（绝不再静默漏报）。
+- CLI：`supervise_bots.py --no-tail-check` 可关掉尾部实读，`--tail-cache <path>` 可改缓存位置。
 
 ---
 

@@ -6,12 +6,13 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from quota_router import load_config, resolve_orca_bin
 from rollover_analysis import collect_context_levels
@@ -27,14 +28,17 @@ GENERIC_TITLE_RE = re.compile(r"^你是(?:任务续接分支|第三层执行分�
 FAILURE_RE = re.compile(
     r"usage\s*limit|"
     r"quota\s*(?:exceeded|exhausted|limit|depleted|reached)|"
-    r"rate[\s-]*limit(?:ed|s)?|"
-    r"额度耗尽|配额耗尽|用量上限|"
+    r"rate[\s_-]*limit(?:ed|s|_error)?|"
+    r"soft[_ -]?rate|"
+    r"额度耗尽|配额耗尽|用量上限|超出频率限制|"
     r"gemini-4-neon-high|"
     r"model metadata.*not found|模型.*不可用|"
     r"unknown model option|"
     r"DeepSeek Harness couldn't start|"
     r"ENOENT:\s*no such file|"
-    r"(?:HTTP|status|error|code)\s*:?\s*429\b",
+    r"code\\?\"?\s*:\s*6004\b|"
+    r"503\s*(?:UNAVAILABLE|Service\s+Unavailable)|"
+    r"(?:HTTP|status|error|code)\s*:?\s*(?:429|503)\b",
     re.IGNORECASE,
 )
 
@@ -46,7 +50,8 @@ HARD_SYSTEM_ERROR_RE = re.compile(
 
 # Phrases indicating the assistant turn itself finished cleanly and only discussed an incident/quota in prose.
 COMPLETED_REPORT_RE = re.compile(
-    r"已完结|已完成|已建好并登记|已就绪|已消化|已闭环|不重做、不重发|已恢复|历史失败原因|历史错误|不需要我回执|"
+    r"已完结|已完成|已建好并登记|已就绪|已消化|已闭环|不重做、不重发|已恢复|已自愈|已处理完|不用换卷|"
+    r"历史失败原因|历史错误|不需要我回执|"
     r"已收悉|已转交|已归位|已修复|已切换|已验收|已同步|实测通过|根因查实|误清事故|降本改造|全部恢复|已全部落地|并验真|补充同步|— 执行端：",
 )
 
@@ -61,6 +66,18 @@ ASKED_SYSTEM_FAILURE_RE = re.compile(
 )
 
 DEFAULT_MAX_AGE_HOURS = 6.0
+
+# ---- Trailing `kind == "error"` entry detection (the blind spot of `lastSaid`) ----------
+# Orca keeps a red error box as an `orca agent read <sid> --limit N --json` entry of
+# `{"kind": "error", "text": "429: ..."}` and it NEVER lands in `orca bot chats --json`
+# `lastSaid`: `lastSaid` keeps the previous successful reply (usually ending in
+# `— 执行端：`, which even trips COMPLETED_REPORT_RE -> False). Reading the tail of every
+# recently active chat is therefore the only way to catch 429 / code:6004 / 503 /
+# rate_limit_error / usage limit failures.
+TAIL_CACHE_PATH = HERE / "out" / "supervise-tail-cache.json"
+TAIL_READ_LIMIT = 4
+TAIL_MAX_WORKERS = 8
+TAIL_SNIPPET_CHARS = 260
 
 
 def run_json(command: list[str]) -> dict[str, Any]:
@@ -149,15 +166,242 @@ def is_real_failure_chat(
     return bool(ASKED_SYSTEM_FAILURE_RE.search(asked))
 
 
+def read_agent_tail(chat_id: str, *, limit: int = TAIL_READ_LIMIT) -> dict[str, Any]:
+    """Read the newest ``limit`` entries of one chat via ``orca agent read <sid> --json``."""
+    proc = subprocess.run(
+        [resolve_orca_bin(), "agent", "read", chat_id, "--limit", str(limit), "--json"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=45,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"orca agent read failed ({proc.returncode}): {(proc.stderr or proc.stdout).strip()[:200]}"
+        )
+    payload = json.loads(proc.stdout)
+    result = payload.get("result") if isinstance(payload, dict) else None
+    return result if isinstance(result, dict) else {}
+
+
+def analyze_tail_entries(entries: list[Any] | None, state: str | None = None) -> dict[str, Any]:
+    """Walk the newest entries backwards and decide whether the tail is stuck on ``kind == "error"``.
+
+    * ``kind == "error"`` (with text) -> real trailing failure, unless ``state == "working"``
+      (the chat is retrying right now, so never interrupt it);
+    * ``kind == "message"`` + ``role == "assistant"`` with text -> clean successful reply, stop:
+      a user follow-up such as 「继续」 only proves recovery once an assistant reply exists;
+    * ``kind == "message"`` + ``role == "user"`` / ``system`` -> keep walking back;
+    * ``tool`` entries and empty texts carry no verdict -> skipped.
+    """
+    state_l = str(state or "").strip().lower()
+    for entry in reversed(entries or []):
+        if not isinstance(entry, dict):
+            continue
+        kind = str(entry.get("kind") or "").strip().lower()
+        text = str(entry.get("text") or "").strip()
+        role = str(entry.get("role") or "").strip().lower()
+        if kind == "tool":
+            continue
+        if kind == "error":
+            snippet = text[:TAIL_SNIPPET_CHARS]
+            return {
+                "trailing_error": True,
+                "retrying": state_l == "working",
+                "state": state_l or None,
+                "error_text": snippet,
+                "snippet": snippet,
+            }
+        if kind == "message":
+            if not text:
+                continue
+            if role == "assistant":
+                break
+            continue
+    return {
+        "trailing_error": False,
+        "retrying": False,
+        "state": state_l or None,
+        "error_text": None,
+        "snippet": None,
+    }
+
+
+def _empty_tail_result(chat_id: str) -> dict[str, Any]:
+    return {
+        "chat_id": chat_id,
+        "checked": False,
+        "cached": False,
+        "state": None,
+        "trailing_error": False,
+        "retrying": False,
+        "snippet": None,
+        "error_text": None,
+        "entries_seen": 0,
+    }
+
+
+def check_trailing_error(
+    chat_id: str,
+    *,
+    last_activity_at: Any = None,
+    cache: dict[str, dict[str, Any]] | None = None,
+    reader: Callable[..., dict[str, Any]] | None = None,
+    limit: int = TAIL_READ_LIMIT,
+) -> dict[str, Any]:
+    """Read one chat tail (cached by ``lastActivityAt``) and report a trailing ``kind == "error"``.
+
+    ``reader`` is injectable for unit tests; a cache hit skips ``orca agent read`` completely.
+    """
+    sid = str(chat_id or "").strip()
+    if not sid:
+        return _empty_tail_result(sid)
+    cached_entry = (cache or {}).get(sid)
+    if (
+        isinstance(cached_entry, dict)
+        and cached_entry.get("checked")
+        and last_activity_at is not None
+        and cached_entry.get("last_activity_at") == last_activity_at
+    ):
+        result = dict(cached_entry)
+        result["chat_id"] = sid
+        result["cached"] = True
+        result.setdefault("entries_seen", 0)
+        return result
+
+    read = reader or read_agent_tail
+    try:
+        payload = read(sid, limit=limit)
+    except Exception as exc:
+        result = _empty_tail_result(sid)
+        result["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        return result
+
+    entries = payload.get("entries") if isinstance(payload, dict) else None
+    state = payload.get("state") if isinstance(payload, dict) else None
+    entries = entries if isinstance(entries, list) else []
+    result = {
+        "chat_id": sid,
+        "checked": True,
+        "cached": False,
+        "entries_seen": len(entries),
+        **analyze_tail_entries(entries, state),
+    }
+    if cache is not None:
+        cache[sid] = {
+            "last_activity_at": last_activity_at,
+            "checked": True,
+            "state": result.get("state"),
+            "trailing_error": result["trailing_error"],
+            "retrying": result["retrying"],
+            "snippet": result["snippet"],
+            "error_text": result["error_text"],
+            "entries_seen": result["entries_seen"],
+            "checked_at": int(time.time() * 1000),
+        }
+    return result
+
+
+def _load_tail_cache(path: Path | None) -> dict[str, dict[str, Any]]:
+    if path is None or not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    entries = data.get("entries") if isinstance(data, dict) else None
+    return entries if isinstance(entries, dict) else {}
+
+
+def _save_tail_cache(path: Path | None, entries: dict[str, dict[str, Any]]) -> None:
+    """Atomic write (tmp + ``os.replace``) so a concurrent reader never sees half a JSON."""
+    if path is None:
+        return
+    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(
+            json.dumps(
+                {"updated_at": int(time.time() * 1000), "entries": entries},
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def check_trailing_errors(
+    chats: list[dict[str, Any]],
+    *,
+    now_ms: int | None = None,
+    max_age_hours: float = DEFAULT_MAX_AGE_HOURS,
+    cache_path: Path | str | None = None,
+    use_cache: bool = True,
+    workers: int = TAIL_MAX_WORKERS,
+    reader: Callable[..., dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Trailing-error check for every open chat active within ``max_age_hours`` (parallel + cached)."""
+    ref_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    candidates: list[tuple[str, Any]] = []
+    for chat in chats or []:
+        sid = str(chat.get("id") or chat.get("session_id") or "").strip()
+        if not sid or chat.get("closed"):
+            continue
+        activity = chat.get("lastActivityAt")
+        if not isinstance(activity, (int, float)):
+            continue
+        if max_age_hours > 0 and (ref_ms - int(activity)) > int(max_age_hours * 3600 * 1000):
+            continue
+        candidates.append((sid, activity))
+    if not candidates:
+        return {}
+
+    cache_file: Path | None = None
+    if use_cache:
+        cache_file = Path(cache_path) if cache_path is not None else TAIL_CACHE_PATH
+    cache = _load_tail_cache(cache_file)
+
+    def _check(item: tuple[str, Any]) -> tuple[str, dict[str, Any]]:
+        sid, activity = item
+        return sid, check_trailing_error(sid, last_activity_at=activity, cache=cache, reader=reader)
+
+    results: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(candidates)))) as pool:
+        for sid, res in pool.map(_check, candidates):
+            results[sid] = res
+
+    if cache_file is not None:
+        fresh: dict[str, dict[str, Any]] = {}
+        for sid, _activity in candidates:
+            entry = cache.get(sid)
+            if isinstance(entry, dict) and entry.get("checked"):
+                fresh[sid] = entry
+        _save_tail_cache(cache_file, fresh)
+    return results
+
+
 def scan(
     *,
     inspect_models: bool = False,
     check_context: bool = False,
     include_closed: bool = False,
     max_age_hours: float = DEFAULT_MAX_AGE_HOURS,
+    check_tails: bool = True,
+    tail_cache_path: Path | str | None = None,
+    tail_workers: int = TAIL_MAX_WORKERS,
+    tail_reader: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     issues: list[dict[str, Any]] = []
     chat_counts: dict[str, int] = {}
+    flagged_by_chat: dict[str, dict[str, Any]] = {}
     cli_info = resolve_chat_model_cli() if inspect_models else None
     now_ms = int(time.time() * 1000)
 
@@ -217,6 +461,92 @@ def scan(
                         except Exception as exc:
                             item["current_error"] = str(exc)[:160]
                 issues.append(item)
+                if chat_id:
+                    flagged_by_chat[str(chat_id)] = item
+
+    # Trailing `kind == "error"` entry pass: Orca's red error box never reaches `lastSaid`,
+    # so a chat whose last successful reply is still visible (often ending in `— 执行端：`)
+    # would otherwise be missed forever.
+    tail_check: dict[str, Any] | None = None
+    if check_tails:
+        tail_chats: list[dict[str, Any]] = []
+        chat_bot: dict[str, str] = {}
+        chat_by_id: dict[str, dict[str, Any]] = {}
+        for bot in bots:
+            name = bot["name"]
+            if name == "Router":
+                continue
+            for chat in bot_chats_map.get(name, []):
+                sid = str(chat.get("id") or "").strip()
+                if not sid or chat.get("closed"):
+                    continue
+                chat_bot[sid] = name
+                chat_by_id[sid] = chat
+                tail_chats.append(chat)
+
+        tail_results = check_trailing_errors(
+            tail_chats,
+            now_ms=now_ms,
+            max_age_hours=max_age_hours,
+            cache_path=tail_cache_path,
+            workers=tail_workers,
+            reader=tail_reader,
+        )
+        retrying_items: list[dict[str, Any]] = []
+        trailing_failures = 0
+        for sid, res in tail_results.items():
+            if not isinstance(res, dict) or not res.get("trailing_error"):
+                continue
+            name = chat_bot.get(sid, "")
+            if res.get("retrying"):
+                retrying_items.append(
+                    {
+                        "bot": name,
+                        "chat_id": sid,
+                        "state": res.get("state"),
+                        "snippet": (res.get("snippet") or "")[:220],
+                    }
+                )
+                continue
+            trailing_failures += 1
+            existing = flagged_by_chat.get(sid)
+            if existing is not None:
+                existing["error_source"] = "trailing_error_entry"
+                existing["snippet"] = res.get("snippet") or existing.get("snippet") or ""
+                existing["tail_state"] = res.get("state")
+                continue
+            chat = chat_by_id.get(sid) or {}
+            title = chat.get("title") or ""
+            item = {
+                "kind": "model_or_quota_failure",
+                "bot": name,
+                "chat_id": sid,
+                "title": title,
+                "snippet": res.get("snippet") or "",
+                "error_source": "trailing_error_entry",
+                "tail_state": res.get("state"),
+            }
+            item["rescue_command"] = (
+                f"python <QUOTA_ROUTER_DIR>\\switch_chat.py rescue --session {sid}"
+            )
+            if inspect_models and cli_info and cli_info.get("available"):
+                try:
+                    meta = inspect_chat(sid, cli_info=cli_info)
+                    item["current"] = {
+                        "agent": meta.get("agent"),
+                        "model": meta.get("model"),
+                        "effort": meta.get("effort"),
+                    }
+                except Exception as exc:
+                    item["current_error"] = str(exc)[:160]
+            issues.append(item)
+            flagged_by_chat[sid] = item
+        tail_check = {
+            "checked": sum(1 for res in tail_results.values() if isinstance(res, dict) and res.get("checked")),
+            "cached": sum(1 for res in tail_results.values() if isinstance(res, dict) and res.get("cached")),
+            "trailing_errors": trailing_failures,
+            "retrying": retrying_items,
+        }
 
     # Only flag active Antigravity agents when Gemini Neon is NOT currently eligible.
     neon_ok = neon_currently_allowed()
@@ -286,12 +616,17 @@ def scan(
         "max_age_hours": max_age_hours,
         "in_place_switch_cli": cli_info if inspect_models else None,
         "context_levels": context_levels,
+        "trailing_error_check": tail_check,
         "issues": issues,
         "summary": {
             "generic_titles": sum(item["kind"] == "generic_title" for item in issues),
             "model_or_quota_failures": sum(
                 item["kind"] == "model_or_quota_failure" for item in issues
             ),
+            "trailing_error_failures": sum(
+                item.get("error_source") == "trailing_error_entry" for item in issues
+            ),
+            "trailing_error_retrying": len((tail_check or {}).get("retrying") or []),
             "active_neon_candidates": sum(
                 item["kind"] == "active_neon_candidate" for item in issues
             ),
@@ -327,12 +662,23 @@ def main() -> int:
         default=DEFAULT_MAX_AGE_HOURS,
         help="Ignore inactive chats older than N hours (default 6; 0 disables age filter).",
     )
+    parser.add_argument(
+        "--no-tail-check",
+        action="store_true",
+        help="Skip the trailing `kind == \"error\"` entry read (`orca agent read`) pass.",
+    )
+    parser.add_argument(
+        "--tail-cache",
+        help=f"Trailing-error cache path (default {TAIL_CACHE_PATH}).",
+    )
     args = parser.parse_args()
     result = scan(
         inspect_models=args.inspect_models,
         check_context=args.check_context,
         include_closed=args.include_closed,
         max_age_hours=args.max_age_hours,
+        check_tails=not args.no_tail_check,
+        tail_cache_path=args.tail_cache,
     )
     text = json.dumps(result, ensure_ascii=False, indent=2)
     if args.out:

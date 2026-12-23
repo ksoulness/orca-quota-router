@@ -141,10 +141,12 @@ Step 4 · 均不可用
 3. **误报降噪（`supervise_bots.py`）**：
    - 仅扫描 6 小时内活跃未关闭聊天；
    - 优先识别真实硬错误前缀（`[error]`、`ENOENT:`、`DeepSeek couldn't start`、`unknown model option`、`429`、`用量上限`）；
+   - **尾部 `kind == "error"` 实读（`check_trailing_error`）**：Orca 红框永远进不了 `orca bot chats --json` 的 `lastSaid`（`lastSaid` 还是上一轮成功回复，甚至带 `— 执行端：` 命中 `COMPLETED_REPORT_RE` 直接返回 `False`，所以 `429` / `code:6004` / `503` / `rate_limit_error` / `usage limit` / `ENOENT` 整类漏报）。改为对全服非关闭、6h 内活跃聊天（实测约 29 条）用 `ThreadPoolExecutor(max_workers=8)` 并行 `orca agent read <chat_id> --limit 4 --json`，按 `out/supervise-tail-cache.json`（`session_id + lastActivityAt`，原子写 `tmp + os.replace`）复用未变动聊天，热跑约 0.6s。判定：从最新条目往前（跳过 `tool` 与空文本），停在 `kind == "error"` 且其后没有新的带文本 `role == "assistant"` 成功回复、也不是 `state == "working"` 重试中 → `kind = model_or_quota_failure` + `error_source = "trailing_error_entry"` + `snippet = error.text[:260]`；用户发「继续」拿到新回复后尾部不再是 `error`，绝不误报；`state == "working"` 只记 `trailing_error_check.retrying`，不误打断；
+   - `FAILURE_RE` 另覆盖 `code":6004`、`超出频率限制`、`soft_rate`、`503 UNAVAILABLE`、`rate_limit_error`；`COMPLETED_REPORT_RE` 补 `已自愈 / 已处理完 / 不用换卷`，防「已自愈汇报正文引用 503 UNAVAILABLE」误报；
    - 过滤正常复盘/汇报正文中顺带提及“额度/ENOENT/quota-router”的段落，确保异常清单 0 误报。
 4. **分层处置**：
    - **明确规则内**：空闲 Gemini↔GPT 互切（附 2h 冷却与 24h ≥2 次防震荡熔断）、清理已知瞬态授权/限流失败排队、精确时间直接重置冲刺切空闲固定分析聊（并在冲刺结束后切回）、周余量突增 `>= 15%` 清救援冷却。
-   - **规则外一律建 `Needs you`**：双额度同低、未约定模型（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude）出错、受保护模型（Astra/Carbon/Opus）出错、`ENOENT` 会话损坏、运行中聊天需确认强停、`runsIn: new` 定时任务滞留耗尽通道、**已确认直接重置但未给具体时间**、**插件自动换卷停摆超 6h**（`out/auto-rollover-state.json` 超 6h 未更新 → `auto_rollover_stalled`）、**自动化固定子聊超硬线**（`automation_chat_needs_migration`）、`precheck` 自检崩溃。
+   - **规则外一律建 `Needs you`**：双额度同低、未约定模型（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude）出错、**尾部 `kind == "error"` 实读命中但属非 Neon/Sol 通道**（`dsh / wb2api` 429 / `code:6004` / `rate_limit_error` → `trailing_error_needs_owner`，绝不再静默漏报）、受保护模型（Astra/Carbon/Opus）出错、`ENOENT` 会话损坏、运行中聊天需确认强停、`runsIn: new` 定时任务滞留耗尽通道、**已确认直接重置但未给具体时间**、**插件自动换卷停摆超 6h**（`out/auto-rollover-state.json` 超 6h 未更新 → `auto_rollover_stalled`）、**自动化固定子聊超硬线**（`automation_chat_needs_migration`）、`precheck` 自检崩溃。
 5. **巡查战报（严禁 `NO_REPLY` 隐身）**：被唤醒后即使本轮 0 切换、0 清理、`needs_owner_items` 为空，也要在巡查子聊内输出 4 行精简战报（北京时间 + 战报 / Gemini·GPT 余量与动态档位 / **Muse 重置反馈** `muse_reset_status.summary` / 全服状态）；`muse_reset_status` 随 `out/patrol-findings-live.json` 输出。
 
 ---
