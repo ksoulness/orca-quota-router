@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
@@ -37,13 +38,47 @@ const ORCA_EXE = ORCA_BIN_DIR && existsSync(join(ORCA_BIN_DIR, 'orca.exe'))
   ? join(ORCA_BIN_DIR, 'orca.exe')
   : 'orca'
 
-function childEnv() {
+// Windows OpenSSH 需要 %PROGRAMDATA%（系统 ssh_config + known_hosts）与 %SystemRoot%；
+// Orca 插件 worker 跑在 Electron 风格的精简 env 里，正好少了 PROGRAMDATA —— ssh 会在
+// ~12ms 内 exit 255 且 stderr 全空（表现为「15ms 秒退 255、什么都查不到」）。这里按
+// SystemDrive / USERPROFILE 把 ssh 与 python 会用到的几个变量补齐。
+function ensureWindowsEnv(env) {
+  if (process.platform !== 'win32') return env
+  const lookup = (name) => {
+    const key = Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase())
+    const value = key ? String(env[key] || '').trim() : ''
+    return value || ''
+  }
+  const put = (name, value) => {
+    if (value && !lookup(name)) env[name] = value
+  }
+  let home = lookup('USERPROFILE') || lookup('HOME')
+  if (!home) {
+    try {
+      home = homedir()
+    } catch {
+      home = ''
+    }
+  }
+  const drive = lookup('SYSTEMDRIVE') || (home.length >= 2 && home[1] === ':' ? home.slice(0, 2) : 'C:')
+  const systemRoot = lookup('SYSTEMROOT') || `${drive}\\Windows`
+  put('SystemRoot', systemRoot)
+  put('WINDIR', systemRoot)
+  put('SYSTEMDRIVE', drive)
+  put('PROGRAMDATA', `${drive}\\ProgramData`)
+  put('COMSPEC', `${systemRoot}\\system32\\cmd.exe`)
+  put('USERPROFILE', home)
+  put('HOME', home)
+  return env
+}
+
+export function childEnv() {
   const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH'
   const existing = process.env[pathKey] || ''
   const nextPath = ORCA_BIN_DIR && !existing.toLowerCase().includes(ORCA_BIN_DIR.toLowerCase())
     ? `${ORCA_BIN_DIR}${delimiter}${existing}`
     : existing
-  return { ...process.env, [pathKey]: nextPath, PYTHONIOENCODING: 'utf-8' }
+  return ensureWindowsEnv({ ...process.env, [pathKey]: nextPath, PYTHONIOENCODING: 'utf-8' })
 }
 
 let stopTimer = null
@@ -164,20 +199,26 @@ export function summarizeStatusBar(state) {
 
   if (!solWeekly || solWeekly.remaining_percent == null) {
     const magpieSrc = quotaSource(state, 'magpie.quota')
+    const lastGpt = state?.quota?.last_known?.gpt_sol_weekly || null
+    const lastPct = lastGpt && lastGpt.remaining_percent != null ? Math.round(Number(lastGpt.remaining_percent)) : null
     if (magpieSrc && magpieSrc.ok === false) {
-      // magpie.quota 明确失败（exit_code=255:xxx 之类）：报失败而不是笼统的「待刷新」。
+      // magpie.quota 明确失败（exit_code=255:xxx 之类）：报失败而不是笼统的「待刷新」，
+      // 有上次成功读数就带上「上次 N%」，绝不留空白。
       const reason = String(magpieSrc.error || 'error')
-      const failText = sprintActive ? `⚡冲刺${sprintProvider} · GPT: 拉取失败` : 'GPT: 拉取失败'
+      const failText = lastPct !== null ? `GPT: 上次 ${lastPct}%（拉取失败）` : 'GPT: 拉取失败'
+      const text = sprintActive ? `⚡冲刺${sprintProvider} · ${failText}` : failText
+      const lastStr = lastPct !== null ? ` · 上次 ${lastPct}%（${formatShortTime(lastGpt.captured_at)}）` : ''
       return {
-        text: failText.slice(0, 64),
+        text: text.slice(0, 64),
         tone: 'warning',
-        tooltip: `Magpie GPT 额度拉取失败（${reason}）· 点面板「刷新额度」重试${budgetPart}`.slice(0, 256)
+        tooltip: `Magpie GPT 额度拉取失败（${reason}）${lastStr} · 点面板「刷新额度」重试${budgetPart}`.slice(0, 256)
       }
     }
+    const lastHint = lastPct !== null ? `上次 ${lastPct}%（${formatShortTime(lastGpt.captured_at)}）· ` : ''
     return {
       text: sprintActive ? `⚡冲刺${sprintProvider} · GPT 待刷新` : 'GPT: 待刷新',
       tone: 'neutral',
-      tooltip: `Magpie GPT 额度未采集 · 点击打开 Quota Router 面板（0 Token）${budgetPart}`
+      tooltip: `Magpie GPT 额度未采集 · ${lastHint}点击打开 Quota Router 面板（0 Token）${budgetPart}`.slice(0, 256)
     }
   }
 

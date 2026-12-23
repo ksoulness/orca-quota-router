@@ -17,6 +17,7 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -51,6 +52,40 @@ SSH_FALLBACK = r"C:\Program Files\OpenSSH-Win64\OpenSSH-Win64\ssh.exe"
 # ssh 传输层失败（连不上/认证失败）固定返回 255；这类错误才值得退避重试一次。
 SSH_TRANSPORT_EXIT_CODE = 255
 SSH_RETRY_DELAY_SECONDS = 0.8
+
+def _ssh_subprocess_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """子进程环境兜底：Windows OpenSSH 必须有 PROGRAMDATA（系统 ssh_config / known_hosts）
+    和 SystemRoot，缺了会 ~12ms 秒退 255 且 stderr 全空（Orca 插件 worker 的 Electron 风格
+    环境恰好丢掉了 PROGRAMDATA），所以这里按 SystemDrive / USERPROFILE 补齐。
+    """
+    env = dict(os.environ if base is None else base)
+    if os.name != "nt":
+        return env
+    lower = {k.lower(): k for k in env}
+
+    def get(name: str) -> str:
+        key = lower.get(name.lower())
+        return str(env.get(key) or "").strip() if key else ""
+
+    def put(name: str, value: str) -> None:
+        if value and not get(name):
+            env[name] = value
+
+    try:
+        home = get("USERPROFILE") or str(Path.home())
+    except Exception:  # noqa: BLE001 - 没有 home 时也要能把 ssh 跑起来
+        home = ""
+    drive = get("SYSTEMDRIVE") or (home[:2] if len(home) >= 2 and home[1] == ":" else "C:")
+    sysroot = get("SYSTEMROOT") or f"{drive}\\Windows"
+    put("SystemRoot", sysroot)
+    put("WINDIR", sysroot)
+    put("SYSTEMDRIVE", drive)
+    put("PROGRAMDATA", f"{drive}\\ProgramData")
+    put("COMSPEC", f"{sysroot}\\system32\\cmd.exe")
+    put("USERPROFILE", home)
+    put("HOME", home)
+    return env
+
 
 # ssh stderr -> 白名单短类别。只会输出这里写死的英文串，绝不回显主机名/IP/用户名/密钥。
 _SSH_ERROR_CLASSES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -124,7 +159,13 @@ def _parse_json_output(text: str) -> Any:
     raise ValueError("no JSON payload found in command stdout")
 
 
-def _run_json(argv: list[str], timeout: float, *, classify_stderr: bool = False) -> tuple[Any | None, dict[str, Any]]:
+def _run_json(
+    argv: list[str],
+    timeout: float,
+    *,
+    classify_stderr: bool = False,
+    env: dict[str, str] | None = None,
+) -> tuple[Any | None, dict[str, Any]]:
     """Run a read-only command and parse stdout JSON. Never returns raw stderr (PII-safe).
 
     classify_stderr=True 时（只给 ssh 调用用）把传输层失败的 stderr 归一成白名单短类别，
@@ -139,6 +180,7 @@ def _run_json(argv: list[str], timeout: float, *, classify_stderr: bool = False)
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return None, {"ok": False, "error": "timeout", "duration_ms": int((time.monotonic() - t0) * 1000)}
@@ -158,12 +200,16 @@ def _run_json(argv: list[str], timeout: float, *, classify_stderr: bool = False)
 
 
 def _run_ssh_json(argv: list[str], timeout: float) -> tuple[Any | None, dict[str, Any]]:
-    """ssh 版 _run_json：首次 255/超时后退避 0.8s 重试一次，返回结果里带 attempts。"""
-    data, status = _run_json(argv, timeout, classify_stderr=True)
+    """ssh 版 _run_json：首次 255/超时后退避 0.8s 重试一次，返回结果里带 attempts。
+
+    显式传补齐过的 env：Windows OpenSSH 少了 PROGRAMDATA 会 12ms 秒退 255。
+    """
+    env = _ssh_subprocess_env()
+    data, status = _run_json(argv, timeout, classify_stderr=True, env=env)
     attempts = 1
     if _ssh_failure_retryable(status):
         time.sleep(max(0.0, float(SSH_RETRY_DELAY_SECONDS)))
-        data, status = _run_json(argv, timeout, classify_stderr=True)
+        data, status = _run_json(argv, timeout, classify_stderr=True, env=env)
         attempts = 2
     return data, {**status, "attempts": attempts}
 
@@ -243,6 +289,46 @@ def _load_json_object(path: Path) -> dict[str, Any] | None:
     except Exception:
         return None
     return None
+
+
+_GPT_LAST_KNOWN_KEYS = ("account", "remaining_percent", "reset_at")
+_WB2API_LAST_KNOWN_KEYS = (
+    "credits_remaining",
+    "credits_total",
+    "remaining_percent",
+    "total_accounts",
+    "healthy_accounts",
+    "cooling_accounts",
+    "disabled_accounts",
+    "sticky_sessions",
+    "read_at",
+)
+
+
+def merge_last_known(
+    previous: dict[str, Any] | None,
+    weekly_snapshot: dict[str, dict[str, Any]],
+    wb2api_summary: dict[str, Any],
+    *,
+    captured_at: str,
+) -> dict[str, dict[str, Any]]:
+    """缓存「最近一次成功」的 gpt-sol 周读数与 wb2api 聚合读数。
+
+    采集失败时保留上一次成功值（含它自己的 captured_at），面板/状态栏据此显示
+    「上次 6%（拉取失败）」「上次 28,134 / 116,072（拉取失败）」，绝不留空白。
+    """
+    prev = previous if isinstance(previous, dict) else {}
+    out: dict[str, dict[str, Any]] = {}
+    gpt_now = weekly_snapshot.get("gpt-sol") if isinstance(weekly_snapshot, dict) else None
+    if isinstance(gpt_now, dict) and gpt_now.get("remaining_percent") is not None:
+        out["gpt-sol"] = {**{k: gpt_now.get(k) for k in _GPT_LAST_KNOWN_KEYS}, "captured_at": captured_at}
+    elif isinstance(prev.get("gpt-sol"), dict):
+        out["gpt-sol"] = prev["gpt-sol"]
+    if wb2api_summary.get("status") == "ok":
+        out["wb2api"] = {**{k: wb2api_summary.get(k) for k in _WB2API_LAST_KNOWN_KEYS}, "captured_at": captured_at}
+    elif isinstance(prev.get("wb2api"), dict):
+        out["wb2api"] = prev["wb2api"]
+    return out
 
 
 def build_weekly_snapshot(entries: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -542,16 +628,30 @@ def collect(
         config,
         detected_at=generated_at,
     )
+    last_known = merge_last_known(
+        previous_snapshot.get("last_known") if isinstance(previous_snapshot, dict) else None,
+        weekly_snapshot,
+        wb2api_summary,
+        captured_at=generated_at,
+    )
     if state_path is not None:
         try:
             state_path.mkdir(parents=True, exist_ok=True)
-            snapshot_payload = {"captured_at": generated_at, "providers": weekly_snapshot}
+            snapshot_payload = {
+                "captured_at": generated_at,
+                "providers": weekly_snapshot,
+                "last_known": last_known,
+            }
             (state_path / SNAPSHOT_NAME).write_text(
                 json.dumps(snapshot_payload, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
         except OSError as exc:  # pragma: no cover - 运行态文件写入失败不阻塞路由
             warnings.append(f"last-quota-snapshot write failed: {type(exc).__name__}")
+
+    # 采集失败时把「上一次成功读数」挂到 wb2api 汇总上（保持 status=error 与 warnings）
+    if wb2api_summary.get("status") == "error" and isinstance(last_known.get("wb2api"), dict):
+        wb2api_summary["last_known"] = last_known["wb2api"]
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -565,6 +665,10 @@ def collect(
         "quota_surges": quota_surges,
         "reset_signals": reset_signals_summary(reset_store, now=generated_at),
         "wb2api": wb2api_summary,
+        "last_known": {
+            "gpt_sol_weekly": last_known.get("gpt-sol"),
+            "wb2api": last_known.get("wb2api"),
+        },
         "warnings": warnings,
         "notes": [
             "read-only collector: no account switching, no config change, no daemon, no external message",

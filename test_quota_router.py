@@ -941,16 +941,19 @@ class PanelFallbackContractTests(unittest.TestCase):
         self.assertIn("GPT · 周（拉取失败）", self.html)
         self.assertIn("magpie.quota 失败", self.html)
         loop_at = self.html.index("for (const e of entries) {")
-        fallback_at = self.html.index("if (!wb2apiShown && quota?.wb2api && quota.wb2api.enabled !== false)")
+        fallback_at = self.html.index("if (!wb2apiShown && wbEnabled)")
         self.assertGreater(fallback_at, loop_at, "wb2api 兜底渲染必须在 entries 循环之后")
         self.assertGreater(self.html.index("GPT · 周（拉取失败）"), loop_at, "GPT 失败占位行也必须在循环之后")
 
-    def test_gpt_failure_placeholder_is_guarded_by_magpie_source(self):
-        anchor = self.html.index("GPT · 周（拉取失败）")
-        snippet = self.html[anchor - 700:anchor]
-        self.assertIn("findSource(quota, 'magpie.quota')", snippet)
-        self.assertIn("magpieSrc.ok === false", snippet)
-        self.assertIn("anyGptEntry", snippet)
+    def test_gpt_placeholder_no_longer_requires_magpie_failure(self):
+        # 只要本轮没有 gpt-sol 条目就必须蹭一行出来，不允许任何条件下消失
+        anchor = self.html.index("const anyGptEntry = entries.some((e) => e.provider === 'gpt-sol')")
+        snippet = self.html[anchor:anchor + 200]
+        self.assertIn("if (!anyGptEntry) {", snippet)
+        head = self.html[anchor - 500:anchor]
+        self.assertIn("findSource(quota, 'magpie.quota')", head)
+        self.assertIn("quota?.last_known?.gpt_sol_weekly", head)
+        self.assertIn("magpieSrc.ok === false", self.html)
         self.assertIn("escText(", self.html)
 
     def test_in_loop_wb2api_render_is_kept(self):
@@ -959,6 +962,41 @@ class PanelFallbackContractTests(unittest.TestCase):
         )
         self.assertIn("renderWb2apiRow(list, wb)", self.html)
         self.assertIn("function findSource(", self.html)
+
+    def test_both_rows_render_unconditionally_with_last_known(self):
+        # GPT · 周 行：没有 gpt-sol 条目也照样渲染（含「待刷新」态），并展示上次读数
+        self.assertIn("if (!anyGptEntry) {", self.html)
+        self.assertIn("GPT · 周（待刷新）", self.html)
+        self.assertIn("quota?.last_known?.gpt_sol_weekly", self.html)
+        # wb2api 行：ok / error / 未加载都渲染，失败时带 last_known
+        self.assertIn("function renderWb2apiRow(list, wb, lastKnown)", self.html)
+        self.assertIn("quota?.last_known?.wb2api", self.html)
+        self.assertIn("上次 ${formatCredits(last.credits_remaining)} / ${formatCredits(last.credits_total)}", self.html)
+        # 只要配置启用或历史存在就渲染（不再依赖 quota.wb2api 存在）
+        self.assertIn("state?.config?.wb2api?.enabled === true || Boolean(lastWb2api)", self.html)
+
+
+class SshEnvBackfillTests(unittest.TestCase):
+    """Windows OpenSSH 缺 PROGRAMDATA 会 12ms 秒退 255（Orca 插件 worker 的 env 就缺）。"""
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_programdata_backfilled_when_missing(self):
+        base = {
+            k: v
+            for k, v in os.environ.items()
+            if k.lower() not in ("programdata", "systemroot", "windir", "home", "comspec")
+        }
+        base["USERPROFILE"] = os.environ.get("USERPROFILE") or r"C:\Users\tester"
+        env = collect_quota._ssh_subprocess_env(base)
+        low = {k.lower(): v for k, v in env.items()}
+        self.assertTrue(low.get("programdata", "").lower().endswith("\\programdata"), low.get("programdata"))
+        self.assertTrue(low.get("systemroot"))
+        self.assertTrue(low.get("windir"))
+        self.assertTrue(low.get("comspec", "").lower().endswith("cmd.exe"))
+        self.assertTrue(low.get("home"), "HOME 要补上：python Path.home() / ssh 都靠它")
+        # 已经存在的变量不许被覆盖
+        kept = collect_quota._ssh_subprocess_env({**base, "PROGRAMDATA": "X:\\Custom"})
+        self.assertIn("X:\\Custom", kept.values())
 
 
 @unittest.skipUnless(shutil.which("node"), "node 不在 PATH 上，跳过状态栏行为测试")
@@ -1009,6 +1047,26 @@ class StatusBarFailureHintTests(unittest.TestCase):
         self.assertEqual(bar["text"], "GPT: 待刷新")
         self.assertEqual(bar["tone"], "neutral")
 
+    def test_failure_with_last_known_shows_previous_percent(self):
+        state = self._state([{"name": "magpie.quota", "ok": False, "error": "exit_code=255:hostname_unresolved"}])
+        state["quota"]["last_known"] = {
+            "gpt_sol_weekly": {"remaining_percent": 6.0, "captured_at": "2026-12-23T02:21:23Z"}
+        }
+        bar = self._summarize(state)
+        self.assertEqual(bar["text"], "GPT: 上次 6%（拉取失败）")
+        self.assertEqual(bar["tone"], "warning")
+        self.assertIn("上次 6%", bar["tooltip"])
+        self.assertIn("exit_code=255:hostname_unresolved", bar["tooltip"])
+
+    def test_pending_with_last_known_mentions_previous_percent(self):
+        state = self._state([{"name": "magpie.quota", "ok": True}])
+        state["quota"]["last_known"] = {
+            "gpt_sol_weekly": {"remaining_percent": 6.0, "captured_at": "2026-12-23T02:21:23Z"}
+        }
+        bar = self._summarize(state)
+        self.assertEqual(bar["text"], "GPT: 待刷新")
+        self.assertIn("上次 6%", bar["tooltip"])
+
     def test_no_sources_at_all_still_says_pending(self):
         bar = self._summarize(self._state(None))
         self.assertEqual(bar["text"], "GPT: 待刷新")
@@ -1030,6 +1088,131 @@ class StatusBarFailureHintTests(unittest.TestCase):
         )
         self.assertTrue(bar["text"].startswith("GPT 周42%"), bar["text"])
         self.assertEqual(bar["tone"], "success")
+
+
+class LastKnownCacheTests(unittest.TestCase):
+    """采集失败也要有「上次读数」：snapshot 缓存 gpt-sol 周读数与 wb2api 聚合读数。"""
+
+    WB2API_PAYLOAD = {
+        "total": 43,
+        "healthy": 41,
+        "cooling": 0,
+        "disabled": 2,
+        "sticky_sessions": 12,
+        "accounts": [
+            {"credits": 28134.0, "credits_total": 116072.0, "disabled": False},
+            {"credits": 5.0, "credits_total": 5.0, "disabled": True},
+        ],
+    }
+
+    def _cfg(self, wb2api_enabled=False):
+        cfg = json.loads(json.dumps(CONFIG))
+        if wb2api_enabled:
+            cfg["wb2api"] = {
+                "enabled": True,
+                "ssh_host": "linux",
+                "ssh_connect_timeout_seconds": 8,
+                "config_path": "/opt/conf/config.json",
+                "overview_url": "http://127.0.0.1:1/overview",
+            }
+        else:
+            cfg["wb2api"] = {"enabled": False}
+        return cfg
+
+    def test_success_writes_last_known_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wb_fixture = Path(tmp) / "wb2api_overview.json"
+            wb_fixture.write_text(json.dumps(self.WB2API_PAYLOAD), encoding="utf-8")
+            res = collect_quota.collect(
+                self._cfg(), offline_dir=str(FIXTURES), wb2api_json=str(wb_fixture), state_dir=tmp
+            )
+            snapshot = json.loads((Path(tmp) / "last-quota-snapshot.json").read_text(encoding="utf-8"))
+        self.assertEqual(res["last_known"]["gpt_sol_weekly"]["remaining_percent"], 51.0)
+        self.assertEqual(res["last_known"]["wb2api"]["credits_remaining"], 28134.0)
+        self.assertEqual(res["last_known"]["wb2api"]["credits_total"], 116072.0)
+        self.assertIn("captured_at", res["last_known"]["wb2api"])
+        self.assertEqual(snapshot["last_known"]["gpt-sol"]["remaining_percent"], 51.0)
+        self.assertEqual(snapshot["last_known"]["wb2api"]["credits_remaining"], 28134.0)
+
+    def test_failed_round_keeps_last_known_and_error_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wb_fixture = Path(tmp) / "wb2api_overview.json"
+            wb_fixture.write_text(json.dumps(self.WB2API_PAYLOAD), encoding="utf-8")
+            first = collect_quota.collect(
+                self._cfg(), offline_dir=str(FIXTURES), wb2api_json=str(wb_fixture), state_dir=tmp
+            )
+            self.assertEqual(first["last_known"]["gpt_sol_weekly"]["remaining_percent"], 51.0)
+
+            # 第二轮：magpie 与 wb2api 两个 ssh 源同时 255（复现 10:19 事故现场）
+            def fake_run(argv, **kwargs):
+                return subprocess.CompletedProcess(
+                    list(argv), 255, "", "ssh: connect to host gw.internal port 22: Connection refused"
+                )
+
+            with mock.patch.object(collect_quota.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(collect_quota.time, "sleep", return_value=None), \
+                    mock.patch.object(collect_quota, "_first_existing", return_value="ssh.exe"):
+                second = collect_quota.collect(
+                    self._cfg(wb2api_enabled=True),
+                    orca_json=str(FIXTURES / "orca_account_list.json"),
+                    agy_json=str(FIXTURES / "agy_usage.json"),
+                    state_dir=tmp,
+                )
+            snapshot = json.loads((Path(tmp) / "last-quota-snapshot.json").read_text(encoding="utf-8"))
+
+        self.assertEqual([e for e in second["entries"] if e["provider"] == "gpt-sol"], [])
+        self.assertEqual(second["wb2api"]["status"], "error")
+        self.assertEqual(second["wb2api"]["last_known"]["credits_remaining"], 28134.0)
+        self.assertEqual(second["last_known"]["gpt_sol_weekly"]["remaining_percent"], 51.0)
+        self.assertEqual(second["last_known"]["wb2api"]["credits_total"], 116072.0)
+        self.assertTrue(any("magpie quota unavailable" in w for w in second["warnings"]))
+        self.assertTrue(any("wb2api overview unavailable" in w for w in second["warnings"]))
+        # 快照不能被失败轮清空
+        self.assertEqual(snapshot["last_known"]["gpt-sol"]["remaining_percent"], 51.0)
+        self.assertEqual(snapshot["last_known"]["wb2api"]["credits_remaining"], 28134.0)
+
+    def test_no_cache_means_null_last_known(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = collect_quota.collect(self._cfg(), offline_dir=str(FIXTURES), state_dir=tmp)
+        self.assertIsNone(res["last_known"]["wb2api"])
+        self.assertEqual(res["last_known"]["gpt_sol_weekly"]["remaining_percent"], 51.0)
+
+
+@unittest.skipUnless(shutil.which("node") and os.name == "nt", "需要 Windows + node：worker childEnv 兜底")
+class WorkerChildEnvTests(unittest.TestCase):
+    """Orca 插件 worker 的 Electron 风格 env 缺 PROGRAMDATA，Windows ssh 会 12ms 秒退 255。"""
+
+    WORKER = HERE / "orca-plugin" / "worker.mjs"
+
+    def test_child_env_backfills_programdata_and_systemroot(self):
+        script = (
+            "import { pathToFileURL } from 'node:url';"
+            "const drop = ['programdata','systemroot','windir','comspec','userprofile','home','systemdrive'];"
+            "for (const key of Object.keys(process.env)) {"
+            "  if (drop.includes(key.toLowerCase())) delete process.env[key];"
+            "}"
+            "const mod = await import(pathToFileURL(process.argv[1]).href);"
+            "console.log(JSON.stringify(mod.childEnv()));"
+        )
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script, str(self.WORKER)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=90,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        env = json.loads(proc.stdout.strip().splitlines()[-1])
+        low = {k.lower(): v for k, v in env.items()}
+        self.assertTrue(
+            str(low.get("programdata", "")).lower().endswith("\\programdata"),
+            f"缺 PROGRAMDATA 会让 Windows ssh 秒退 255，实际={low.get('programdata')!r}",
+        )
+        self.assertTrue(low.get("systemroot"))
+        self.assertTrue(low.get("windir"))
+        self.assertTrue(low.get("comspec", "").lower().endswith("cmd.exe"))
+        self.assertTrue(low.get("userprofile") or low.get("home"))
+        self.assertEqual(low.get("pythonioencoding"), "utf-8")
 
 
 if __name__ == "__main__":

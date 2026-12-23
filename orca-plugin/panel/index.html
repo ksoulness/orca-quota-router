@@ -783,31 +783,43 @@
         return sources.find((s) => s && s.name === name) || null
       }
 
-      function renderWb2apiRow(list, wb) {
+      function renderWb2apiRow(list, wb, lastKnown) {
         const div = document.createElement('div')
-        const ok = wb.status === 'ok'
+        const data = wb || {}
+        const ok = data.status === 'ok'
         if (!ok) {
-          div.className = 'quota-item'
+          const last = lastKnown || null
+          const lastPct = last && last.remaining_percent !== null && last.remaining_percent !== undefined
+            ? Number(last.remaining_percent)
+            : null
+          const why = data.status === 'error'
+            ? `不可用（${escText(data.error || 'error')}）`
+            : '待刷新（尚未采集）'
+          const lastLine = last
+            ? `<div class="muted">上次 ${formatCredits(last.credits_remaining)} / ${formatCredits(last.credits_total)}${lastPct !== null ? `（${lastPct}%）` : ''} · ${escText(formatLocalTime(last.captured_at))}</div>`
+            : ''
+          div.className = last ? 'quota-item over-limit' : 'quota-item'
           div.innerHTML = `
             <div>
               <div><strong>wb2api · 积分</strong></div>
-              <div class="muted">不可用（${wb.error || wb.status || 'error'}）</div>
+              <div class="muted">${why}</div>
+              ${lastLine}
             </div>
-            <div class="quota-pct" style="color: var(--muted)">—</div>
+            <div class="quota-pct" style="color: var(--muted)">${lastPct !== null ? `${lastPct}%` : '—'}</div>
           `
           list.appendChild(div)
           return
         }
-        const pct = wb.remaining_percent !== null && wb.remaining_percent !== undefined ? Number(wb.remaining_percent) : null
+        const pct = data.remaining_percent !== null && data.remaining_percent !== undefined ? Number(data.remaining_percent) : null
         const low = pct !== null && pct < 15
-        const sub = `可用 ${wb.healthy_accounts ?? '—'}/${wb.total_accounts ?? '—'} · 冷却 ${wb.cooling_accounts ?? 0} · 禁用 ${wb.disabled_accounts ?? 0}（不含已禁用）`
+        const sub = `可用 ${data.healthy_accounts ?? '—'}/${data.total_accounts ?? '—'} · 冷却 ${data.cooling_accounts ?? 0} · 禁用 ${data.disabled_accounts ?? 0}（不含已禁用）`
         div.className = 'quota-item'
         div.innerHTML = `
           <div>
             <div><strong>wb2api · 积分</strong></div>
             <div class="muted">${sub}</div>
           </div>
-          <div class="quota-pct ${low ? 'zero' : ''}">${formatCredits(wb.credits_remaining)} / ${formatCredits(wb.credits_total)}${pct !== null ? ` <span class="muted">${pct}%</span>` : ''}</div>
+          <div class="quota-pct ${low ? 'zero' : ''}">${formatCredits(data.credits_remaining)} / ${formatCredits(data.credits_total)}${pct !== null ? ` <span class="muted">${pct}%</span>` : ''}</div>
         `
         list.appendChild(div)
       }
@@ -905,26 +917,41 @@
           }
         }
 
-        // 兜底 1：magpie.quota 整源失败导致本次没有任何 gpt-sol 条目时，渲染明确占位行，
-        // 不让「GPT · 周」整块神秘消失。
+        // 兜底 1（常驻）：本轮没有任何 gpt-sol 条目时也必须有一行「GPT · 周」，
+        // 有上次成功读数就显示「上次 6%」，失败时标（拉取失败），绝不让整块消失。
         const magpieSrc = findSource(quota, 'magpie.quota')
+        const lastGpt = quota?.last_known?.gpt_sol_weekly || null
         const anyGptEntry = entries.some((e) => e.provider === 'gpt-sol')
-        if (!anyGptEntry && magpieSrc && magpieSrc.ok === false) {
+        if (!anyGptEntry) {
+          const failed = Boolean(magpieSrc && magpieSrc.ok === false)
+          const lastPct = lastGpt && lastGpt.remaining_percent !== null && lastGpt.remaining_percent !== undefined
+            ? Number(lastGpt.remaining_percent)
+            : null
+          const subParts = []
+          if (failed) subParts.push(`magpie.quota 失败 · ${escText(magpieSrc.error || 'error')}`)
+          if (lastPct !== null) {
+            subParts.push(`上次 ${formatPct(lastPct)}${lastGpt.captured_at ? `（${escText(formatLocalTime(lastGpt.captured_at))}）` : ''}`)
+          }
+          if (!failed && lastPct === null) subParts.push(quota ? '本次无 gpt-sol 条目' : '尚未采集')
           const div = document.createElement('div')
-          div.className = 'quota-item over-limit'
+          div.className = (failed || lastPct !== null) ? 'quota-item over-limit' : 'quota-item'
           div.innerHTML = `
             <div>
-              <div><strong>GPT · 周（拉取失败）</strong></div>
-              <div class="muted">magpie.quota 失败 · ${escText(magpieSrc.error || 'error')}</div>
+              <div><strong>${failed ? 'GPT · 周（拉取失败）' : 'GPT · 周（待刷新）'}</strong></div>
+              <div class="muted">${subParts.join(' · ')}</div>
             </div>
-            <div class="quota-pct zero">—</div>
+            <div class="quota-pct ${lastPct !== null ? '' : 'zero'}">${lastPct !== null ? formatPct(lastPct) : '—'}</div>
           `
           list.appendChild(div)
         }
 
-        // 兜底 2：wb2api 不再依赖 gpt-sol 条目，GPT 拉取失败也稳定显示积分行。
-        if (!wb2apiShown && quota?.wb2api && quota.wb2api.enabled !== false) {
-          renderWb2apiRow(list, quota.wb2api)
+        // 兜底 2（常驻）：wb2api 行不看 gpt-sol、不看是否 error —— 只要配置启用或历史存在就渲染；
+        // ok 显积分、error 显「不可用 + 上次读数」、未加载显「待刷新」。
+        const lastWb2api = quota?.last_known?.wb2api || null
+        const wbSummary = quota?.wb2api || null
+        const wbEnabled = wbSummary ? wbSummary.enabled !== false : (state?.config?.wb2api?.enabled === true || Boolean(lastWb2api))
+        if (!wb2apiShown && wbEnabled) {
+          renderWb2apiRow(list, wbSummary, lastWb2api)
           wb2apiShown = true
         }
 
