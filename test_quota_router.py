@@ -3,6 +3,9 @@
 
 import json
 import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -785,6 +788,248 @@ class DynamicBudgetGptHoursTests(unittest.TestCase):
         self.assertEqual(result["decision"]["provider"], "gemini-neon")
         self.assertTrue(result["dynamic_budget"]["sprint_active"])
         self.assertIsNotNone(result["dynamic_budget"]["gpt-sol"]["hours_to_reset"])
+
+
+class SshResilienceTests(unittest.TestCase):
+    """ssh 源加固：-F ~/.ssh/config、255/超时退避重试一次、脱敏错误类别。"""
+
+    @staticmethod
+    def _done(returncode=0, stdout="", stderr=""):
+        return subprocess.CompletedProcess(args=["ssh.exe"], returncode=returncode, stdout=stdout, stderr=stderr)
+
+    def test_first_attempt_255_is_retried_once_and_recovers(self):
+        outputs = [
+            self._done(255, "", "ssh: Could not resolve hostname gw.internal: Name or service not known"),
+            self._done(0, json.dumps([{"pin": "codex/pro", "windows": []}]), ""),
+        ]
+        calls = []
+        slept = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            return outputs.pop(0)
+
+        with mock.patch.object(collect_quota.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(collect_quota.time, "sleep", side_effect=slept.append):
+            data, status = collect_quota._run_ssh_json(["ssh.exe", "gw.internal", "magpie quota --json"], 30)
+
+        self.assertEqual(data, [{"pin": "codex/pro", "windows": []}])
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["attempts"], 2)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(slept, [collect_quota.SSH_RETRY_DELAY_SECONDS])
+        self.assertEqual(collect_quota.SSH_RETRY_DELAY_SECONDS, 0.8)
+
+    def test_timeout_is_retried_once(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            raise subprocess.TimeoutExpired(argv, 30)
+
+        with mock.patch.object(collect_quota.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(collect_quota.time, "sleep", return_value=None):
+            data, status = collect_quota._run_ssh_json(["ssh.exe", "gw.internal", "cmd"], 30)
+
+        self.assertIsNone(data)
+        self.assertEqual(status["error"], "timeout")
+        self.assertEqual(status["attempts"], 2)
+        self.assertEqual(len(calls), 2)
+
+    def test_non_transport_failure_is_not_retried(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            return self._done(1, "", "sudo: a terminal is required to read the password")
+
+        with mock.patch.object(collect_quota.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(collect_quota.time, "sleep", side_effect=AssertionError("must not sleep")):
+            data, status = collect_quota._run_ssh_json(["ssh.exe", "gw.internal", "cmd"], 30)
+
+        self.assertIsNone(data)
+        self.assertEqual(status["error"], "exit_code=1")
+        self.assertEqual(status["attempts"], 1)
+        self.assertEqual(len(calls), 1)
+
+    def test_error_category_is_sanitized(self):
+        cases = [
+            ("ssh: Could not resolve hostname gw.privatelab.internal: Name or service not known", "hostname_unresolved"),
+            ("ssh: connect to host gw.privatelab.internal port 22: Connection refused", "connection_refused"),
+            ("ssh: connect to host gw.privatelab.internal port 22: Connection timed out", "connection_timed_out"),
+            ("PermittedUser: Permission denied (publickey).", "permission_denied"),
+            ("ssh: connect to host gw.privatelab.internal port 22: Network is unreachable", "network_unreachable"),
+            ("Host key verification failed.", "host_key_unverified"),
+            ("something nobody taught us", "ssh_failed"),
+        ]
+        for stderr, expected in cases:
+            with self.subTest(expected=expected):
+                with mock.patch.object(collect_quota.subprocess, "run", return_value=self._done(255, "", stderr)), \
+                        mock.patch.object(collect_quota.time, "sleep", return_value=None):
+                    data, status = collect_quota._run_ssh_json(["ssh.exe", "gw.privatelab.internal", "cmd"], 30)
+                self.assertIsNone(data)
+                self.assertFalse(status["ok"])
+                self.assertEqual(status["error"], f"exit_code=255:{expected}")
+                self.assertNotIn("privatelab", status["error"])
+                self.assertNotIn("PermittedUser", status["error"])
+
+    def test_dash_f_ssh_config_is_passed_when_file_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "config"
+            cfg.write_text("Host gw\n  HostName gw.internal\n", encoding="utf-8")
+            argv = collect_quota.build_ssh_common_argv("ssh.exe", 8, ssh_config=cfg)
+            self.assertEqual(argv[:3], ["ssh.exe", "-F", str(cfg)])
+            self.assertIn("BatchMode=yes", argv)
+            self.assertIn("ConnectTimeout=8", argv)
+            # 文件不存在时绝不能塞一个不存在的 -F（ssh 会直接报错退出）
+            missing = Path(tmp) / "absent"
+            self.assertIsNone(collect_quota.resolve_ssh_config(missing))
+            self.assertEqual(
+                collect_quota.build_ssh_common_argv("ssh.exe", 8, ssh_config=missing),
+                ["ssh.exe", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"],
+            )
+            wb2api_argv = collect_quota.build_wb2api_remote_argv(
+                "ssh.exe",
+                {
+                    "ssh_host": "gw",
+                    "ssh_connect_timeout_seconds": 5,
+                    "config_path": "/opt/conf/config.json",
+                    "overview_url": "http://127.0.0.1:1/overview",
+                },
+                ssh_config=cfg,
+            )
+            self.assertEqual(wb2api_argv[:3], ["ssh.exe", "-F", str(cfg)])
+            self.assertEqual(wb2api_argv[-2], "gw")
+
+    def test_magpie_ssh_failure_surfaces_sanitized_error_without_breaking_collect(self):
+        cfg = json.loads(json.dumps(CONFIG))
+        cfg["wb2api"] = {"enabled": False}
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            return self._done(255, "", "ssh: connect to host gw.privatelab.internal port 22: Connection refused")
+
+        with mock.patch.object(collect_quota.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(collect_quota.time, "sleep", return_value=None), \
+                mock.patch.object(collect_quota, "_first_existing", return_value="ssh.exe"):
+            res = collect_quota.collect(
+                cfg,
+                orca_json=str(FIXTURES / "orca_account_list.json"),
+                agy_json=str(FIXTURES / "agy_usage.json"),
+                state_dir=None,
+            )
+
+        magpie_src = next(s for s in res["sources"] if s["name"] == "magpie.quota")
+        self.assertFalse(magpie_src["ok"])
+        self.assertEqual(magpie_src["error"], "exit_code=255:connection_refused")
+        self.assertEqual(magpie_src["attempts"], 2)
+        self.assertEqual(len(calls), 2, "magpie ssh 只重试一次")
+        self.assertNotIn("privatelab", json.dumps(res, ensure_ascii=False))
+        self.assertTrue(any("magpie quota unavailable" in w for w in res["warnings"]))
+
+
+class PanelFallbackContractTests(unittest.TestCase):
+    """panel/index.html：wb2api 行不再绑死在 gpt-sol 循环内，GPT 失败也有占位行。"""
+
+    PANEL = HERE / "orca-plugin" / "panel" / "index.html"
+
+    def setUp(self):
+        self.html = self.PANEL.read_text(encoding="utf-8")
+
+    def test_post_loop_fallbacks_exist(self):
+        self.assertIn("GPT · 周（拉取失败）", self.html)
+        self.assertIn("magpie.quota 失败", self.html)
+        loop_at = self.html.index("for (const e of entries) {")
+        fallback_at = self.html.index("if (!wb2apiShown && quota?.wb2api && quota.wb2api.enabled !== false)")
+        self.assertGreater(fallback_at, loop_at, "wb2api 兜底渲染必须在 entries 循环之后")
+        self.assertGreater(self.html.index("GPT · 周（拉取失败）"), loop_at, "GPT 失败占位行也必须在循环之后")
+
+    def test_gpt_failure_placeholder_is_guarded_by_magpie_source(self):
+        anchor = self.html.index("GPT · 周（拉取失败）")
+        snippet = self.html[anchor - 700:anchor]
+        self.assertIn("findSource(quota, 'magpie.quota')", snippet)
+        self.assertIn("magpieSrc.ok === false", snippet)
+        self.assertIn("anyGptEntry", snippet)
+        self.assertIn("escText(", self.html)
+
+    def test_in_loop_wb2api_render_is_kept(self):
+        self.assertIn(
+            "e.provider === 'gpt-sol' && e.window === 'weekly' && e.plan === 'pro' && !wb2apiShown", self.html
+        )
+        self.assertIn("renderWb2apiRow(list, wb)", self.html)
+        self.assertIn("function findSource(", self.html)
+
+
+@unittest.skipUnless(shutil.which("node"), "node 不在 PATH 上，跳过状态栏行为测试")
+class StatusBarFailureHintTests(unittest.TestCase):
+    """worker.mjs -> summarizeStatusBar()：magpie.quota 明确失败时报「GPT: 拉取失败」。"""
+
+    WORKER = HERE / "orca-plugin" / "worker.mjs"
+
+    def _summarize(self, state):
+        script = (
+            "import { pathToFileURL } from 'node:url';"
+            "const mod = await import(pathToFileURL(process.argv[1]).href);"
+            "const state = JSON.parse(process.argv[2]);"
+            "console.log(JSON.stringify(mod.summarizeStatusBar(state)));"
+        )
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script, str(self.WORKER), json.dumps(state)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=90,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def _state(self, sources, entries=None):
+        return {
+            "quota": {
+                "generated_at": "2026-12-23T02:21:23Z",
+                "sources": sources,
+                "entries": entries or [],
+            },
+            "config": {"diy": {"quota_fields": {"gpt_pro_weekly_min_remaining_percent": 10}}},
+        }
+
+    def test_magpie_source_failure_reports_fetch_failure(self):
+        bar = self._summarize(
+            self._state([{"name": "magpie.quota", "ok": False, "error": "exit_code=255:hostname_unresolved"}])
+        )
+        self.assertEqual(bar["text"], "GPT: 拉取失败")
+        self.assertEqual(bar["tone"], "warning")
+        self.assertIn("exit_code=255:hostname_unresolved", bar["tooltip"])
+        self.assertLessEqual(len(bar["text"]), 64)
+        self.assertLessEqual(len(bar["tooltip"]), 256)
+
+    def test_magpie_source_ok_without_entries_still_says_pending(self):
+        bar = self._summarize(self._state([{"name": "magpie.quota", "ok": True}]))
+        self.assertEqual(bar["text"], "GPT: 待刷新")
+        self.assertEqual(bar["tone"], "neutral")
+
+    def test_no_sources_at_all_still_says_pending(self):
+        bar = self._summarize(self._state(None))
+        self.assertEqual(bar["text"], "GPT: 待刷新")
+
+    def test_healthy_weekly_entry_keeps_normal_text(self):
+        bar = self._summarize(
+            self._state(
+                [{"name": "magpie.quota", "ok": True}],
+                entries=[{
+                    "provider": "gpt-sol",
+                    "plan": "pro",
+                    "window": "weekly",
+                    "status": "ok",
+                    "active": False,
+                    "remaining_percent": 42,
+                    "reset_at": "2026-12-26T22:21:23Z",
+                }],
+            )
+        )
+        self.assertTrue(bar["text"].startswith("GPT 周42%"), bar["text"])
+        self.assertEqual(bar["tone"], "success")
 
 
 if __name__ == "__main__":

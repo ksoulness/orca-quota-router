@@ -772,6 +772,17 @@
         return Math.round(v).toLocaleString('en-US')
       }
 
+      function escText(v) {
+        return String(v === null || v === undefined ? '' : v).replace(/[&<>"]/g, (c) => (
+          { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]
+        ))
+      }
+
+      function findSource(quota, name) {
+        const sources = Array.isArray(quota?.sources) ? quota.sources : []
+        return sources.find((s) => s && s.name === name) || null
+      }
+
       function renderWb2apiRow(list, wb) {
         const div = document.createElement('div')
         const ok = wb.status === 'ok'
@@ -892,6 +903,29 @@
               wb2apiShown = true
             }
           }
+        }
+
+        // 兜底 1：magpie.quota 整源失败导致本次没有任何 gpt-sol 条目时，渲染明确占位行，
+        // 不让「GPT · 周」整块神秘消失。
+        const magpieSrc = findSource(quota, 'magpie.quota')
+        const anyGptEntry = entries.some((e) => e.provider === 'gpt-sol')
+        if (!anyGptEntry && magpieSrc && magpieSrc.ok === false) {
+          const div = document.createElement('div')
+          div.className = 'quota-item over-limit'
+          div.innerHTML = `
+            <div>
+              <div><strong>GPT · 周（拉取失败）</strong></div>
+              <div class="muted">magpie.quota 失败 · ${escText(magpieSrc.error || 'error')}</div>
+            </div>
+            <div class="quota-pct zero">—</div>
+          `
+          list.appendChild(div)
+        }
+
+        // 兜底 2：wb2api 不再依赖 gpt-sol 条目，GPT 拉取失败也稳定显示积分行。
+        if (!wb2apiShown && quota?.wb2api && quota.wb2api.enabled !== false) {
+          renderWb2apiRow(list, quota.wb2api)
+          wb2apiShown = true
         }
 
         // Config DIY fields

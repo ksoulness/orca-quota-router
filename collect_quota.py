@@ -48,12 +48,65 @@ SNAPSHOT_NAME = "last-quota-snapshot.json"
 
 SSH_FALLBACK = r"C:\Program Files\OpenSSH-Win64\OpenSSH-Win64\ssh.exe"
 
+# ssh 传输层失败（连不上/认证失败）固定返回 255；这类错误才值得退避重试一次。
+SSH_TRANSPORT_EXIT_CODE = 255
+SSH_RETRY_DELAY_SECONDS = 0.8
+
+# ssh stderr -> 白名单短类别。只会输出这里写死的英文串，绝不回显主机名/IP/用户名/密钥。
+_SSH_ERROR_CLASSES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("hostname_unresolved", ("could not resolve hostname", "name or service not known", "no such host is known", "nodename nor servname")),
+    ("connection_refused", ("connection refused",)),
+    ("connection_timed_out", ("connection timed out", "operation timed out")),
+    ("host_key_unverified", ("host key verification failed",)),
+    ("permission_denied", ("permission denied",)),
+    ("network_unreachable", ("network is unreachable", "no route to host")),
+)
+
 
 def _first_existing(*candidates: str | None) -> str | None:
     for c in candidates:
         if c and Path(c).exists():
             return c
     return None
+
+
+def classify_ssh_failure(stderr: str) -> str:
+    """把 ssh 原始 stderr 归一成白名单短类别（脱敏：不含主机名/IP/用户名/密钥）。"""
+    text = (stderr or "").lower()
+    for name, needles in _SSH_ERROR_CLASSES:
+        if any(needle in text for needle in needles):
+            return name
+    return "ssh_failed"
+
+
+def resolve_ssh_config(ssh_config: str | Path | None = None) -> Path | None:
+    """~/.ssh/config 存在则返回（用于显式 -F）。
+
+    部分 Windows 服务 / Electron 子进程环境的 HOME / USERPROFILE 与交互 shell 不同，
+    ssh 找不到 ~/.ssh/config 就会秒退 255，因此这里显式带上。
+    """
+    try:
+        path = Path(ssh_config) if ssh_config else Path.home() / ".ssh" / "config"
+    except Exception:  # noqa: BLE001 - 没有 HOME / USERPROFILE 时 Path.home() 会抛错
+        return None
+    return path if path.is_file() else None
+
+
+def build_ssh_common_argv(
+    ssh: str, connect_timeout: int, *, ssh_config: str | Path | None = None
+) -> list[str]:
+    """ssh 公共前缀参数：[-F ~/.ssh/config] + BatchMode + ConnectTimeout。"""
+    argv = [ssh]
+    cfg = resolve_ssh_config(ssh_config)
+    if cfg is not None:
+        argv.extend(["-F", str(cfg)])
+    argv.extend(["-o", "BatchMode=yes", "-o", f"ConnectTimeout={int(connect_timeout)}"])
+    return argv
+
+
+def _ssh_failure_retryable(status: dict[str, Any]) -> bool:
+    err = str(status.get("error") or "")
+    return err == "timeout" or err.startswith("timeout:") or err.startswith(f"exit_code={SSH_TRANSPORT_EXIT_CODE}")
 
 
 def _parse_json_output(text: str) -> Any:
@@ -71,8 +124,12 @@ def _parse_json_output(text: str) -> Any:
     raise ValueError("no JSON payload found in command stdout")
 
 
-def _run_json(argv: list[str], timeout: float) -> tuple[Any | None, dict[str, Any]]:
-    """Run a read-only command and parse stdout JSON. Never returns raw stderr (PII-safe)."""
+def _run_json(argv: list[str], timeout: float, *, classify_stderr: bool = False) -> tuple[Any | None, dict[str, Any]]:
+    """Run a read-only command and parse stdout JSON. Never returns raw stderr (PII-safe).
+
+    classify_stderr=True 时（只给 ssh 调用用）把传输层失败的 stderr 归一成白名单短类别，
+    追加到 error 字段（如 exit_code=255:hostname_unresolved），方便排障又绝不泄密。
+    """
     t0 = time.monotonic()
     try:
         proc = subprocess.run(
@@ -89,12 +146,26 @@ def _run_json(argv: list[str], timeout: float) -> tuple[Any | None, dict[str, An
         return None, {"ok": False, "error": f"os_error:{type(exc).__name__}", "duration_ms": int((time.monotonic() - t0) * 1000)}
     dur = int((time.monotonic() - t0) * 1000)
     if proc.returncode != 0:
-        return None, {"ok": False, "error": f"exit_code={proc.returncode}", "duration_ms": dur}
+        error = f"exit_code={proc.returncode}"
+        if classify_stderr and proc.returncode == SSH_TRANSPORT_EXIT_CODE:
+            error = f"{error}:{classify_ssh_failure(proc.stderr)}"
+        return None, {"ok": False, "error": error, "duration_ms": dur}
     try:
         data = _parse_json_output(proc.stdout)
     except ValueError:
         return None, {"ok": False, "error": "invalid_json_stdout", "duration_ms": dur}
     return data, {"ok": True, "duration_ms": dur}
+
+
+def _run_ssh_json(argv: list[str], timeout: float) -> tuple[Any | None, dict[str, Any]]:
+    """ssh 版 _run_json：首次 255/超时后退避 0.8s 重试一次，返回结果里带 attempts。"""
+    data, status = _run_json(argv, timeout, classify_stderr=True)
+    attempts = 1
+    if _ssh_failure_retryable(status):
+        time.sleep(max(0.0, float(SSH_RETRY_DELAY_SECONDS)))
+        data, status = _run_json(argv, timeout, classify_stderr=True)
+        attempts = 2
+    return data, {**status, "attempts": attempts}
 
 
 def _fixture_path(offline_dir: str | None, explicit: str | None, name: str) -> str | None:
@@ -134,13 +205,20 @@ print(json.dumps({{
 """
 
 
-def build_wb2api_remote_argv(ssh: str, wb2api_cfg: dict[str, Any], *, use_sudo: bool = True) -> list[str]:
+def build_wb2api_remote_argv(
+    ssh: str,
+    wb2api_cfg: dict[str, Any],
+    *,
+    use_sudo: bool = True,
+    ssh_config: str | Path | None = None,
+) -> list[str]:
     """ssh argv that runs the base64-encoded read-only wb2api aggregator on the gateway host.
 
     The whole remote command is ONE argv string quoted for the remote shell
     (``sudo -n python3 -c "import base64;exec(base64.b64decode('...'))"``) — ssh joins argv with
     spaces and the remote shell would otherwise split ``-c`` from its code. ``sudo -n`` is needed
-    because the wb2api config file is root-owned (0600).
+    because the wb2api config file is root-owned (0600). ``-F ~/.ssh/config`` is added when that file
+    exists (see ``build_ssh_common_argv``) so a service/Electron child without HOME still resolves it.
     """
     script = _WB2API_REMOTE_SCRIPT.format(
         config_path=str(wb2api_cfg.get("config_path") or ""),
@@ -149,15 +227,12 @@ def build_wb2api_remote_argv(ssh: str, wb2api_cfg: dict[str, Any], *, use_sudo: 
     payload = base64.b64encode(script.encode("utf-8")).decode("ascii")
     prefix = "sudo -n " if use_sudo else ""
     remote = f'{prefix}python3 -c "import base64;exec(base64.b64decode(\'{payload}\'))"'
-    return [
+    argv = build_ssh_common_argv(
         ssh,
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        f"ConnectTimeout={int(wb2api_cfg.get('ssh_connect_timeout_seconds', 8))}",
-        str(wb2api_cfg.get("ssh_host") or ""),
-        remote,
-    ]
+        int(wb2api_cfg.get("ssh_connect_timeout_seconds", 8)),
+        ssh_config=ssh_config,
+    )
+    return [*argv, str(wb2api_cfg.get("ssh_host") or ""), remote]
 
 
 def _load_json_object(path: Path) -> dict[str, Any] | None:
@@ -351,15 +426,11 @@ def collect(
             return None, {"name": "magpie.quota", "ok": False, "error": "ssh_cli_not_found"}
         sol_cfg = config["sol"]
         argv = [
-            ssh,
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            f"ConnectTimeout={int(sol_cfg.get('ssh_connect_timeout_seconds', 8))}",
+            *build_ssh_common_argv(ssh, int(sol_cfg.get("ssh_connect_timeout_seconds", 8))),
             str(sol_cfg["ssh_host"]),
             str(sol_cfg["quota_command"]),
         ]
-        data, st = _run_json(argv, timeout)
+        data, st = _run_ssh_json(argv, timeout)
         return data, {
             "name": "magpie.quota",
             "command": f"ssh {sol_cfg['ssh_host']} \"{sol_cfg['quota_command']}\"",
@@ -378,11 +449,11 @@ def collect(
         if not ssh:
             return None, {"name": "wb2api.overview", "ok": False, "error": "ssh_cli_not_found"}
         argv = build_wb2api_remote_argv(ssh, wb2api_cfg)
-        data, st = _run_json(argv, timeout)
+        data, st = _run_ssh_json(argv, timeout)
         if not st.get("ok"):
             # sudo -n 不可用时退回无 sudo（配置可读的主机）
             plain = build_wb2api_remote_argv(ssh, wb2api_cfg, use_sudo=False)
-            data2, st2 = _run_json(plain, timeout)
+            data2, st2 = _run_ssh_json(plain, timeout)
             if st2.get("ok"):
                 data, st = data2, st2
         return data, {

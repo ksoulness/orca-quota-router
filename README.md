@@ -291,6 +291,8 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
 
 - `config.json -> wb2api`（`enabled` / `ssh_host` / `ssh_connect_timeout_seconds` / `config_path` / `overview_url`）；`collect_quota.py` 在启用且 `ssh_host` 非空时把 wb2api 采集并进线程池，并行跑 `ssh … sudo -n python3 -c <base64 聚合脚本>`（远端读 `config_path` 的 `api_key` → 调 `overview_url` → **只回传脱敏汇总数字**，绝不回传 `api_key`/`nickname`/`uid`），`quota_router.summarize_wb2api_overview()` 纯聚合 `credits_remaining / credits_total / remaining_percent / total_accounts / healthy_accounts / cooling_accounts / disabled_accounts / sticky_sessions`（禁用账号不计入），写进 `unified-quota-live.json` 顶层 `wb2api`；未启用 / 失败绝不影响 Gemini·GPT 路由决策。
 - 插件面板在 `GPT · 周` 行正下方新增同风格 `wb2api · 积分` 行（副标题 `可用 36/43 · 冷却 5 · 禁用 2（不含已禁用）`，右侧 `23,532 / 111,956` + 百分比，`< 15%` 警告色），未启用时不占版面。
+- ssh 源加固：`collect_quota.py` 调 `ssh` 时若 `~/.ssh/config` 存在就显式带 `-F`（部分 Windows 服务 / Electron 子进程环境下 HOME 与交互 shell 不同，找不到 config 会秒退 255）；`magpie.quota` 与 `wb2api.overview` 首次 `exit_code=255` 或超时后隔 `0.8s` 自动重试一次（源记录多一个 `attempts`）；ssh 传输层失败时把 stderr 归一成白名单短类别追加进 `error`（`hostname_unresolved` / `connection_refused` / `connection_timed_out` / `permission_denied` / `network_unreachable` / `host_key_unverified` / `ssh_failed`），绝不回显主机名 / IP / 用户名 / 密钥。
+- 面板占位兜底：`wb2api · 积分` 行不再绑死在 `gpt-sol` 条目上——`entries` 循环结束后仍有兜底渲染；`magpie.quota` 明确失败且本轮没有 gpt-sol 条目时渲染 `GPT · 周（拉取失败）` 占位行（副标题显示错误类别，如 `magpie.quota 失败 · exit_code=255:hostname_unresolved`）。状态栏同步区分 `GPT: 拉取失败`（warning，tooltip 带错误原因）与 `GPT: 待刷新`，不再笼统误报。
 - 顺修 `GPT 距重置 —`：`decide_route()` 在 Neon 命中/冲刺分支里也把「有读数的 Sol 候选里最优一条」传给 `_dynamic_summary()`，`dynamic_budget['gpt-sol']` 的 `hours_to_reset` / `effective_reset_at` 不再为空。
 
 ---

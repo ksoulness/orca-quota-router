@@ -53,7 +53,10 @@ function cleanError(err) {
   const stderr = typeof err.stderr === 'string' ? err.stderr.trim() : ''
   const stdout = typeof err.stdout === 'string' ? err.stdout.trim() : ''
   const msg = stderr || err.message || stdout || String(err)
-  return msg.slice(0, 400)
+  // Python tracebacks put the real exception on their LAST line; a plain head
+  // slice hides it. Keep a short head for context plus the tail for the cause.
+  if (msg.length <= 800) return msg
+  return `${msg.slice(0, 200)}\n...\n${msg.slice(-590)}`
 }
 
 async function runPython(scriptName, args = [], timeoutMs = 180_000) {
@@ -128,7 +131,12 @@ function formatShortTime(iso) {
   return `${mm}-${dd} ${hh}:${mi}`
 }
 
-function summarizeStatusBar(state) {
+function quotaSource(state, name) {
+  const sources = Array.isArray(state?.quota?.sources) ? state.quota.sources : []
+  return sources.find((s) => s && s.name === name) || null
+}
+
+export function summarizeStatusBar(state) {
   const entries = Array.isArray(state?.quota?.entries) ? state.quota.entries : []
   const qf = state?.config?.diy?.quota_fields || {}
   const rp = state?.config?.routing_policy || {}
@@ -155,6 +163,17 @@ function summarizeStatusBar(state) {
     : ''
 
   if (!solWeekly || solWeekly.remaining_percent == null) {
+    const magpieSrc = quotaSource(state, 'magpie.quota')
+    if (magpieSrc && magpieSrc.ok === false) {
+      // magpie.quota 明确失败（exit_code=255:xxx 之类）：报失败而不是笼统的「待刷新」。
+      const reason = String(magpieSrc.error || 'error')
+      const failText = sprintActive ? `⚡冲刺${sprintProvider} · GPT: 拉取失败` : 'GPT: 拉取失败'
+      return {
+        text: failText.slice(0, 64),
+        tone: 'warning',
+        tooltip: `Magpie GPT 额度拉取失败（${reason}）· 点面板「刷新额度」重试${budgetPart}`.slice(0, 256)
+      }
+    }
     return {
       text: sprintActive ? `⚡冲刺${sprintProvider} · GPT 待刷新` : 'GPT: 待刷新',
       tone: 'neutral',
