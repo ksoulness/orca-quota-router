@@ -34,6 +34,8 @@ FAILURE_RE = re.compile(
     r"gemini-4-neon-high|"
     r"model metadata.*not found|模型.*不可用|"
     r"unknown model option|"
+    r"failed to construct executor|"
+    r"unknown model key\s+MODEL_PLACEHOLDER_[A-Za-z0-9_]+|"
     r"DeepSeek Harness couldn't start|"
     r"ENOENT:\s*no such file|"
     r"code\\?\"?\s*:\s*6004\b|"
@@ -44,9 +46,26 @@ FAILURE_RE = re.compile(
 
 # Direct system/runtime error prefixes that ALWAYS indicate a true failure regardless of prose.
 HARD_SYSTEM_ERROR_RE = re.compile(
-    r"^\s*(?:\[error\]|error:|ENOENT:|DeepSeek Harness couldn't start|Antigravity 无法连接|You'?ve hit your usage limit)",
+    r"^\s*(?:\[error\]|error:|ENOENT:|DeepSeek Harness couldn't start|Antigravity 无法连接|You'?ve hit your usage limit|"
+    # Antigravity Cloud Code 瞬时 503：AGY 把它写成一条普通 assistant 消息，Orca 记为
+    # `completed (error: null)` 且不生成 `kind == "error"`，此前 30m 巡查连续漏报。
+    r"(?:⚠\s*)?failed to construct executor\b|"
+    r"(?:⚠\s*)?unknown model key\s+MODEL_PLACEHOLDER_[A-Za-z0-9_]+)",
     re.IGNORECASE,
 )
+
+# Antigravity Cloud Code 瞬时 503 的固定特征串（AGY 原样写进一条普通 assistant 消息）：
+# `⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found`
+AGY_CONSTRUCT_EXECUTOR_RE = re.compile(r"failed to construct executor", re.IGNORECASE)
+AGY_UNKNOWN_MODEL_KEY_RE = re.compile(r"unknown model key|MODEL_PLACEHOLDER_", re.IGNORECASE)
+
+
+def is_agy_transient_model_key_error(text: str) -> bool:
+    """True when ``text`` carries the AGY Cloud Code transient-503 signature."""
+    raw = str(text or "")
+    if not AGY_CONSTRUCT_EXECUTOR_RE.search(raw):
+        return False
+    return bool(AGY_UNKNOWN_MODEL_KEY_RE.search(raw))
 
 # Phrases indicating the assistant turn itself finished cleanly and only discussed an incident/quota in prose.
 COMPLETED_REPORT_RE = re.compile(
@@ -160,6 +179,11 @@ def is_real_failure_chat(
             return True
         if COMPLETED_REPORT_RE.search(said):
             return False
+        if AGY_UNKNOWN_MODEL_KEY_RE.search(said):
+            # AGY 瞬时 503 特征串只认「正文以硬系统错误开头」（即上面的 HARD_SYSTEM_ERROR_RE）；
+            # 汇报/复盘正文里顺带提及 unknown model key / MODEL_PLACEHOLDER_* 时，
+            # 即使没带 已修复 / — 执行端： 之类的关键词，也绝不误报。
+            return False
         return bool(FAILURE_RE.search(said))
 
     # Empty lastSaid: only flag when lastAsked is an actual Orca failure notice, never normal instructions.
@@ -190,6 +214,12 @@ def analyze_tail_entries(entries: list[Any] | None, state: str | None = None) ->
 
     * ``kind == "error"`` (with text) -> real trailing failure, unless ``state == "working"``
       (the chat is retrying right now, so never interrupt it);
+    * ``kind == "message"`` + ``role == "assistant"`` whose text starts with a hard system error
+      (``HARD_SYSTEM_ERROR_RE``, e.g. AGY ``⚠ failed to construct executor: unknown model key
+      MODEL_PLACEHOLDER_M532``) and does NOT read like a completed report -> also a trailing
+      failure (``error_source = "trailing_hard_error_message"``): AGY writes its transient 503
+      into a plain assistant message, so Orca marks the turn ``completed (error: null)`` and never
+      emits a ``kind == "error"`` entry;
     * ``kind == "message"`` + ``role == "assistant"`` with text -> clean successful reply, stop:
       a user follow-up such as 「继续」 only proves recovery once an assistant reply exists;
     * ``kind == "message"`` + ``role == "user"`` / ``system`` -> keep walking back;
@@ -206,17 +236,37 @@ def analyze_tail_entries(entries: list[Any] | None, state: str | None = None) ->
             continue
         if kind == "error":
             snippet = text[:TAIL_SNIPPET_CHARS]
-            return {
+            result = {
                 "trailing_error": True,
                 "retrying": state_l == "working",
                 "state": state_l or None,
                 "error_text": snippet,
                 "snippet": snippet,
+                "error_source": "trailing_error_entry",
             }
+            if is_agy_transient_model_key_error(text):
+                result["failure_subtype"] = "agy_transient_model_key"
+            return result
         if kind == "message":
             if not text:
                 continue
             if role == "assistant":
+                # AGY 瞬时 503 会写成一条普通 assistant 消息（Orca 记 completed，不生成 kind=error）。
+                # 只有「正文直接以硬系统错误开头」才算尾部失败；Alpha Home 之类复盘/汇报正文
+                # 引用该字符串（含 已修复 / — 执行端： 等 COMPLETED_REPORT_RE）绝不误报。
+                if HARD_SYSTEM_ERROR_RE.search(text) and not COMPLETED_REPORT_RE.search(text):
+                    snippet = text[:TAIL_SNIPPET_CHARS]
+                    result = {
+                        "trailing_error": True,
+                        "retrying": state_l == "working",
+                        "state": state_l or None,
+                        "error_text": snippet,
+                        "snippet": snippet,
+                        "error_source": "trailing_hard_error_message",
+                    }
+                    if is_agy_transient_model_key_error(text):
+                        result["failure_subtype"] = "agy_transient_model_key"
+                    return result
                 break
             continue
     return {
@@ -225,6 +275,8 @@ def analyze_tail_entries(entries: list[Any] | None, state: str | None = None) ->
         "state": state_l or None,
         "error_text": None,
         "snippet": None,
+        "error_source": None,
+        "failure_subtype": None,
     }
 
 
@@ -238,6 +290,9 @@ def _empty_tail_result(chat_id: str) -> dict[str, Any]:
         "retrying": False,
         "snippet": None,
         "error_text": None,
+        "error_source": None,
+        "failure_subtype": None,
+        "last_activity_at": None,
         "entries_seen": 0,
     }
 
@@ -268,6 +323,8 @@ def check_trailing_error(
         result["chat_id"] = sid
         result["cached"] = True
         result.setdefault("entries_seen", 0)
+        result.setdefault("error_source", None)
+        result.setdefault("failure_subtype", None)
         return result
 
     read = reader or read_agent_tail
@@ -286,6 +343,7 @@ def check_trailing_error(
         "checked": True,
         "cached": False,
         "entries_seen": len(entries),
+        "last_activity_at": last_activity_at,
         **analyze_tail_entries(entries, state),
     }
     if cache is not None:
@@ -297,6 +355,8 @@ def check_trailing_error(
             "retrying": result["retrying"],
             "snippet": result["snippet"],
             "error_text": result["error_text"],
+            "error_source": result.get("error_source"),
+            "failure_subtype": result.get("failure_subtype"),
             "entries_seen": result["entries_seen"],
             "checked_at": int(time.time() * 1000),
         }
@@ -445,10 +505,13 @@ def scan(
                     "chat_id": chat_id,
                     "title": title,
                     "snippet": snippet,
+                    "last_activity_at": chat.get("lastActivityAt"),
                 }
+                if is_agy_transient_model_key_error(snippet):
+                    item["failure_subtype"] = "agy_transient_model_key"
                 if chat_id:
                     item["rescue_command"] = (
-                        f"python <QUOTA_ROUTER_DIR>\\switch_chat.py rescue --session {chat_id}"
+                        f"python E:\\Code\\Ops\\tools\\quota-router\\switch_chat.py rescue --session {chat_id}"
                     )
                     if inspect_models and cli_info and cli_info.get("available"):
                         try:
@@ -511,9 +574,13 @@ def scan(
             trailing_failures += 1
             existing = flagged_by_chat.get(sid)
             if existing is not None:
-                existing["error_source"] = "trailing_error_entry"
+                existing["error_source"] = res.get("error_source") or "trailing_error_entry"
                 existing["snippet"] = res.get("snippet") or existing.get("snippet") or ""
                 existing["tail_state"] = res.get("state")
+                if res.get("failure_subtype"):
+                    existing["failure_subtype"] = res["failure_subtype"]
+                if res.get("last_activity_at") is not None:
+                    existing.setdefault("last_activity_at", res.get("last_activity_at"))
                 continue
             chat = chat_by_id.get(sid) or {}
             title = chat.get("title") or ""
@@ -523,11 +590,14 @@ def scan(
                 "chat_id": sid,
                 "title": title,
                 "snippet": res.get("snippet") or "",
-                "error_source": "trailing_error_entry",
+                "error_source": res.get("error_source") or "trailing_error_entry",
                 "tail_state": res.get("state"),
+                "last_activity_at": res.get("last_activity_at"),
             }
+            if res.get("failure_subtype"):
+                item["failure_subtype"] = res["failure_subtype"]
             item["rescue_command"] = (
-                f"python <QUOTA_ROUTER_DIR>\\switch_chat.py rescue --session {sid}"
+                f"python E:\\Code\\Ops\\tools\\quota-router\\switch_chat.py rescue --session {sid}"
             )
             if inspect_models and cli_info and cli_info.get("available"):
                 try:
@@ -592,7 +662,7 @@ def scan(
                         "title": "Home",
                         "messages": row["home"].get("messages"),
                         "chars": row["home"].get("chars"),
-                        "nudge_command": f'python <QUOTA_ROUTER_DIR>\\rollover_analysis.py nudge --bot "{bot_name}" --layer home',
+                        "nudge_command": f'python E:\\Code\\Ops\\tools\\quota-router\\rollover_analysis.py nudge --bot "{bot_name}" --layer home',
                     }
                 )
             if row["analysis"].get("level") == "rollover":
@@ -604,7 +674,7 @@ def scan(
                         "title": row["analysis"].get("title") or "0.🧭主控：分析与规划",
                         "messages": row["analysis"].get("messages"),
                         "chars": row["analysis"].get("chars"),
-                        "nudge_command": f'python <QUOTA_ROUTER_DIR>\\rollover_analysis.py nudge --bot "{bot_name}" --layer analysis',
+                        "nudge_command": f'python E:\\Code\\Ops\\tools\\quota-router\\rollover_analysis.py nudge --bot "{bot_name}" --layer analysis',
                     }
                 )
 
@@ -624,7 +694,14 @@ def scan(
                 item["kind"] == "model_or_quota_failure" for item in issues
             ),
             "trailing_error_failures": sum(
-                item.get("error_source") == "trailing_error_entry" for item in issues
+                item.get("error_source") in {"trailing_error_entry", "trailing_hard_error_message"}
+                for item in issues
+            ),
+            "trailing_hard_error_message_failures": sum(
+                item.get("error_source") == "trailing_hard_error_message" for item in issues
+            ),
+            "agy_transient_model_key_failures": sum(
+                item.get("failure_subtype") == "agy_transient_model_key" for item in issues
             ),
             "trailing_error_retrying": len((tail_check or {}).get("retrying") or []),
             "active_neon_candidates": sum(

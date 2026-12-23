@@ -112,6 +112,7 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 
 ## 7. `1.🛡️` 30m 巡查兜底（v3.1）
 
+- **Antigravity Cloud Code 瞬时 503（`unknown model key MODEL_PLACEHOLDER_*`）两级轻兜底**：AGY 把 503 写成普通 `assistant` 消息（`⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found`），Orca 记 `completed (error: null)` 不生成 `kind == "error"`；`supervise_bots.py` 用 `HARD_SYSTEM_ERROR_RE` / `FAILURE_RE` / `is_agy_transient_model_key_error()` 精准识别，尾部实读命中给出 `error_source = "trailing_hard_error_message"` + `failure_subtype = "agy_transient_model_key"`（复盘/汇报正文引用该字符串绝不误报）。巡查两级处置：**第 1 级**（聊天空闲 + `agy.usage` `ok == True` + 距上次活动 `>= 120s` + 2h 内未轻试 + 无 `<= 30m` 正点定时冲突）→ `auto_retryable`，`execute` 原位 `orca agent send` 轻推 1 次并写 `agy_503_retries` 冷却（每聊每 2h 至多 1 次），结果在 `retried`；**第 2 级**（轻试已用过仍再败 / `agy.usage` 仍失败）→ `gpt-sol` 可用（高于动态底线且 `5h > 2%`）则 `auto_switchable` 原地切 `sol`，不可用则 `agy_503_no_fallback` 进 `needs_owner_items` 请主人拍板；绑定启用定时任务的聊天 `nextRunAt <= 30m` 一律跳过补推记 `skipped_soon_automation_retry`；**绝不切 AGY 账号**。
 - `auto_patrol_rescue.py precheck`：真正全绿才返回 exit 1（0 Token 跳过）；有可行动项返回 exit 0；**脚本自身崩溃（顶层 try/except）写 `out/patrol-precheck-error.json` 并返回 exit 0**，唤醒巡查建 `Needs you`，绝不伪装全绿。
 - 规则内自动处理：原地切模型、清过期失败队列、精确时间直接重置冲刺切空闲固定分析聊、未给具体时间重置推送 `needs_owner_items`、周余量突增清救援冷却。
 - **换卷健康兜底（只读本地状态文件，0 额外开销）**：`out/auto-rollover-state.json` 超过 6h 未更新 → `auto_rollover_stalled`；自动化固定子聊超硬线 → `automation_chat_needs_migration`。

@@ -356,6 +356,148 @@ class SuperviseBotsTests(unittest.TestCase):
         self.assertEqual(sorted(res), ["live"])
         self.assertEqual(calls, ["live"])
 
+    # ---- Antigravity Cloud Code 瞬时 503（unknown model key MODEL_PLACEHOLDER_*）------------
+
+    AGY_503 = "⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found"
+
+    def test_agy_503_assistant_message_tail_is_detected_with_subtype(self):
+        now_ms = int(time.time() * 1000)
+        result = _scan(
+            {
+                "Alpha": [
+                    {
+                        "id": "agy-tail",
+                        "title": "Home",
+                        "lastActivityAt": now_ms,
+                        "lastAsked": "继续",
+                        # lastSaid 仍是上一条成功回复（带 — 执行端： -> COMPLETED_REPORT_RE），
+                        # Orca 记 completed (error: null) 且不生成 kind == "error"，只能靠尾部实读捞。
+                        "lastSaid": "老大，研究主控上报的两件事已处理完并实测通过。— 执行端：Alpha",
+                    }
+                ]
+            },
+            tails={
+                "agy-tail": {
+                    "state": "done",
+                    "entries": [
+                        {"kind": "message", "role": "user", "text": "继续"},
+                        {"kind": "message", "role": "assistant", "text": self.AGY_503},
+                    ],
+                }
+            },
+        )
+        self.assertEqual(result["summary"]["model_or_quota_failures"], 1)
+        self.assertEqual(result["summary"]["trailing_hard_error_message_failures"], 1)
+        self.assertEqual(result["summary"]["agy_transient_model_key_failures"], 1)
+        item = result["issues"][0]
+        self.assertEqual(item["chat_id"], "agy-tail")
+        self.assertEqual(item["error_source"], "trailing_hard_error_message")
+        self.assertEqual(item["failure_subtype"], "agy_transient_model_key")
+        self.assertIn("failed to construct executor", item["snippet"])
+        self.assertEqual(item["last_activity_at"], now_ms, "必须保留 last_activity_at 供 2 分钟最小间隔判断")
+
+    def test_agy_503_last_said_message_is_a_hard_system_error(self):
+        now_ms = int(time.time() * 1000)
+        chat = {"id": "x", "lastActivityAt": now_ms, "lastAsked": "继续", "lastSaid": self.AGY_503}
+        self.assertTrue(supervise_bots.is_real_failure_chat(chat, now_ms=now_ms))
+        self.assertTrue(supervise_bots.is_agy_transient_model_key_error(self.AGY_503))
+        self.assertIsNotNone(supervise_bots.HARD_SYSTEM_ERROR_RE.search(self.AGY_503))
+        self.assertIsNotNone(supervise_bots.FAILURE_RE.search(self.AGY_503))
+        self.assertIsNotNone(
+            supervise_bots.HARD_SYSTEM_ERROR_RE.search(
+                "unknown model key MODEL_PLACEHOLDER_M532: model not found"
+            )
+        )
+        self.assertIsNotNone(supervise_bots.HARD_SYSTEM_ERROR_RE.search("failed to construct executor: boom"))
+        self.assertFalse(supervise_bots.is_agy_transient_model_key_error("503 UNAVAILABLE 瞬时抖动"))
+
+    def test_report_prose_quoting_model_placeholder_never_false_positives(self):
+        now_ms = int(time.time() * 1000)
+        prose = (
+            "老大，Antigravity Cloud Code 瞬时 503 已修复并验真：AGY 把 `⚠ failed to construct executor: "
+            "unknown model key MODEL_PLACEHOLDER_M532: model not found` 写成了一条普通 assistant 消息，"
+            "非真实故障，已恢复。— 执行端：Alpha"
+        )
+        chat = {"id": "prose", "lastActivityAt": now_ms, "lastAsked": "继续", "lastSaid": prose}
+        self.assertFalse(supervise_bots.is_real_failure_chat(chat, now_ms=now_ms))
+        result = _scan(
+            {
+                "Alpha": [
+                    {
+                        "id": "prose",
+                        "title": "Home",
+                        "lastActivityAt": now_ms,
+                        "lastAsked": "继续",
+                        "lastSaid": prose,
+                    }
+                ]
+            },
+            tails={
+                "prose": {
+                    "state": "done",
+                    "entries": [{"kind": "message", "role": "assistant", "text": prose}],
+                }
+            },
+        )
+        self.assertEqual(result["summary"]["model_or_quota_failures"], 0, "汇报正文引用 MODEL_PLACEHOLDER_* 绝不误报")
+        self.assertEqual(result["summary"]["agy_transient_model_key_failures"], 0)
+
+    def test_report_mentioning_placeholder_without_completed_keywords_is_not_flagged(self):
+        """真实误报回归：Alpha Home 汇报正文写「检查时漏掉了错误：Antigravity 503 被写成普通
+        assistant message『unknown model key MODEL_PLACEHOLDER_M532』」，既不以硬错误开头，
+        也没带 已修复 / — 执行端： 这类关键词 -> 只靠正文提及绝不能判失败。"""
+        now_ms = int(time.time() * 1000)
+        prose = (
+            "老大，`0.🧭主控` 已给出检查盲区的根因和应急方案，我已按权限继续流转： "
+            "- **检查时漏掉了错误**：Antigravity 503 被写成普通 assistant message"
+            "「unknown model key MODEL_PLACEHOLDER_M532」，Orca 记为 completed (error: null)，"
+            "supervise_bots 的 HARD_SYSTEM_ERROR_RE 与 FAILURE_RE 都没覆盖"
+        )
+        self.assertFalse(
+            supervise_bots.is_real_failure_chat(
+                {"id": "p", "lastActivityAt": now_ms, "lastAsked": "继续", "lastSaid": prose},
+                now_ms=now_ms,
+            )
+        )
+        result = _scan(
+            {
+                "Alpha": [
+                    {
+                        "id": "p",
+                        "title": "Home",
+                        "lastActivityAt": now_ms,
+                        "lastAsked": "继续",
+                        "lastSaid": prose,
+                    }
+                ]
+            },
+            tails={
+                "p": {
+                    "state": "done",
+                    "entries": [{"kind": "message", "role": "assistant", "text": prose}],
+                }
+            },
+        )
+        self.assertEqual(result["summary"]["model_or_quota_failures"], 0)
+        self.assertEqual(result["summary"]["agy_transient_model_key_failures"], 0)
+
+    def test_analyze_tail_entries_flags_hard_error_assistant_message_only(self):
+        entries = [
+            {"kind": "message", "role": "user", "text": "继续"},
+            {"kind": "message", "role": "assistant", "text": self.AGY_503},
+        ]
+        verdict = supervise_bots.analyze_tail_entries(entries, "done")
+        self.assertTrue(verdict["trailing_error"])
+        self.assertEqual(verdict["error_source"], "trailing_hard_error_message")
+        self.assertEqual(verdict["failure_subtype"], "agy_transient_model_key")
+        clean = supervise_bots.analyze_tail_entries(
+            [{"kind": "message", "role": "assistant", "text": "已就绪，继续未完成事项。— 执行端：Alpha"}],
+            "done",
+        )
+        self.assertFalse(clean["trailing_error"])
+        self.assertIsNone(clean["error_source"])
+        self.assertIsNone(clean["failure_subtype"])
+
 
 if __name__ == "__main__":
     unittest.main()

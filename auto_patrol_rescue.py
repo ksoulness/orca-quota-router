@@ -37,6 +37,15 @@ ROLLOVER_STATE_PATH = OUT_DIR / "auto-rollover-state.json"
 ROLLOVER_STALL_HOURS = 6.0
 COOLDOWN_HOURS = 2.0
 
+
+# ---- Antigravity Cloud Code 瞬时 503（unknown model key）通用两级轻兜底 --------------------
+AGY_503_RETRY_COOLDOWN_HOURS = 2.0
+AGY_503_MIN_ACTIVITY_SECONDS = 120.0
+AUTOMATION_RETRY_GATE_SECONDS = 1800.0
+AGY_503_RETRY_PROMPT = (
+    "上一轮因 Antigravity Cloud Code 瞬时 503（unknown model key）中断，现服务已恢复，请承接上一条待办继续执行。"
+)
+
 PROVIDER_FAMILY = {"gemini-neon": "gemini", "gpt-sol": "gpt"}
 PRESET_FAMILY = {"neon": "gemini", "sol": "gpt"}
 
@@ -150,6 +159,145 @@ def _owner_payload(val: Any) -> list[dict[str, Any]]:
     return [row for row in (val or []) if isinstance(row, dict)]
 
 
+def agy_usage_ok(quota: dict[str, Any]) -> bool:
+    """本轮采集里 ``agy.usage`` 数据源是否健康（``ok == True``）。"""
+    for src in quota.get("sources") or []:
+        if isinstance(src, dict) and str(src.get("name") or "") == "agy.usage":
+            return bool(src.get("ok"))
+    return False
+
+
+def agy_503_retry_recent(state: dict[str, Any], session_id: str, now: datetime | None = None) -> bool:
+    """该聊是否在最近 2 小时内已做过一次 AGY 503 原地轻试（每聊每 2h 至多 1 次）。"""
+    rec = (state.get("agy_503_retries") or {}).get(session_id)
+    if not isinstance(rec, dict) or not rec.get("at"):
+        return False
+    try:
+        prev = datetime.fromisoformat(str(rec["at"]).replace("Z", "+00:00"))
+    except Exception:
+        return False
+    return ((now or utc_now()) - prev) < timedelta(hours=AGY_503_RETRY_COOLDOWN_HOURS)
+
+
+def record_agy_503_retry(
+    state: dict[str, Any],
+    session_id: str,
+    *,
+    now: datetime | None = None,
+    action: str = "in_place_retry",
+) -> None:
+    """把本次原地轻试写进 ``<state> -> agy_503_retries[session_id]``（含 24h 历史）。"""
+    ref = now or utc_now()
+    iso = ref.strftime("%Y-%m-%dT%H:%M:%SZ")
+    retries = state.setdefault("agy_503_retries", {})
+    prev = retries.get(session_id) if isinstance(retries.get(session_id), dict) else {}
+    history = prev.get("history_24h") if isinstance(prev.get("history_24h"), list) else []
+    kept = []
+    for ts in history:
+        try:
+            dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            if (ref - dt) < timedelta(hours=24):
+                kept.append(ts)
+        except Exception:
+            pass
+    kept.append(iso)
+    retries[session_id] = {"at": iso, "action": action, "history_24h": kept}
+
+
+def _load_automations() -> list[dict[str, Any]]:
+    """``orca automations list --json`` -> list；任何异常都平滑返回空列表。"""
+    try:
+        payload = _run_json([resolve_orca_bin(), "automations", "list", "--json"], timeout=30)
+    except Exception:
+        return []
+    result = payload.get("result") if isinstance(payload, dict) else None
+    if isinstance(result, dict):
+        autos = result.get("automations")
+    else:
+        autos = result
+    if not isinstance(autos, list):
+        return []
+    return [a for a in autos if isinstance(a, dict)]
+
+
+def automation_binding_next_run_seconds(
+    automations: list[dict[str, Any]] | None,
+    session_id: str,
+    now: datetime | None = None,
+) -> float | None:
+    """该 ``session_id`` 绑定的启用定时任务距今最近的 ``nextRunAt`` 秒数（已过期/未绑定 -> None）。"""
+    ref = now or utc_now()
+    ref_ms = ref.timestamp() * 1000.0
+    best: float | None = None
+    for auto in automations or []:
+        if not isinstance(auto, dict) or not auto.get("enabled"):
+            continue
+        bot_meta = auto.get("bot") if isinstance(auto.get("bot"), dict) else {}
+        chat = bot_meta.get("chat") if isinstance(bot_meta.get("chat"), dict) else {}
+        sid = str(chat.get("sessionId") or "").strip()
+        if not sid or sid != session_id:
+            continue
+        nxt = auto.get("nextRunAt")
+        if isinstance(nxt, (int, float)) and float(nxt) > ref_ms:
+            delta = (float(nxt) - ref_ms) / 1000.0
+            best = delta if best is None else min(best, delta)
+    return best
+
+
+def seconds_since_timestamp(ts_ms: Any, now: datetime | None = None) -> float | None:
+    """毫秒时间戳距 ``now`` 的秒数；缺失/非法返回 None（调用方按「放行」处理）。"""
+    if not isinstance(ts_ms, (int, float)):
+        return None
+    ref_ms = (now or utc_now()).timestamp() * 1000.0
+    return max(0.0, (ref_ms - float(ts_ms)) / 1000.0)
+
+
+def gpt_sol_available(quota: dict[str, Any], config: dict[str, Any]) -> bool:
+    """GPT Pro（``gpt-sol``）当前是否可切用：周余量高于动态底线且 ``5h > 2%``。"""
+    entries = quota.get("entries") or []
+    rp = config.get("routing_policy") or {}
+    qf = (config.get("diy") or {}).get("quota_fields") or {}
+    h5_min = float(rp.get("short_window_min_remaining_percent", 2.0))
+    weekly = next(
+        (
+            e
+            for e in entries
+            if e.get("provider") == "gpt-sol" and e.get("window") == "weekly" and e.get("plan") == "pro"
+        ),
+        None,
+    )
+    five_h = next(
+        (
+            e
+            for e in entries
+            if e.get("provider") == "gpt-sol"
+            and e.get("window") == "5h"
+            and e.get("plan") == "pro"
+            and e.get("status") == "ok"
+        ),
+        None,
+    )
+    if weekly is None or weekly.get("remaining_percent") is None:
+        return False
+    floor: Any = None
+    dyn = ((quota.get("routing") or {}).get("dynamic_budget") or {}).get("gpt-sol")
+    if isinstance(dyn, dict):
+        floor = dyn.get("dynamic_floor")
+    if floor is None:
+        floor = qf.get("gpt_pro_weekly_min_remaining_percent", 10.0)
+    if float(weekly["remaining_percent"]) <= float(floor):
+        return False
+    if five_h is not None and five_h.get("remaining_percent") is not None:
+        if float(five_h["remaining_percent"]) <= h5_min:
+            return False
+    return True
+
+
+def _orca_agent_send(session_id: str, text: str) -> dict[str, Any]:
+    """原地给该聊发一条消息（不切模型、不切账号）。"""
+    return _run_json([resolve_orca_bin(), "agent", "send", session_id, text, "--json"], timeout=60)
+
+
 def classify_patrol(
     *,
     quota: dict[str, Any],
@@ -160,6 +308,7 @@ def classify_patrol(
     config: dict[str, Any],
     now: datetime | None = None,
     reset_signals: Any = None,
+    automations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Classify all detected issues into auto_switchable, auto_clearable_queues, and needs_owner_items."""
     ref = now or utc_now()
@@ -179,6 +328,8 @@ def classify_patrol(
 
     by_sid = {c["session_id"]: c for c in (model_chats.get("chats") or [])}
     auto_switchable: list[dict[str, Any]] = []
+    auto_retryable: list[dict[str, Any]] = []
+    skipped_soon_automation_retry: list[dict[str, Any]] = []
     auto_clearable_queues: list[dict[str, Any]] = []
     needs_owner_items: list[dict[str, Any]] = []
     seen_sids: set[str] = set()
@@ -229,6 +380,98 @@ def classify_patrol(
                 "reason": f"受保护/主人指定模型出错，禁止自动改切：{snippet[:140]}",
                 **issue_extra,
             })
+            continue
+
+        # ---- Antigravity Cloud Code 瞬时 503（unknown model key）通用两级轻兜底 --------------
+        if (
+            str(issue.get("failure_subtype") or "") == "agy_transient_model_key"
+            or supervise_bots.is_agy_transient_model_key_error(snippet)
+        ):
+            agy_ok = agy_usage_ok(quota)
+            autos = automations if automations is not None else _load_automations()
+            automation_delta = automation_binding_next_run_seconds(autos, sid, ref)
+            retried_before = agy_503_retry_recent(state, sid, ref)
+            busy = bool((chat or {}).get("busy"))
+            last_at = issue.get("last_activity_at")
+            if last_at is None:
+                last_at = (chat or {}).get("updated_at")
+            idle_seconds = seconds_since_timestamp(last_at, ref)
+            agy_extra: dict[str, Any] = dict(issue_extra)
+            agy_extra["failure_subtype"] = "agy_transient_model_key"
+
+            if automation_delta is not None and automation_delta <= AUTOMATION_RETRY_GATE_SECONDS:
+                # 通用自动化防重推门控：该聊绑定的启用定时任务 <=30m 内就要正点触发，
+                # 绝不刚推完马上撞正点定时双跑（既覆盖 Alpha 1.🧠 的 :45 窗又全服通用）。
+                skipped_soon_automation_retry.append({
+                    "bot": bot,
+                    "session_id": sid,
+                    "title": title,
+                    "next_run_in_seconds": round(automation_delta, 1),
+                    "reason": (
+                        f"AGY 瞬时 503 但该聊绑定的启用定时任务距下次触发仅 {round(automation_delta, 1)}s"
+                        f"（<= {int(AUTOMATION_RETRY_GATE_SECONDS)}s），跳过原地补推等正点自动化。"
+                    ),
+                    **agy_extra,
+                })
+                seen_sids.add(sid)
+                continue
+
+            if busy or (idle_seconds is not None and idle_seconds < AGY_503_MIN_ACTIVITY_SECONDS):
+                # 正在跑 / 距上次活动不足 120s：503 瞬时抖动期内不秒撞，本轮静默等下一轮巡查。
+                seen_sids.add(sid)
+                continue
+
+            if agy_ok and not retried_before:
+                # 第 1 级：原地轻试 1 次，不切模型。
+                auto_retryable.append({
+                    "bot": bot,
+                    "session_id": sid,
+                    "title": title,
+                    "model": (chat or {}).get("model_short") or agent_l or "unknown",
+                    "mode": "in_place_retry",
+                    "reason": (
+                        "Antigravity Cloud Code 瞬时 503（unknown model key）：agy.usage 已恢复 ok、"
+                        "距上次活动 >= 120s、2h 内未做过原地轻试、无 <=30m 正点定时冲突 -> "
+                        "第 1 级原地轻推 1 次请其承接上一条待办，不切模型、不切 AGY 账号。"
+                    ),
+                    **agy_extra,
+                })
+                seen_sids.add(sid)
+                continue
+
+            if gpt_sol_available(quota, config):
+                # 第 2 级：原地轻试已用过仍再败（或 agy.usage 仍失败），GPT Pro 可用 -> 原地切 sol 兜底。
+                auto_switchable.append({
+                    "bot": bot,
+                    "session_id": sid,
+                    "title": title,
+                    "from_model": (chat or {}).get("model_short") or agent_l or "unknown",
+                    "to_preset": "sol",
+                    "busy": busy,
+                    "agy_503_level": 2,
+                    "reason": (
+                        "AGY 瞬时 503（unknown model key）第 2 级：原地轻试已用过仍再败 / agy.usage 仍失败，"
+                        f"且 GPT Pro 当前可用（高于动态底线且 5h > 2%）-> 原地切 sol 兜底（{snippet[:80]}）"
+                    ),
+                    **agy_extra,
+                })
+                seen_sids.add(sid)
+                continue
+
+            needs_owner_items.append({
+                "category": "agy_503_no_fallback",
+                "bot": bot,
+                "session_id": sid,
+                "title": title,
+                "model": (chat or {}).get("model_short") or agent_l or "unknown",
+                "reason": (
+                    "Antigravity Cloud Code 瞬时 503（unknown model key）第 2 级：原地轻试已用过仍再败 / "
+                    "agy.usage 仍失败，且 GPT Pro 当前不可用（周余量低于动态底线或 5h <= 2%）。"
+                    f"严格守红线不擅自强切、绝不切 AGY 账号，请老大拍板：{snippet[:130]}"
+                ),
+                **agy_extra,
+            })
+            seen_sids.add(sid)
             continue
 
         if recent_rescue_count_24h(state, sid, ref) >= 2:
@@ -532,7 +775,9 @@ def classify_patrol(
         })
         needs_owner_items = others
 
-    has_action = bool(auto_switchable or auto_clearable_queues or needs_owner_items)
+    has_action = bool(
+        auto_switchable or auto_retryable or auto_clearable_queues or needs_owner_items
+    )
     return {
         "checked_at": utc_now_iso(),
         "has_action": has_action,
@@ -543,10 +788,14 @@ def classify_patrol(
         "sprint_provider": sprint_provider,
         "summary": {
             "auto_switchable": len(auto_switchable),
+            "auto_retryable": len(auto_retryable),
+            "skipped_soon_automation_retry": len(skipped_soon_automation_retry),
             "auto_clearable_queues": len(auto_clearable_queues),
             "needs_owner_items": len(needs_owner_items),
         },
         "auto_switchable": auto_switchable,
+        "auto_retryable": auto_retryable,
+        "skipped_soon_automation_retry": skipped_soon_automation_retry,
         "auto_clearable_queues": auto_clearable_queues,
         "needs_owner_items": needs_owner_items,
     }
@@ -577,12 +826,7 @@ def _scan_runs_in_new_automations(quota: dict[str, Any], config: dict[str, Any])
     if not (neon_bad or gpt_bad):
         return []
 
-    try:
-        autos = _run_json([resolve_orca_bin(), "automations", "list", "--json"], timeout=30).get("result", {})
-        if isinstance(autos, dict):
-            autos = autos.get("automations", [])
-    except Exception:
-        return []
+    autos = _load_automations()
 
     hits: list[dict[str, Any]] = []
     for a in autos or []:
@@ -766,6 +1010,7 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
     cli_info = switch_chat.resolve_chat_model_cli(config)
     switched: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
+    retried: list[dict[str, Any]] = []
     extra_owner_items: list[dict[str, Any]] = []
 
     # 周余量突增 -> 响应扫描阶段已经记下的解冷却会话，确保本次执行也生效
@@ -826,6 +1071,29 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                 "reason": f"自动切往 {preset} 失败：{str(exc)[:180]}",
             })
 
+    retried: list[dict[str, Any]] = []
+    for item in findings.get("auto_retryable") or []:
+        sid = item["session_id"]
+        try:
+            _orca_agent_send(sid, AGY_503_RETRY_PROMPT)
+            record_agy_503_retry(state, sid)
+            retried.append({
+                "bot": item.get("bot"),
+                "session_id": sid,
+                "title": item.get("title"),
+                "mode": item.get("mode") or "in_place_retry",
+                "failure_subtype": item.get("failure_subtype") or "agy_transient_model_key",
+                "prompt": AGY_503_RETRY_PROMPT,
+            })
+        except Exception as exc:
+            extra_owner_items.append({
+                "category": "agy_503_retry_failed",
+                "bot": item.get("bot"),
+                "session_id": sid,
+                "title": item.get("title"),
+                "reason": f"AGY 503 原地轻推失败（未切模型，请人工确认）：{str(exc)[:180]}",
+            })
+
     cleared_queues: list[dict[str, Any]] = []
     queue_sids = [q["session_id"] for q in (findings.get("auto_clearable_queues") or [])]
     if queue_sids:
@@ -838,6 +1106,7 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
         "executed_at": utc_now_iso(),
         "quota_decision": findings.get("quota_decision"),
         "switched": switched,
+        "retried": retried,
         "skipped": skipped,
         "cleared_queues": cleared_queues,
         "needs_owner_items": all_owner_items,

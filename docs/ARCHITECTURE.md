@@ -149,6 +149,12 @@ Step 4 · 均不可用
    - **规则外一律建 `Needs you`**：双额度同低、未约定模型（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude）出错、**尾部 `kind == "error"` 实读命中但属非 Neon/Sol 通道**（`dsh / wb2api` 429 / `code:6004` / `rate_limit_error` → `trailing_error_needs_owner`，绝不再静默漏报）、受保护模型（Astra/Carbon/Opus）出错、`ENOENT` 会话损坏、运行中聊天需确认强停、`runsIn: new` 定时任务滞留耗尽通道、**已确认直接重置但未给具体时间**、**插件自动换卷停摆超 6h**（`out/auto-rollover-state.json` 超 6h 未更新 → `auto_rollover_stalled`）、**自动化固定子聊超硬线**（`automation_chat_needs_migration`）、`precheck` 自检崩溃。
 5. **巡查战报（严禁 `NO_REPLY` 隐身）**：被唤醒后即使本轮 0 切换、0 清理、`needs_owner_items` 为空，也要在巡查子聊内输出 4 行精简战报（北京时间 + 战报 / Gemini·GPT 余量与动态档位 / **Muse 重置反馈** `muse_reset_status.summary` / 全服状态）；`muse_reset_status` 随 `out/patrol-findings-live.json` 输出。
 
+### 6.1 Antigravity Cloud Code 瞬时 503（`unknown model key MODEL_PLACEHOLDER_*`）识别与两级轻兜底
+
+- **根因**：Antigravity Cloud Code 瞬时 503 时 AGY 把错误写成**普通 `assistant` 消息**（`⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found`），Orca 记 `completed (error: null)` 且**不生成 `kind == "error"`**，上面那套只认 `kind == "error"` 的尾部实读与只认错误词的 `FAILURE_RE` 全部漏掉。
+- **识别（`supervise_bots.py`）**：`HARD_SYSTEM_ERROR_RE` 新增 `^\s*(?:⚠\s*)?failed to construct executor\b` 与 `^\s*(?:⚠\s*)?unknown model key\s+MODEL_PLACEHOLDER_[A-Za-z0-9_]+`；`FAILURE_RE` 新增 `failed to construct executor|unknown model key\s+MODEL_PLACEHOLDER_[A-Za-z0-9_]+`；`is_agy_transient_model_key_error()` 要求同时含 `failed to construct executor` 与 `unknown model key` / `MODEL_PLACEHOLDER_`。尾部实读把「`kind == "message"` + `role == "assistant"` 且正文直接命中 `HARD_SYSTEM_ERROR_RE`、不命中 `COMPLETED_REPORT_RE`」判为 `error_source = "trailing_hard_error_message"`，命中 AGY 模式打 `failure_subtype = "agy_transient_model_key"` 并保留 `last_activity_at`；复盘/汇报正文引用该字符串一律不误报。
+- **两级轻兜底（`auto_patrol_rescue.py`）**：先过「绑定启用定时任务 `nextRunAt <= 30 分钟` → `skipped_soon_automation_retry`」与「`busy` / 距上次活动 `< 120s` → 静默等待」两道闸；**第 1 级** `agy.usage ok == True` + 距上次活动 `>= 120s` + 2h 内未轻试 → `auto_retryable`，`execute` 原位 `orca agent send` 轻推 1 次并写 `agy_503_retries`（每聊每 2h 至多 1 次）；**第 2 级** 轻试已用完仍再败或 `agy.usage` 仍失败 → `gpt-sol` 可用（高于动态底线且 `5h > 2%`）则 `auto_switchable` 切 `sol`，否则 `agy_503_no_fallback` 进 `needs_owner_items`。**绝不切 AGY 账号**。
+
 ---
 
 ## 7. 控制台插件（`trusted-worker` v0.4.0）与运行时兜底

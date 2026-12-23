@@ -21,8 +21,9 @@
 4. [常用 CLI 速查](#常用-cli-速查) — 10 组常用命令
 5. [二维动态额度预算与 Muse 重置信号](#二维动态额度预算与-muse-重置信号) — 动态底线表 + 5 条判定规则 + 30m 收件箱兜底
 6. [全聊天分级换卷 + precheck 硬化](#全聊天分级换卷--precheck-硬化) — 全服动态枚举、分级换卷、precheck 防假绿、wb2api 积分、原子写盘与快照兜底
-7. [安全与隐私原则](#安全与隐私原则) — 脱敏与只读边界
-8. [延伸阅读](#延伸阅读) — 其余专项文档
+7. [Antigravity Cloud Code 瞬时 503 识别 + 两级轻兜底](#7-antigravity-cloud-code-瞬时-503-识别--通用两级轻兜底supervise_botspy--auto_patrol_rescuepy) — 普通 assistant 消息里的 503 硬错误识别、原地轻试 1 次与 `sol` 兜底
+8. [安全与隐私原则](#安全与隐私原则) — 脱敏与只读边界
+9. [延伸阅读](#延伸阅读) — 其余专项文档
 
 ---
 
@@ -371,6 +372,17 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
 - **`FAILURE_RE` 扩展**：新增 `code":6004`、`超出频率限制`、`soft_rate`、`503 UNAVAILABLE`、`rate_limit_error` 等真实报错特征；同时给 `COMPLETED_REPORT_RE` 补 `已自愈 / 已处理完 / 不用换卷`，避免「已自愈汇报正文引用 503 UNAVAILABLE」被误伤。
 - **巡查归类（`auto_patrol_rescue.py`）**：`error_source == "trailing_error_entry"` 的 Gemini / GPT 撞限仍走原有规则内原地互切；`dsh / wb2api` 429（`code:6004` / `rate_limit_error`）及其他未约定模型 → 新类别 `trailing_error_needs_owner` 进 `needs_owner_items`，第一时间唤醒 30m 巡查建 `Needs you` 卡片（绝不再静默漏报）。
 - CLI：`supervise_bots.py --no-tail-check` 可关掉尾部实读，`--tail-cache <path>` 可改缓存位置。
+
+### 7. Antigravity Cloud Code 瞬时 503 识别 + 通用两级轻兜底（`supervise_bots.py` + `auto_patrol_rescue.py`）
+
+- **漏报根因**：Antigravity Cloud Code 瞬时 503 时，AGY 把错误写成一条**普通 `assistant` 消息**：`⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found`，Orca 记为 `completed (error: null)`、**不生成 `kind == "error"`**；`FAILURE_RE` / `HARD_SYSTEM_ERROR_RE` / `check_trailing_error()` 原先都没覆盖该模式，30m 巡查连续漏报。
+- **精准识别（`supervise_bots.py`）**：`HARD_SYSTEM_ERROR_RE` 新增 `^\s*(?:⚠\s*)?failed to construct executor\b` 与 `^\s*(?:⚠\s*)?unknown model key\s+MODEL_PLACEHOLDER_[A-Za-z0-9_]+`；`FAILURE_RE` 新增 `failed to construct executor|unknown model key\s+MODEL_PLACEHOLDER_[A-Za-z0-9_]+`；新增 `is_agy_transient_model_key_error(text)`（同时含 `failed to construct executor` 与 `unknown model key` / `MODEL_PLACEHOLDER_`）。
+- **尾部实读升级（`check_trailing_error` / `analyze_tail_entries`）**：除尾部 `kind == "error"` 外，若最后一条有效条目是 `kind == "message"` + `role == "assistant"` 且正文**直接命中** `HARD_SYSTEM_ERROR_RE`、且**不**命中 `COMPLETED_REPORT_RE`，同样判尾部失败：`error_source = "trailing_hard_error_message"`、AGY 503 模式标 `failure_subtype = "agy_transient_model_key"`，并保留 `last_activity_at` 供 2 分钟最小间隔判断；`is_real_failure_chat()` 对 `lastSaid` 以硬错误开头同样返回 `True`；`summary` 新增 `trailing_hard_error_message_failures` / `agy_transient_model_key_failures`。正常复盘/汇报正文引用该字符串（含 `已修复 / 已恢复 / — 执行端：`）**绝不误报**。
+- **通用两级轻兜底（`auto_patrol_rescue.py`）**：
+  - **防重推门控**：该 `session_id` 绑定在 `orca automations list --json` 的启用定时任务且 `nextRunAt <= 30 分钟` → 跳过原地补推，记 `skipped_soon_automation_retry`（既覆盖每日定时窗又全服通用，避免刚推完马上撞正点定时双跑）；聊天 `busy` 或距 `lastActivityAt < 120s` → 本轮静默等待下一轮巡查。
+  - **第 1 级（原地轻试 1 次，不切模型）**：`quota.sources` 里 `agy.usage` 已恢复 `ok == True` + 距上次活动 `>= 120s` + `agy_503_retries` 最近 2h 内未轻试过 → 归 `auto_retryable`（计入 `has_action` / `should_wake`）；`execute` 调 `orca agent send <session_id> "上一轮因 Antigravity Cloud Code 瞬时 503（unknown model key）中断，现服务已恢复，请承接上一条待办继续执行。" --json`，写 `agy_503_retries[session_id]` 到 `out/auto-rescue-state.json`，输出进 `retried`；发送失败 → `agy_503_retry_failed` 进 `needs_owner_items`。
+  - **第 2 级（轻试已用过仍再败 / `agy.usage` 仍失败）**：`gpt-sol`（Pro）可用（周余量高于动态底线且 `5h > 2%`）→ 归 `auto_switchable` 原地切 `sol`；`gpt-sol` 不可用 → `needs_owner_items` 的 `agy_503_no_fallback`，唤醒建 `Needs you` 请主人拍板。**绝不切 AGY 账号**（同一生态同吃 503）。
+- **单测**：`test_supervise_bots.py` 5 条 + `test_auto_patrol_rescue.py` 9 条 = 14 条新增（100% 检出、汇报正文提及 `MODEL_PLACEHOLDER_*` 绝不误报（含不带 `已修复/— 执行端：` 关键词的纯正文）、两级兜底、自动化 `<=30m` 门控、`execute_patrol` 真发 `orca agent send` 并落盘冷却）；全量 `pytest` 234 passed。
 
 ---
 

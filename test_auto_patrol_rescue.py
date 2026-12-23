@@ -4,7 +4,7 @@ import contextlib
 import json
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -792,6 +792,284 @@ class MuseResetStatusPatrolTests(unittest.TestCase):
         self.assertEqual([x["event_id"] for x in status["newly_ingested"]], ["reset-watch-167"])
         self.assertFalse(findings["has_action"], "空信号库 + 无异常 -> 0 Token 跳过")
         self.assertIn("muse_reset_status", saved)
+
+
+class AgyTransient503PatrolTests(unittest.TestCase):
+    """Antigravity Cloud Code 瞬时 503（unknown model key）通用两级轻兜底。"""
+
+    AGY_503 = "⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found"
+
+    def setUp(self):
+        self.cfg = copy.deepcopy(quota_router.load_config())
+        self.now = datetime(2026, 12, 23, 9, 30, tzinfo=timezone.utc)
+
+    # ---- helpers -----------------------------------------------------------------------
+    def _quota(self, *, agy_ok=True, gpt_weekly=60.0, gpt_5h=60.0, floor=10.0):
+        return {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gemini-neon"},
+                "dynamic_budget": {"gpt-sol": {"dynamic_floor": floor}},
+            },
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 80.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "5h", "remaining_percent": 60.0, "status": "ok"},
+                {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": gpt_weekly, "status": "ok"},
+                {"provider": "gpt-sol", "window": "5h", "plan": "pro", "remaining_percent": gpt_5h, "status": "ok"},
+            ],
+            "sources": [
+                {"name": "orca.account.list", "ok": True},
+                {"name": "agy.usage", "ok": agy_ok},
+            ],
+            "quota_surges": [],
+        }
+
+    def _issue(self, *, age_seconds=300, **extra):
+        issue = {
+            "kind": "model_or_quota_failure",
+            "bot": "Alpha",
+            "chat_id": "s-alpha-home",
+            "title": "Home",
+            "snippet": self.AGY_503,
+            "error_source": "trailing_hard_error_message",
+            "failure_subtype": "agy_transient_model_key",
+        }
+        if age_seconds is not None:
+            issue["last_activity_at"] = int((self.now - timedelta(seconds=age_seconds)).timestamp() * 1000)
+        issue.update(extra)
+        return issue
+
+    def _chats(self, *, busy=False):
+        return {
+            "chats": [
+                {
+                    "bot": "Alpha",
+                    "session_id": "s-alpha-home",
+                    "title": "Home",
+                    "family": "gemini",
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon",
+                    "model_short": "gemini-4-neon (high)",
+                    "busy": busy,
+                }
+            ]
+        }
+
+    def _retried_state(self, minutes_ago=30):
+        at = (self.now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {
+            "rescued": {},
+            "agy_503_retries": {
+                "s-alpha-home": {"at": at, "action": "in_place_retry", "history_24h": [at]}
+            },
+        }
+
+    def _classify(self, *, quota=None, issue=None, state=None, automations=(), busy=False):
+        return auto_patrol_rescue.classify_patrol(
+            quota=quota or self._quota(),
+            supervise={"issues": [issue or self._issue()]},
+            model_chats=self._chats(busy=busy),
+            failed_queues={"chats": []},
+            state=state if state is not None else {"rescued": {}},
+            config=self.cfg,
+            now=self.now,
+            automations=list(automations),
+        )
+
+    # ---- tests -------------------------------------------------------------------------
+    def test_level1_in_place_retry_when_agy_usage_recovered_and_idle(self):
+        res = self._classify()
+        self.assertTrue(res["has_action"], "第 1 级必须计入 has_action / should_wake")
+        self.assertEqual(res["auto_switchable"], [], "第 1 级绝不切模型")
+        self.assertEqual(len(res["auto_retryable"]), 1)
+        item = res["auto_retryable"][0]
+        self.assertEqual(item["session_id"], "s-alpha-home")
+        self.assertEqual(item["mode"], "in_place_retry")
+        self.assertEqual(item["failure_subtype"], "agy_transient_model_key")
+        self.assertEqual(res["summary"]["auto_retryable"], 1)
+        self.assertEqual(res["needs_owner_items"], [])
+
+    def test_recent_activity_within_120s_waits_instead_of_hammering(self):
+        res = self._classify(issue=self._issue(age_seconds=45))
+        self.assertFalse(res["has_action"], "503 瞬时抖动期内（<120s）绝不秒撞")
+        self.assertEqual(res["auto_retryable"], [])
+        self.assertEqual(res["needs_owner_items"], [])
+        # 缺时间戳则放行第 1 级
+        res2 = self._classify(issue=self._issue(age_seconds=None))
+        self.assertEqual(len(res2["auto_retryable"]), 1)
+
+    def test_bound_automation_within_30m_skips_in_place_retry(self):
+        soon = int((self.now + timedelta(minutes=12)).timestamp() * 1000)
+        far = int((self.now + timedelta(minutes=95)).timestamp() * 1000)
+        automations = [
+            {
+                "id": "auto-alpha-brain",
+                "enabled": True,
+                "nextRunAt": soon,
+                "bot": {"runsIn": "chat", "chat": {"sessionId": "s-alpha-home", "title": "1.🧠 主控"}},
+            },
+            {
+                "id": "auto-other-chat",
+                "enabled": True,
+                "nextRunAt": soon,
+                "bot": {"runsIn": "chat", "chat": {"sessionId": "s-someone-else", "title": "别的聊"}},
+            },
+        ]
+        res = self._classify(automations=automations)
+        self.assertFalse(res["has_action"], "距正点定时 <=30m -> 跳过补推，本轮 0 动作")
+        self.assertEqual(res["auto_retryable"], [])
+        self.assertEqual(len(res["skipped_soon_automation_retry"]), 1)
+        skipped = res["skipped_soon_automation_retry"][0]
+        self.assertEqual(skipped["session_id"], "s-alpha-home")
+        self.assertEqual(skipped["failure_subtype"], "agy_transient_model_key")
+        self.assertEqual(res["summary"]["skipped_soon_automation_retry"], 1)
+
+        far_automations = [
+            {
+                "id": "auto-alpha-brain",
+                "enabled": True,
+                "nextRunAt": far,
+                "bot": {"runsIn": "chat", "chat": {"sessionId": "s-alpha-home"}},
+            },
+            {
+                "id": "auto-disabled",
+                "enabled": False,
+                "nextRunAt": soon,
+                "bot": {"runsIn": "chat", "chat": {"sessionId": "s-alpha-home"}},
+            },
+        ]
+        res2 = self._classify(automations=far_automations)
+        self.assertEqual(res2["skipped_soon_automation_retry"], [], ">30m 或已禁用的定时任务不触发门控")
+        self.assertEqual(len(res2["auto_retryable"]), 1)
+
+    def test_level2_switches_to_sol_after_failed_retry_when_gpt_pro_available(self):
+        res = self._classify(state=self._retried_state(minutes_ago=30))
+        self.assertEqual(res["auto_retryable"], [], "2h 内已轻试过，不再重复原地轻推")
+        self.assertEqual(len(res["auto_switchable"]), 1)
+        item = res["auto_switchable"][0]
+        self.assertEqual(item["to_preset"], "sol")
+        self.assertEqual(item["agy_503_level"], 2)
+        self.assertEqual(item["failure_subtype"], "agy_transient_model_key")
+        self.assertEqual(res["needs_owner_items"], [])
+        self.assertTrue(res["has_action"])
+
+    def test_level2_escalates_to_owner_when_gpt_pro_unavailable(self):
+        for quota in (self._quota(gpt_weekly=4.0), self._quota(gpt_5h=1.0)):
+            res = self._classify(quota=quota, state=self._retried_state())
+            self.assertEqual(res["auto_switchable"], [], "GPT Pro 不可用时严禁擅自强切")
+            items = [x for x in res["needs_owner_items"] if x["category"] == "agy_503_no_fallback"]
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["session_id"], "s-alpha-home")
+            self.assertEqual(items[0]["failure_subtype"], "agy_transient_model_key")
+            self.assertTrue(res["has_action"])
+
+    def test_agy_usage_still_failing_goes_level2_not_in_place_retry(self):
+        res = self._classify(quota=self._quota(agy_ok=False))
+        self.assertEqual(res["auto_retryable"], [], "agy.usage 仍失败时绝不原地轻试")
+        self.assertEqual(len(res["auto_switchable"]), 1)
+        self.assertEqual(res["auto_switchable"][0]["to_preset"], "sol")
+
+        res2 = self._classify(quota=self._quota(agy_ok=False, gpt_weekly=3.0))
+        self.assertEqual(res2["auto_switchable"], [])
+        self.assertEqual(
+            [x["category"] for x in res2["needs_owner_items"]], ["agy_503_no_fallback"]
+        )
+
+    def test_busy_chat_is_left_alone(self):
+        res = self._classify(busy=True)
+        self.assertFalse(res["has_action"])
+        self.assertEqual(res["auto_retryable"], [])
+        self.assertEqual(res["needs_owner_items"], [])
+
+    def test_execute_patrol_sends_in_place_retry_and_records_state(self):
+        findings = {
+            "quota_decision": {"status": "ok", "provider": "gemini-neon"},
+            "auto_switchable": [],
+            "auto_retryable": [
+                {
+                    "bot": "Alpha",
+                    "session_id": "s-alpha-home",
+                    "title": "Home",
+                    "mode": "in_place_retry",
+                    "failure_subtype": "agy_transient_model_key",
+                }
+            ],
+            "auto_clearable_queues": [],
+            "needs_owner_items": [],
+        }
+        sent: list[tuple[str, str]] = []
+        state: dict = {"rescued": {}}
+        saved: dict = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            findings_path = Path(tmp) / "patrol-findings-live.json"
+            findings_path.write_text(json.dumps(findings, ensure_ascii=False), encoding="utf-8")
+            with mock.patch.object(auto_patrol_rescue, "FINDINGS_PATH", findings_path), \
+                 mock.patch.object(auto_patrol_rescue, "load_state", side_effect=lambda *a, **k: state), \
+                 mock.patch.object(
+                     auto_patrol_rescue, "save_state", side_effect=lambda st, *a, **k: saved.update(st)
+                 ), \
+                 mock.patch.object(
+                     auto_patrol_rescue,
+                     "_orca_agent_send",
+                     side_effect=lambda sid, text: sent.append((sid, text)) or {"ok": True},
+                 ), \
+                 mock.patch.object(
+                     auto_patrol_rescue.switch_chat,
+                     "resolve_chat_model_cli",
+                     return_value={"available": False},
+                 ):
+                result = auto_patrol_rescue.execute_patrol()
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], "s-alpha-home")
+        self.assertIn("Antigravity Cloud Code", sent[0][1])
+        self.assertIn("unknown model key", sent[0][1])
+        self.assertEqual(sent[0][1], auto_patrol_rescue.AGY_503_RETRY_PROMPT)
+        self.assertEqual(result["switched"], [], "第 1 级绝不切模型")
+        self.assertEqual(len(result["retried"]), 1)
+        self.assertEqual(result["retried"][0]["session_id"], "s-alpha-home")
+        self.assertEqual(result["retried"][0]["mode"], "in_place_retry")
+        retries = saved.get("agy_503_retries") or state.get("agy_503_retries") or {}
+        self.assertIn("s-alpha-home", retries)
+        self.assertTrue(auto_patrol_rescue.agy_503_retry_recent(state, "s-alpha-home"))
+        self.assertEqual(result["needs_owner_items"], [])
+
+    def test_execute_patrol_send_failure_escalates_to_owner_item(self):
+        findings = {
+            "quota_decision": {"status": "ok", "provider": "gemini-neon"},
+            "auto_switchable": [],
+            "auto_retryable": [
+                {
+                    "bot": "Alpha",
+                    "session_id": "s-alpha-home",
+                    "title": "Home",
+                    "mode": "in_place_retry",
+                    "failure_subtype": "agy_transient_model_key",
+                }
+            ],
+            "auto_clearable_queues": [],
+            "needs_owner_items": [],
+        }
+        state: dict = {"rescued": {}}
+        with tempfile.TemporaryDirectory() as tmp:
+            findings_path = Path(tmp) / "patrol-findings-live.json"
+            findings_path.write_text(json.dumps(findings, ensure_ascii=False), encoding="utf-8")
+            with mock.patch.object(auto_patrol_rescue, "FINDINGS_PATH", findings_path), \
+                 mock.patch.object(auto_patrol_rescue, "load_state", side_effect=lambda *a, **k: state), \
+                 mock.patch.object(auto_patrol_rescue, "save_state"), \
+                 mock.patch.object(
+                     auto_patrol_rescue,
+                     "_orca_agent_send",
+                     side_effect=RuntimeError("orca agent send failed (1): terminal_not_found"),
+                 ), \
+                 mock.patch.object(
+                     auto_patrol_rescue.switch_chat,
+                     "resolve_chat_model_cli",
+                     return_value={"available": False},
+                 ):
+                result = auto_patrol_rescue.execute_patrol()
+        self.assertEqual(result["retried"], [])
+        self.assertNotIn("s-alpha-home", state.get("agy_503_retries") or {})
+        cats = [x["category"] for x in result["needs_owner_items"]]
+        self.assertEqual(cats, ["agy_503_retry_failed"])
 
 
 if __name__ == "__main__":
