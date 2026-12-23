@@ -11,6 +11,7 @@ const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(PLUGIN_DIR, '..')
 const CONFIG_FILE = join(ROOT, 'config.json')
 const QUOTA_OUT = join(ROOT, 'out', 'unified-quota-live.json')
+const QUOTA_SNAPSHOT_FILE = join(ROOT, 'out', 'last-quota-snapshot.json')
 const SUPERVISE_OUT = join(ROOT, 'out', 'supervise-bots-live.json')
 const MODEL_CHATS_OUT = join(ROOT, 'out', 'model-chats-live.json')
 const FAILED_QUEUES_OUT = join(ROOT, 'out', 'failed-queues-live.json')
@@ -126,10 +127,44 @@ async function readJsonSafe(filePath) {
   }
 }
 
-async function loadState() {
-  const [config, quota, supervise, modelChats, failedQueues, patrol, autoRollover, resetSignals] = await Promise.all([
+// 面板绝不能闪回「暂无快照」：QUOTA_OUT 读失败（并发重写 / 瞬时缺失 / 半截 JSON）时
+// 依次回退到「本进程上一次成功读到的配额」和「out/last-quota-snapshot.json（带快照时间）」。
+let lastValidQuota = null
+let lastQuotaOrigin = ''
+let logLine = () => {}
+
+export function quotaFromSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return null
+  const lastKnown = snapshot.last_known && typeof snapshot.last_known === 'object' ? snapshot.last_known : {}
+  const providers = snapshot.providers && typeof snapshot.providers === 'object' ? snapshot.providers : {}
+  const gptWeekly = lastKnown['gpt-sol'] || providers['gpt-sol'] || null
+  const wb2apiLast = lastKnown.wb2api || null
+  return {
+    generated_at: snapshot.captured_at || null,
+    restored_from_snapshot: true,
+    entries: [],
+    sources: [],
+    last_known: { gpt_sol_weekly: gptWeekly || null, wb2api: wb2apiLast || null },
+    wb2api: wb2apiLast
+      ? { enabled: true, status: 'error', error: 'snapshot_only', last_known: wb2apiLast }
+      : { enabled: false, status: 'disabled' },
+    routing: { decision: { status: 'stale' } }
+  }
+}
+
+export function resolveQuota({ live, memory, snapshot }) {
+  if (live && typeof live === 'object') return { quota: live, origin: 'live' }
+  if (memory && typeof memory === 'object') return { quota: memory, origin: 'memory' }
+  const restored = quotaFromSnapshot(snapshot)
+  if (restored) return { quota: restored, origin: 'snapshot' }
+  return { quota: null, origin: 'none' }
+}
+
+export async function loadState() {
+  const [config, quotaLive, quotaSnapshot, supervise, modelChats, failedQueues, patrol, autoRollover, resetSignals] = await Promise.all([
     readJsonSafe(CONFIG_FILE),
     readJsonSafe(QUOTA_OUT),
+    readJsonSafe(QUOTA_SNAPSHOT_FILE),
     readJsonSafe(SUPERVISE_OUT),
     readJsonSafe(MODEL_CHATS_OUT),
     readJsonSafe(FAILED_QUEUES_OUT),
@@ -137,12 +172,22 @@ async function loadState() {
     readJsonSafe(AUTO_ROLLOVER_OUT),
     readJsonSafe(RESET_SIGNALS_OUT)
   ])
+  const picked = resolveQuota({ live: quotaLive, memory: lastValidQuota, snapshot: quotaSnapshot })
+  if (picked.origin === 'live') lastValidQuota = picked.quota
+  if (picked.origin !== lastQuotaOrigin) {
+    lastQuotaOrigin = picked.origin
+    if (picked.origin === 'memory' || picked.origin === 'snapshot') {
+      logLine(`quota source fell back to ${picked.origin} (generated_at=${picked.quota?.generated_at || 'unknown'})`)
+    }
+  }
+  const quota = picked.quota
   const dynamicBudget = quota?.routing?.dynamic_budget || null
   const quotaSurges = Array.isArray(quota?.quota_surges) ? quota.quota_surges : []
   return {
     root: ROOT,
     config,
     quota,
+    quotaOrigin: picked.origin,
     dynamicBudget,
     quotaSurges,
     resetSignals,
@@ -239,6 +284,13 @@ export function summarizeStatusBar(state) {
 }
 
 export default function activate(orca) {
+  logLine = (msg) => {
+    try {
+      orca.log(msg)
+    } catch {
+      /* logging must never break a refresh */
+    }
+  }
   let refreshingQuota = null
   let scanningBots = null
   let scanningModelChats = null

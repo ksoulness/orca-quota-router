@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -142,6 +143,29 @@ def build_ssh_common_argv(
 def _ssh_failure_retryable(status: dict[str, Any]) -> bool:
     err = str(status.get("error") or "")
     return err == "timeout" or err.startswith("timeout:") or err.startswith(f"exit_code={SSH_TRANSPORT_EXIT_CODE}")
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """同目录临时文件 + os.replace 的原子写入。
+
+    并发读者（插件 worker / 巡查 / 面板）永远只会看到完整 JSON，不会读到半截文件后
+    闪现「暂无快照」。
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _parse_json_output(text: str) -> Any:
@@ -642,9 +666,9 @@ def collect(
                 "providers": weekly_snapshot,
                 "last_known": last_known,
             }
-            (state_path / SNAPSHOT_NAME).write_text(
+            _atomic_write_text(
+                state_path / SNAPSHOT_NAME,
                 json.dumps(snapshot_payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
             )
         except OSError as exc:  # pragma: no cover - 运行态文件写入失败不阻塞路由
             warnings.append(f"last-quota-snapshot write failed: {type(exc).__name__}")
@@ -710,8 +734,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.out:
         out_path = Path(args.out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(result, ensure_ascii=False, indent=args.indent) + "\n", encoding="utf-8")
+        # 原子写：worker/面板随时在读，绝不能出现半截 JSON（会闪「暂无快照」）
+        _atomic_write_text(out_path, json.dumps(result, ensure_ascii=False, indent=args.indent) + "\n")
 
     payload = result["routing"]["decision"] if args.decision_only else result
     print(json.dumps(payload, ensure_ascii=False, indent=args.indent))

@@ -835,6 +835,12 @@
           $('decisionTitle').textContent = '点击「刷新额度」读取'
           routeBadge.textContent = '待刷新'
           routeBadge.className = 'badge'
+        } else if (quota.restored_from_snapshot) {
+          // 本轮 quota 文件读不到，worker 回退到 out/last-quota-snapshot.json：照样给快照时间
+          $('quotaTime').textContent = `${formatLocalTime(quota.generated_at)}（历史快照）`
+          $('decisionTitle').textContent = '显示上次成功快照 · 等待下次刷新'
+          routeBadge.textContent = '快照'
+          routeBadge.className = 'badge'
         } else {
           $('quotaTime').textContent = formatLocalTime(quota.generated_at)
           if (dec.status === 'ok') {

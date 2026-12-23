@@ -963,6 +963,12 @@ class PanelFallbackContractTests(unittest.TestCase):
         self.assertIn("renderWb2apiRow(list, wb)", self.html)
         self.assertIn("function findSource(", self.html)
 
+    def test_restored_snapshot_state_has_its_own_header(self):
+        # worker 回退到 last-quota-snapshot.json 时，面板给「历史快照 + 快照时间」，不误报额度不足
+        self.assertIn("quota.restored_from_snapshot", self.html)
+        self.assertIn("（历史快照）", self.html)
+        self.assertIn("显示上次成功快照", self.html)
+
     def test_both_rows_render_unconditionally_with_last_known(self):
         # GPT · 周 行：没有 gpt-sol 条目也照样渲染（含「待刷新」态），并展示上次读数
         self.assertIn("if (!anyGptEntry) {", self.html)
@@ -1213,6 +1219,177 @@ class WorkerChildEnvTests(unittest.TestCase):
         self.assertTrue(low.get("comspec", "").lower().endswith("cmd.exe"))
         self.assertTrue(low.get("userprofile") or low.get("home"))
         self.assertEqual(low.get("pythonioencoding"), "utf-8")
+
+
+class AtomicWriteTests(unittest.TestCase):
+    """--out 与 last-quota-snapshot.json 必须原子写：同目录临时文件 + os.replace。"""
+
+    def test_atomic_write_replaces_target_and_leaves_no_temp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "unified-quota-live.json"
+            target.write_text('{"old": 1}\n', encoding="utf-8")
+            collect_quota._atomic_write_text(target, '{"new": 2}\n')
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"new": 2})
+            leftovers = [p.name for p in Path(tmp).iterdir() if p.name != "unified-quota-live.json"]
+            self.assertEqual(leftovers, [])
+
+    def test_failed_replace_keeps_old_file_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "unified-quota-live.json"
+            target.write_text('{"old": 1}\n', encoding="utf-8")
+            with mock.patch.object(collect_quota.os, "replace", side_effect=OSError("boom")):
+                with self.assertRaises(OSError):
+                    collect_quota._atomic_write_text(target, '{"new": 2}\n')
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"old": 1})
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["unified-quota-live.json"])
+
+    def test_main_writes_out_and_snapshot_atomically_in_temp_dir(self):
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out" / "unified-quota-live.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = collect_quota.main(
+                    [
+                        "--offline-dir", str(FIXTURES),
+                        "--out", str(out),
+                        "--state-dir", str(Path(tmp) / "out"),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(out.read_text(encoding="utf-8"))
+            self.assertIn("sources", payload)
+            self.assertIn("last_known", payload)
+            snap = Path(tmp) / "out" / "last-quota-snapshot.json"
+            self.assertTrue(snap.is_file())
+            self.assertIn("last_known", json.loads(snap.read_text(encoding="utf-8")))
+            temps = [p.name for p in (Path(tmp) / "out").iterdir() if p.name.endswith(".tmp")]
+            self.assertEqual(temps, [])
+
+
+@unittest.skipUnless(shutil.which("node"), "node 不在 PATH 上，跳过 worker 配额回退测试")
+class WorkerQuotaFallbackTests(unittest.TestCase):
+    """worker.mjs：QUOTA_OUT 读失败时回退到内存 lastValidQuota / last-quota-snapshot.json。"""
+
+    WORKER = HERE / "orca-plugin" / "worker.mjs"
+
+    def _resolve(self, args):
+        script = (
+            "import { pathToFileURL } from 'node:url';"
+            "const mod = await import(pathToFileURL(process.argv[1]).href);"
+            "console.log(JSON.stringify(mod.resolveQuota(JSON.parse(process.argv[2]))));"
+        )
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script, str(self.WORKER), json.dumps(args)],
+            capture_output=True, text=True, encoding="utf-8", timeout=90,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def test_live_wins_and_is_used_as_memory(self):
+        out = self._resolve({"live": {"generated_at": "2026-12-23T02:37:12Z", "entries": []}, "memory": None, "snapshot": None})
+        self.assertEqual(out["origin"], "live")
+        self.assertEqual(out["quota"]["generated_at"], "2026-12-23T02:37:12Z")
+
+    def test_memory_fallback_when_live_is_missing(self):
+        memory = {"generated_at": "2026-12-23T02:37:12Z", "entries": [{"provider": "gpt-sol"}]}
+        out = self._resolve({"live": None, "memory": memory, "snapshot": None})
+        self.assertEqual(out["origin"], "memory")
+        self.assertEqual(out["quota"]["generated_at"], "2026-12-23T02:37:12Z")
+        self.assertTrue(out["quota"]["entries"])
+
+    def test_snapshot_fallback_keeps_time_and_last_known(self):
+        snapshot = {
+            "captured_at": "2026-12-23T02:37:12Z",
+            "providers": {"gpt-sol": {"remaining_percent": 6.0}},
+            "last_known": {
+                "gpt-sol": {"remaining_percent": 6.0, "captured_at": "2026-12-23T02:37:12Z"},
+                "wb2api": {"credits_remaining": 27982.0, "credits_total": 116072.0, "remaining_percent": 24.1,
+                           "captured_at": "2026-12-23T02:37:12Z"},
+            },
+        }
+        out = self._resolve({"live": None, "memory": None, "snapshot": snapshot})
+        self.assertEqual(out["origin"], "snapshot")
+        q = out["quota"]
+        self.assertTrue(q["restored_from_snapshot"])
+        self.assertEqual(q["generated_at"], "2026-12-23T02:37:12Z")
+        self.assertEqual(q["last_known"]["gpt_sol_weekly"]["remaining_percent"], 6.0)
+        self.assertEqual(q["wb2api"]["status"], "error")
+        self.assertEqual(q["wb2api"]["last_known"]["credits_remaining"], 27982.0)
+        self.assertEqual(q["entries"], [])
+
+    def test_legacy_snapshot_without_last_known_still_restores(self):
+        snapshot = {"captured_at": "2026-12-22T15:00:00Z", "providers": {"gpt-sol": {"remaining_percent": 51.0}}}
+        out = self._resolve({"live": None, "memory": None, "snapshot": snapshot})
+        self.assertEqual(out["origin"], "snapshot")
+        self.assertEqual(out["quota"]["last_known"]["gpt_sol_weekly"]["remaining_percent"], 51.0)
+
+    def test_nothing_to_show_returns_none(self):
+        out = self._resolve({"live": None, "memory": None, "snapshot": None})
+        self.assertEqual(out["origin"], "none")
+        self.assertIsNone(out["quota"])
+
+    def test_load_state_fallback_chain_in_temp_tree(self):
+        """在临时目录里跑真实 loadState：无 live 文件 -> snapshot；有 live -> live；再缺 -> memory。
+
+        全程只碰 tempfile，绝不碰生产 out/unified-quota-live.json。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_dir = Path(tmp) / "orca-plugin"
+            out_dir = Path(tmp) / "out"
+            plugin_dir.mkdir(parents=True)
+            out_dir.mkdir(parents=True)
+            shutil.copyfile(self.WORKER, plugin_dir / "worker.mjs")
+            snapshot = {
+                "captured_at": "2026-12-23T02:37:12Z",
+                "providers": {"gpt-sol": {"remaining_percent": 6.0}},
+                "last_known": {
+                    "gpt-sol": {"remaining_percent": 6.0, "captured_at": "2026-12-23T02:37:12Z"},
+                    "wb2api": {"credits_remaining": 27982.0, "credits_total": 116072.0, "remaining_percent": 24.1,
+                               "captured_at": "2026-12-23T02:37:12Z"},
+                },
+            }
+            (out_dir / "last-quota-snapshot.json").write_text(json.dumps(snapshot), encoding="utf-8")
+            live_file = out_dir / "unified-quota-live.json"
+            live_payload = {
+                "generated_at": "2026-12-23T02:40:00Z",
+                "entries": [{"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 6.0, "status": "ok"}],
+                "sources": [{"name": "magpie.quota", "ok": True}],
+                "routing": {"decision": {"status": "ok", "provider": "gemini-neon", "remaining_percent": 70.0}},
+            }
+            script = (
+                "import { pathToFileURL } from 'node:url';"
+                "import { writeFileSync, unlinkSync } from 'node:fs';"
+                "const mod = await import(pathToFileURL(process.argv[1]).href);"
+                "const live = process.argv[2];"
+                "const out = [];"
+                "const first = await mod.loadState();"
+                "out.push({ step: 'snapshot', origin: first.quotaOrigin, gen: first.quota?.generated_at, restored: Boolean(first.quota?.restored_from_snapshot), lastGpt: first.quota?.last_known?.gpt_sol_weekly?.remaining_percent });"
+                "writeFileSync(live, process.argv[3], 'utf-8');"
+                "const second = await mod.loadState();"
+                "out.push({ step: 'live', origin: second.quotaOrigin, gen: second.quota?.generated_at, entries: (second.quota?.entries || []).length });"
+                "unlinkSync(live);"
+                "const third = await mod.loadState();"
+                "out.push({ step: 'memory', origin: third.quotaOrigin, gen: third.quota?.generated_at, entries: (third.quota?.entries || []).length });"
+                "console.log(JSON.stringify(out));"
+            )
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", script, str(plugin_dir / "worker.mjs"), str(live_file), json.dumps(live_payload)],
+                capture_output=True, text=True, encoding="utf-8", timeout=90,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            steps = {s["step"]: s for s in json.loads(proc.stdout.strip().splitlines()[-1])}
+
+        self.assertEqual(steps["snapshot"]["origin"], "snapshot")
+        self.assertTrue(steps["snapshot"]["restored"])
+        self.assertEqual(steps["snapshot"]["gen"], "2026-12-23T02:37:12Z")
+        self.assertEqual(steps["snapshot"]["lastGpt"], 6.0)
+        self.assertEqual(steps["live"]["origin"], "live")
+        self.assertEqual(steps["live"]["entries"], 1)
+        self.assertEqual(steps["memory"]["origin"], "memory")
+        self.assertEqual(steps["memory"]["gen"], "2026-12-23T02:40:00Z")
+        self.assertEqual(steps["memory"]["entries"], 1)
 
 
 if __name__ == "__main__":
