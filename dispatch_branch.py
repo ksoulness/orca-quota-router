@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -246,8 +247,172 @@ def branch_spec(route: dict[str, Any], config: dict[str, Any]) -> tuple[str, str
     return None
 
 
-def analysis_prompt(task: str, snapshot: dict[str, Any], context: str, *, is_new_chat: bool) -> str:
+def handoff_subject(task: str) -> str:
+    """Short, single-line subject for the Layer 2 handoff message (Orca shows it in the chat)."""
+    first = ""
+    for line in str(task or "").splitlines():
+        if line.strip():
+            first = " ".join(line.split())
+            break
+    if not first:
+        first = "分析与规划任务"
+    if len(first) > 48:
+        first = first[:48] + "…"
+    return f"0.🧭主控任务：{first}"
+
+
+def _parse_json_stdout(text: str) -> dict[str, Any] | None:
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        pass
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def _orca_error_text(stdout: str, stderr: str) -> str:
+    payload = _parse_json_stdout(stdout)
+    if isinstance(payload, dict):
+        err = payload.get("error")
+        if isinstance(err, dict):
+            code = str(err.get("code") or "").strip()
+            msg = str(err.get("message") or "").strip()
+            joined = " ".join(part for part in (code, msg) if part)
+            if joined:
+                return joined[:300]
+        elif err:
+            return str(err)[:300]
+    return ((stderr or "") + " " + (stdout or "")).strip()[:300]
+
+
+def send_orchestration_handoff(
+    bot_name: str,
+    session_id: str,
+    subject: str,
+    prompt: str,
+    *,
+    timeout: int = 60,
+) -> dict[str, Any]:
+    """Deliver the Layer 2 task via Orca's native `orchestration send --type handoff`.
+
+    Orca then natively attaches the `[Reply: orca orchestration reply --id <msg_id> ...]` two-way
+    receipt channel, so the fixed Layer 2 chat can always report back to the Layer 1 main chat.
+    The prompt is written to a temp UTF-8 file and passed through `--body-file` to dodge Windows
+    command-line quoting / newline / length truncation; the temp file is always cleaned up.
+    """
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            newline="\n",
+            prefix="quota-router-l2-",
+            suffix=".md",
+            delete=False,
+        ) as handle:
+            handle.write(prompt)
+            tmp_path = Path(handle.name)
+        proc = subprocess.run(
+            [
+                resolve_orca_bin(),
+                "orchestration",
+                "send",
+                "--to",
+                f"bot:{bot_name}",
+                "--chat",
+                session_id,
+                "--type",
+                "handoff",
+                "--subject",
+                subject,
+                "--body-file",
+                str(tmp_path),
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        payload = _parse_json_stdout(proc.stdout)
+        ok = proc.returncode == 0 and not (isinstance(payload, dict) and payload.get("ok") is False)
+        if ok:
+            return {"ok": True, "payload": payload, "error": None}
+        return {"ok": False, "payload": payload, "error": _orca_error_text(proc.stdout, proc.stderr)}
+    except Exception as exc:
+        return {"ok": False, "payload": None, "error": f"{type(exc).__name__}: {exc}"[:300]}
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def deliver_analysis_prompt(
+    prompt: str,
+    session_id: str,
+    *,
+    bot_name: str | None = None,
+    subject: str = "",
+    timeout: int = 60,
+) -> dict[str, Any]:
+    """Send a Layer 2 task: native orchestration handoff first, `orca agent send` as fallback."""
+    subject = subject or "0.🧭主控任务"
+    handoff_error: str | None = None
+    if bot_name:
+        handoff = send_orchestration_handoff(bot_name, session_id, subject, prompt, timeout=timeout)
+        if handoff["ok"]:
+            return {
+                "delivery_mode": "orchestration_handoff",
+                "handoff_subject": subject,
+                "handoff": handoff["payload"],
+                "send": None,
+                "handoff_error": None,
+            }
+        handoff_error = handoff["error"]
+    sent = subprocess.run(
+        [resolve_orca_bin(), "agent", "send", session_id, prompt, "--json"],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    return {
+        "delivery_mode": "agent_send_fallback",
+        "handoff_subject": subject if bot_name else None,
+        "handoff": None,
+        "send": _parse_json_stdout(sent.stdout),
+        "handoff_error": handoff_error,
+    }
+
+
+def analysis_prompt(
+    task: str,
+    snapshot: dict[str, Any],
+    context: str,
+    *,
+    is_new_chat: bool,
+    bot_name: str | None = None,
+) -> str:
     route = snapshot["routing"]["decision"]
+    target_bot = str(bot_name or "").strip() or "<本Bot名>"
     header = (
         "你是本 Bot 固定的第二层「分析与规划」专用聊天（v3 架构）。"
         if is_new_chat
@@ -272,7 +437,17 @@ def analysis_prompt(task: str, snapshot: dict[str, Any], context: str, *, is_new
    - 需要轻量 AGY 执行且 Neon 可用时可选 `--choice helium`
    - **唯一例外**：只有主人明确授权“用 Neon/Sol 自己做”时，才用 `--choice self-neon --owner-approved` 或 `--choice self-sol --owner-approved` 新建一个第三层 `[工作者]` 子聊天去执行，绝不在本固定分析聊天里直接动手！
 4. 双/三方会审或 `pjdsh`/`pjpi` 仅在主人明确点名时调用 `dispatch_review.py` / `dispatch_worker.py`（同样以 `[工作者]` 子聊天执行）。
-5. 完成后把精炼结论与交付结果回报第一层主聊天。
+5. **完成后必须回传第一层主聊天（铁律，两道硬保险，违反即断链）**：
+   - **严禁只在 `0.🧭主控` 聊天窗口里输出完事而不回传第一层**——第一层主聊天收不到结论就等于断链，老大也永远看不到回报。
+   - 回传目标：`bot:{target_bot}`（本 Bot 的第一层主聊天）。
+   - 若本任务派了第三层 `[工作者]`：必须等全部工作者 `worker_done` 验收汇总后**一次性**回传，半截派发中不要提前静默结案。
+   - **第一道（优先，原路回执）**：若本条消息带有 `[Reply: orca orchestration reply --id <msg_id> ...]` 句柄，完成后**必须**调用
+     `orca orchestration reply --id <msg_id> --body-file <精炼结论文件>`
+     原路回传，唤醒第一层主聊天。
+   - **第二道（无句柄时主动推回，自动兼容 Home 换卷）**：若没有 `[Reply: ...]` 句柄（如新建聊天、切模型重发，或 reply 因原 Home 换卷报 `terminal_not_found`），**必须**调用
+     `orca orchestration send --to bot:{target_bot} --type handoff --subject '0.🧭主控结论：<任务简题>' --body-file <精炼结论文件>`
+     把结论主动推回该 Bot 当前最新的第一层主聊天。
+   - 回传内容保持精炼、结论先行；若有需要老大拍板的选项一并标明，交由第一层主聊天回复老大并挂右侧 `Needs you` 卡片。
 """
 
 
@@ -395,7 +570,9 @@ def main() -> int:
 
     if existing_session:
         health = check_rollover_health(existing_session, config)
-        prompt = analysis_prompt(args.task, snapshot, args.context, is_new_chat=False)
+        prompt = analysis_prompt(
+            args.task, snapshot, args.context, is_new_chat=False, bot_name=args.bot
+        )
         cli_info = resolve_chat_model_cli(config)
         if cli_info.get("available"):
             current = inspect_chat(existing_session, config=config, cli_info=cli_info)
@@ -422,6 +599,7 @@ def main() -> int:
                             "routed": True,
                             "reused_fixed_analysis_chat": True,
                             "switched": True,
+                            "delivery_mode": "switch_chat_in_place",
                             "switch_mode": switched["mode"],
                             "sessionId": existing_session,
                             "bot": args.bot,
@@ -439,14 +617,11 @@ def main() -> int:
                 return 0
 
         # Already on exact target agent/model/effort -> send task directly to fixed Layer 2 chat.
-        sent = subprocess.run(
-            [resolve_orca_bin(), "agent", "send", existing_session, prompt, "--json"],
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
+        delivery = deliver_analysis_prompt(
+            prompt,
+            existing_session,
+            bot_name=args.bot,
+            subject=handoff_subject(args.task),
         )
         print(
             json.dumps(
@@ -462,7 +637,11 @@ def main() -> int:
                     "effort": effort,
                     "route": route,
                     "rollover_health": health,
-                    "send": json.loads(sent.stdout),
+                    "delivery_mode": delivery["delivery_mode"],
+                    "handoff_subject": delivery["handoff_subject"],
+                    "send": delivery["send"],
+                    "handoff": delivery["handoff"],
+                    "handoff_error": delivery["handoff_error"],
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -471,7 +650,9 @@ def main() -> int:
         return 0
 
     # First time (or explicit --new-chat): create the single fixed Layer 2 Analysis chat and register it.
-    prompt = analysis_prompt(args.task, snapshot, args.context, is_new_chat=True)
+    prompt = analysis_prompt(
+        args.task, snapshot, args.context, is_new_chat=True, bot_name=args.bot
+    )
     command = [
         resolve_orca_bin(),
         "agent",

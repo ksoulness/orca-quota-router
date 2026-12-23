@@ -70,6 +70,7 @@ def build_policy(bot_name: str) -> str:
 2. **第二层（固定 `0.🧭主控：分析与规划，Neon/Sol`）——只分析规划，绝对不亲自 work**：
    - 严禁在 `0.🧭主控` 里直接写代码、跑长命令或改线上，也不自己切模型。
    - 分析出方案后，**由 `0.🧭主控` 直接拍板调用 `dispatch_execution.py`**（底层 `orca orchestration worker-start`，完成后 2 分钟自动关闭归档）派发第三层 `[工作者]`：默认 `--choice dsh`（可选 `--choice helium`）；仅老大明确授权“用 Neon/Sol 自己干”时，才用 `--choice self-neon|self-sol --owner-approved` 开第三层 `[工作者]`。
+   - **完成后必须回传第一层主聊天（铁律，两道硬保险）**：**严禁只在 `0.🧭主控` 聊天窗口里输出完事而不回传第一层**（那样第一层主聊天永远收不到结论、老大也看不到回报，等于断链）；若本任务派了第三层 `[工作者]`，必须等全部工作者 `worker_done` 验收汇总后**一次性**回传，半截派发中不要提前静默结案；回传优先用原消息自带的 `[Reply: orca orchestration reply --id <msg_id> ...]` 句柄执行 `orca orchestration reply --id <msg_id> --body-file <精炼结论文件>` 原路唤醒第一层，若没有句柄（新建聊天、切模型重发，或 reply 因 Home 换卷报 `terminal_not_found`）则执行 `orca orchestration send --to bot:<BotName> --type handoff --subject '0.🧭主控结论：<任务简题>' --body-file <精炼结论文件>` 主动推回该 Bot 当前最新第一层主聊天；回传保持精炼、结论先行，需老大拍板的选项一并标明，交由第一层回复老大并挂右侧 `Needs you` 卡片。
 
 3. **第三层（`[工作者]` · `orca orchestration worker-start`）**：
    - 全部具体执行、授权贵模型自干、双/三方会审（`dispatch_review.py`）和 `pjdsh`/`pjpi`（`dispatch_worker.py`）一律以自动关闭归档的 `[工作者]` 运行，严禁裸跑 `orca agent launch` 在侧边栏堆永久聊天。

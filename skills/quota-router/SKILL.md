@@ -52,6 +52,12 @@ All owner messages enter the main chat first. Triage by task weight:
 
 - **STRICT RULE: Analysis & planning ONLY — NEVER execute concrete work yourself**.
 - Do NOT switch your own model or manage rollover; Layer 1 owns both.
+- **⛔ NEVER END SILENTLY INSIDE `0.🧭主控` — ALWAYS REPORT BACK TO THE LAYER 1 MAIN CHAT (two hard guarantees)**:
+  - **严禁只在 `0.🧭主控` 聊天窗口里输出完事而不回传第一层** —— 第一层主聊天收不到结论就等于断链，老大也永远看不到回报。
+  - If this task dispatched Layer 3 `[工作者]` workers: wait for every worker's `worker_done`, verify and aggregate, then report back **once** — never settle silently mid-dispatch.
+  - **Path 1 (preferred, in-place receipt)**: when the incoming message carries a `[Reply: orca orchestration reply --id <msg_id> ...]` handle, finish with `orca orchestration reply --id <msg_id> --body-file <conclusion file>` — it wakes the Layer 1 main chat that dispatched you.
+  - **Path 2 (no handle — brand-new chat, re-sent prompt after a model switch, or `reply` failing with `terminal_not_found` after a Home rollover)**: push it yourself with `orca orchestration send --to bot:<BotName> --type handoff --subject '0.🧭主控结论：<short task title>' --body-file <conclusion file>` — it lands in that Bot's current Layer 1 main chat and survives a Home rollover.
+  - Keep the report concise and conclusion-first; list any options needing the owner's decision so Layer 1 can answer the owner and raise the right-sidebar `Needs you` item.
 - Once planning is ready, **Layer 2 directly dispatches Layer 3 `[工作者]` child workers** (`dispatch_execution.py`, auto-closing 2m after completion):
   - Default execution: `--choice dsh` (or `--choice lite` / `--choice free` / `--choice helium` / `--choice auto --complexity low|medium|high`).
   - **Only exception**: when the owner explicitly approves "let Neon/Sol execute it itself", STILL do not work inside Layer 2 — spawn a Layer 3 `[工作者]` with `--choice self-neon --owner-approved` or `--choice self-sol --owner-approved`.
