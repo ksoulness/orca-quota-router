@@ -1,6 +1,6 @@
-# 系统架构详解（v3）
+# 系统架构详解（v3.1）
 
-本文档说明 **Orca Quota Router v3** 的完整工程设计，覆盖三层职责划分、双窗口路由决策、原地跨 Agent 切换、上下文双水位换卷、0-Token 自动巡查与误报降噪。
+本文档说明 **Orca Quota Router v3.1** 的完整工程设计：三层职责划分、5h/周双窗口 + 二维动态底线路由决策、原地跨 Agent 切换、全服动态枚举与全聊天分级换卷、Muse 重置信号接入、0-Token 自动巡查与误报降噪，以及控制台插件侧的运行时兜底。
 
 ---
 
@@ -13,48 +13,75 @@
 3. **撞限后上下文断裂**：额度耗尽时手工新开聊天会丢上下文；若不切换，定时任务会在队列里不断堆积红色失败卡片。
 4. **越权惯性**：如果 `SOUL.md` 上半段写了「一步闭环免问直做」、底部才写三层路由，轻量模型（如 Flash）会在主聊天里直接跑 `pwsh`/查库/改配置。
 
-### v3 三层分工
+### v3.1 三层分工
 
 | 层级 | 运行位置与默认模型 | 唯一职责 | 绝对禁区 |
 | :--- | :--- | :--- | :--- |
 | **第一层（前台总控）** | Bot Home Chat<br/>`dsh / nas/group/deepseek-v4-1-flash (low)` | 唯一总入口；极简纯文字问答；查额度并控制第二层原地切模型/换卷；转发任务；待拍板必推右侧 `Needs you` 事项卡；关闭 `handoff` 回执 | **严禁亲自执行任何业务 `pwsh`/`ssh`/查库/改配置/重启**；**派完 `0.🧭主控` 或 `[工作者]` 立即一句话收尾，严禁原地轮询**；**严禁待拍板只用纯文字问而不建右侧事项**（全部靠 `SOUL.md` 顶置硬禁令锁死） |
-| **第二层（固定大脑）** | 每 Bot 仅 1 条固定聊天<br/>`0.🧭主控：分析与规划，Neon / Sol` | 深度分析、故障根因定位、策略/架构规划；拍板后直接调用 `dispatch_execution.py` 派发第三层 | **严禁亲自写代码、跑长命令或改线上**；不自行切模型 |
+| **第二层（固定大脑）** | 每 Bot 仅 1 条固定聊天<br/>`0.🧭主控：分析与规划，Neon / Sol` | 深度分析、故障根因定位、策略/架构规划；拍板后直接调用 `dispatch_execution.py` 派发第三层；**结论必须回传第一层** | **严禁亲自写代码、跑长命令或改线上**；不自行切模型 |
 | **第三层（执行层）** | `orca orchestration worker-start`<br/>`[工作者]` 嵌套子聊天 | 所有具体干活、只读取证、代码改造、授权贵模型自干（`self-neon/sol`）、会审（Carbon/Astra/Opus） | 严禁裸跑 `orca agent launch` 在侧边栏堆永久聊天；**完成后 2 分钟自动关闭归档** |
 
-> **三层豁免（`three_layer_exempt_bots`）与专项聊天特区**：
-> - 纯中转或监督型 Bot（如 `Router`、`Hub`）不建 `0.🧭主控`，保留单主聊轻架构。
-> - 三层分流限制与自动换卷**仅对每个业务 Bot 的「主聊天（Home，`home: true`）」与「`0.🧭主控：分析与规划`」两条聊天生效**；主人在任意 Bot 下手动新建的独立特殊聊天自动豁免三层干活限制与自动换卷，可直接在该聊天内执行专项任务，同时仍保留 Router 30m 巡查的撞限/无额度自动原地切模型兜底。
+> **三层豁免（`three_layer_exempt_bots`）与全聊天分级作用域**：
+> - 纯中转或监督型 Bot（如 `Router`、`Hub`）不建 `0.🧭主控`，保留单主聊轻架构；`Router` 另挂专用 30m 巡查子聊 `1.🛡️`。
+> - 三层分流限制**只约束每个业务 Bot 的「主聊天（Home，`home: true`）」与「`0.🧭主控：分析与规划`」**；主人在任意 Bot 下手动新建的独立特殊聊天豁免三层干活限制（仍保留 Router 30m 撞限/无额度自动原地切模型兜底），但**不再豁免全服换卷**：非自动化的普通支线超 `100` 条 / `14 万字` 高安全线即纳入换卷提醒与续接，绑定了定时自动化的固定子聊只告警不盲换（详见 §4）。
+
+### 第二层结论必须回传第一层（断链双保险）
+
+`0.🧭主控` 干完只在自窗口输出、从不回传第一层，是第一层「派完即停」之后最容易断链的一环。
+
+- `dispatch_branch.py` 给固定 `0.🧭主控` 派单时优先走 Orca 原生 `orca orchestration send --to bot:<Bot> --chat <session> --type handoff --subject ... --body-file <临时 UTF-8 文件> --json`（发完即清理临时文件），Orca 会原生附带 `[Reply: orca orchestration reply --id <msg_id> ...]` 双向回执通道；
+- 仅当未传 `--bot`、或发送端环境报错（如 `no_active_sender_terminal` / `same_chat`）时才平滑回退旧的 `orca agent send`，输出 JSON 用 `delivery_mode: orchestration_handoff | agent_send_fallback` 标注（失败时另带 `handoff_error`）；
+- `analysis_prompt()` 写死回传铁律：**严禁只在 `0.🧭主控` 聊天窗口里输出完事而不回传第一层**——有 `[Reply: ...]` 句柄就走 `orca orchestration reply --id <msg_id> --body-file <精炼结论文件>` 原路回传；无句柄（新建聊天 / 切模型重发 / `reply` 因 Home 换卷报 `terminal_not_found`）就走 `orca orchestration send --to bot:<BotName> --type handoff --subject '0.🧭主控结论：<任务简题>' --body-file <精炼结论文件>` 主动推回该 Bot 最新第一层主聊天（自动兼容 Home 换卷）；派了第三层 `[工作者]` 则等全部 `worker_done` 验收汇总后一次性回传。
 
 ---
 
-## 2. 双窗口实时额度路由（5h + Weekly）
+## 2. 双窗口 + 二维动态底线路由（5h + Weekly）
 
-### 采集链路（3 源并行）
+### 采集链路（3 源并行 + 可选 wb2api）
 
-`collect_quota.py` 使用 `ThreadPoolExecutor(max_workers=3)` 并发采集三路只读数据源（耗时从 ~14s 降到 ~6–8s）：
+`collect_quota.py` 使用 `ThreadPoolExecutor` 并发采集只读数据源（耗时从 ~14s 降到 ~6–8s）：
 
 1. `orca account list --json`：识别当前选中的主账号 UUID 与缓存窗口；
 2. `agy usage --json`：采集活跃 Antigravity 账号的实时 `5h` 与 `weekly` 剩余百分比；
-3. `ssh <host> "docker exec ... magpie quota --json"`：采集远端网关机 Magpie 中的 Codex/GPT Pro 池剩余百分比。
+3. `ssh <host> "docker exec ... magpie quota --json"`：采集远端网关机 Magpie 中的 Codex/GPT Pro 池剩余百分比；
+4. （可选）`config.json -> wb2api` 启用且 `ssh_host` 非空时，把 wb2api 只读聚合积分并进同一线程池（`ssh ... python3 -c <base64 聚合脚本>`，只回传脱敏汇总数字，绝不影响主路由，详见 §7）。
 
-所有邮箱、Token、历史费用明细（`holds`）在解析阶段即丢弃，不进入统一 JSON。
+所有邮箱、Token、历史费用明细（`holds`）在解析阶段即丢弃，不进入统一 JSON。写入 `--out` 与 `out/last-quota-snapshot.json` 一律走 `_atomic_write_text()`（同目录临时文件 + `os.replace`），并发读者不会读到半截 JSON。
 
 ### 决策规则（`quota_router.py -> decide_route`）
 
 ```text
+Step 0 · 二维动态底线 compute_dynamic_budget(remaining_percent, reset_at, now, config, sprint_signal)
+  周底线随「距有效周重置剩余小时」动态放低（config.json -> dynamic_budget.floor_schedule）：
+    > 48h  → 10.0%
+    24 ~ 48h → 6.0%
+    12 ~ 24h → 3.0%
+    <= 12h → 1.0%
+  冲刺期（精确时间直接重置 <= 48h，或临近自然重置 <= 18h）→ sprint_floor_percent = 1.0%
+  无 reset_at 时安全回退静态 threshold_percent（10.0%）
+  档位 budget_tier：sprint / abundant / normal / conserve / exhausted
+
 Step 1 · Gemini 主账号
-  要求：status == "ok" 且 active == True 且 weekly > 10% 且 5h > 2%
+  要求：status == "ok" 且 active == True 且 weekly > dynamic_floor 且 5h > 2%
   命中 → 路由至 Gemini Neon (antigravity / gemini-4-neon / high)
 
 Step 2 · GPT Pro 接管（仅 plan == "pro"，Plus 与月窗口永久排除）
-  要求：status == "ok" 且 weekly >= 10% 且 (无 5h 读数 或 5h > 2%)
-  命中 → 路由至 GPT Pro Sol (codex / nas/group/gpt-6-2-sol / medium)
+  要求：status == "ok" 且 weekly >= dynamic_floor 且 (无 5h 读数 或 5h > 2%)
+  命中 → 路由至 GPT Pro Sol (codex / gpt-5.2-pro / medium)
 
-Step 3 · 均不可用
+Step 3 · 冲刺覆盖（reset_signals 给出确切重置时间时优先）
+  Codex / GPT 直接重置 → 自动优先切 Sol 冲刺（reason = sol_direct_reset_sprint）
+  Gemini 直接重置 → 锁定 Neon 冲刺（reason = neon_direct_reset_sprint）
+  超过 48h 只提前 effective_reset_at，进入 48h 窗自动转冲刺；冲刺结束/已重置后回落常规顺序
+
+Step 4 · 均不可用
   返回 status = "owner_decision_required" + owner_recommendations：
   - force_recommendation：余量相对最多的通道（说明绕过的门槛）
   - schedule_recommendation：最早重置时间（若因 5h 归零受阻，优先推荐更早的 5h 重置时间而非周重置）
 ```
+
+- **`5h > 2%` 硬门控不可绕过**：动态底线与冲刺只影响「周底线」。
+- `decide_route(..., reset_signals=None)` 返回体附带 `dynamic_budget` 摘要（每通道 `hours_to_reset` / `dynamic_floor` / `budget_tier` / `effective_reset_at` / `sprint_active`）。
 
 ---
 
@@ -67,29 +94,66 @@ Step 3 · 均不可用
 
 ---
 
-## 4. 上下文双水位防膨胀换卷（`rollover_analysis.py`）
+## 4. 全服动态枚举与全聊天分级换卷（`rollover_analysis.py`）
 
-同时监控 **L1 Home Chat** 与 **L2 固定 `0.🧭主控`** 的上下文健康度：
+- **动态发现全服 Bot**：`collect_context_levels()` 用 `orca bot list --json` 动态枚举全服 Bot（与 `config.json` 的 `analysis_chats` / `three_layer_exempt_bots` 取并集；命令失败平滑回退 config 列表），新建 Bot 自动纳入，不再靠手工登记。
+- **全聊天分级**：每个 Bot 的全部聊天都会测水位，排除 `Home`、固定 `0.🧭主控`、`归档·` 旧聊、`[工作者]` 临时子聊、已关闭聊天与 `config.json -> rollover_exempt_sessions`：
 
-| 层级 | 预警线（`warn`） | 换卷线（`rollover`） | 换卷执行方式 |
+| 角色 | 判定 | warn / max | auto 行为 |
 | :--- | :--- | :--- | :--- |
-| **L1 Home Chat** | 60 条 / 80k 字 / 底层 DSH 3.0 MB | 100 条 / 140k 字 / 底层 DSH 5.0 MB | 唤醒第一层将未完事项落盘 `memory/handover-YYYY-MM-DD.md` 后自跑 `orca bot new-chat` |
-| **L2 `0.🧭主控`** | 30 条 / 45k 字 | 40 条 / 60k 字 | 等空闲后提炼 ≤500 字摘要，跑 `rollover_analysis.py rebuild`：新建 `0.🧭主控` → 旧聊改名 `归档·分析与规划（MM-DD）` → 摘要归档 `memory/` → 原子更新 `config.json` |
+| `Home` | 主聊天 | `60` 条 / `8 万字` → `100` 条 / `14 万字` | 超线空闲 → 向该 Bot Home 发换卷 nudge（自落盘 `memory/handover-YYYY-MM-DD.md` 并把路径与核心未完事项置顶写入 `MEMORY.md`，再自跑 `orca bot new-chat --json`）；**仅当 Home 自身 `agent == dsh` 时才看 `5MB` 的 `dsh_mb` 触发**（`antigravity`/`codex` 永不触发，且自动排除同目录 worker 会话 jsonl） |
+| `0.🧭主控` | 固定第二层 | `30` 条 / `4.5 万字` → `40` 条 / `6 万字` | 超线空闲 → nudge 该 Bot Home 后跑 `rollover_analysis.py rebuild`（新建 `0.🧭主控` → 旧聊改名 `归档·分析与规划（MM-DD）` → 摘要归档 `memory/` 并喂入新聊 → 原子更新 `config.json`） |
+| `branch` | 非自动化普通支线 | `60` 条 / `8 万字` → `100` 条 / `14 万字` | 超线空闲 → 向该 Bot Home 发支线 nudge，由该 Bot 整理摘要后跑 `rollover-branch`（摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、原聊改名 `归档·<原标题>（MM-DD）`、`continue_branch.py --mode new-branch` 同名新开并喂摘要） |
+| `automation_bound` | `orca automations list --json` 绑定固定 chat/session 的自动化子聊 | `80` 条 / `12 万字` → `120` 条 / `18 万字` | **只输出 `action: warn_automation_migrate`，绝不自动新建换卷（防断绑）**，超硬线进 `Needs you` 提醒人工原子迁绑 |
+
+- **插件后台**：`worker.mjs` 每 2h 0-Token 跑 `rollover_analysis.py auto`（超时 180s）。无终端句柄的独立进程按候选链自动补 `--from`：`config.auto_rollover.sender_run_id`（`run:<id>`，durable 且业务 Bot 可回执）→ `orca_session_id:<Router Home chat>`（Orca 当前拒收 `session_caller_chat_not_declarable`，自动跳过）→ `bot:<sender_bot>` 兜底，有 session env 时不传。
+- **nudge 静默收尾**：`home` / `analysis` / `branch` 三类 nudge 正文都写明「后台例行上下文保洁：完成后先 `orca orchestration reply --id <原消息ID> --body '已完成换卷'` 关掉 handoff，回执若报 `terminal_not_found` 忽略不重试，最终回复直接 `NO_REPLY`，不要在主聊天向主人播报换卷详情（仅换卷失败或有待拍板阻塞项才提醒主人）」。
+- **性能**：bot 元数据 6 并发 + 全部会话 16 并发测量，并用 `out/rollover-levels-cache.json` 按 `lastActivityAt` 复用未变化聊天的计数（冷跑约 33s，热跑约 3s）。
 
 > **DSH 底层体积防漏检**：仅统计 Orca 外层对话条数时，大量 `pwsh` 工具输出可能导致底层 `session.v4.jsonl` 膨胀到数 MB 却只显示十几条外层消息。`rollover_analysis.py` 额外检查最新活跃的 `session.v4.jsonl` 体积，并加 `messages >= 8` 防误判门控，防止刚换完的新 Home Chat 被旧文件误触发。
 
 ---
 
-## 5. 30 分钟 0-Token 自动巡查救援与降噪
+## 5. Muse 重置信号接入与 30m 收件箱兜底
+
+链路：Muse → Hub `codex-gemini-reset-forward` → Router，由 `reset_signals.py` 写入 `out/reset-signals.json`（运行态文件，不入库）并判定：
+
+| # | 信号 | action | 处理 |
+| --- | --- | --- | --- |
+| 1 | `kind == reset_card`（重置卡 / banked reset / 到期提醒） | `ignore` | 完全忽略：不改时间/阈值、不冲刺、不推送；靠 `collect_quota.py` 周余量单次突增 `>= 15%`（`out/last-quota-snapshot.json`）自动识别手动兑换并解救援冷却 |
+| 2 | `certainty == possible`（可能重置 / 未确认落地）或 `kind == unknown`（类型未说明） | `ignore_keep_plan` | 仅落盘留痕，按原计划走；**绝不冲刺、不改时间、不切模型** |
+| 3 | `direct_reset` + `confirmed_scheduled` + `time_precision == exact` | `reset_at > now` → `sprint`；否则 `refresh_now` | 提前该通道有效重置时间并激活冲刺（Codex→Sol / Gemini→Neon）；已过重置时刻则清冲刺并立刻强刷额度 |
+| 4 | `direct_reset` + `confirmed_scheduled` + `time_precision in (estimated, none)` | `notify_owner` | 不自动冲刺、不擅自切模型；`needs_owner_push = True`，巡查进 `needs_owner_items` 建 **`Needs you`** 卡片请主人拍板 |
+| 5 | `direct_reset` + `completed`（已重置落地） | `refresh_now` | 终结该通道此前所有活跃冲刺信号，强刷实时额度、解冷却、恢复常规路由 |
+
+- **事件去重 / 状态升级**：按 `event_id`（`reset-watch-<ID>`）存储；同一事件从 `possible` / `estimated` 升级到 `exact` / `completed` 会覆盖更新，同级或更低状态才被去重忽略。
+- **时间提取优先级（#163 口径）**：正文会把「公告时间」与「详细重置时间」分开写，因此解析按序取时间 —— ① `精确时间\s*[：:]`；② `(?:详细重置时间|预计重置时间|重置时间|到期时间)\s*[：:]`（允许中间带 `约/估算` 前缀）；③ 都没有才回退扫描全文，且先整行剔除以 `公告时间 / 发布时间 / 检测时间 / 发帖时间` 开头的行，避免把公告时间误当成重置时间。
+- **30m 巡查 0-Token 收件箱兜底**：`auto_patrol_rescue.py` 每轮先跑 `reset_signals.sync_from_orca_inbox()`（`orca orchestration inbox --full --json --limit 50`，读 `config.json -> reset_signals.inbox_thread`，默认 `codex-gemini-reset-forward`），只认正文含 `reset-watch-<ID>` 的真实 Muse 重置事件（`转发格式` / `对齐补充` / `纳入…口径` / `回执确认` 等规则对齐帖一律忽略，`#161/#163/#166` 绝不当真事件），按消息时间顺序 `ingest` 入库并输出 `muse_reset_status`（`inbox_checked` / `inbox_matched` / `newly_ingested` / `active_sprints` / `pending_owner_notifications` / `recent_signals_24h` / `has_reset_feedback` / 中文 `summary`）。重置卡或可能重置只记 `has_reset_feedback` 保持 precheck 全绿 0 唤醒；精确时间直接重置或已重置落地会立刻驱动紧随其后的 `collect_quota.py` 刷新并进冲刺/恢复。
+
+---
+
+## 6. 30 分钟 0-Token 自动巡查救援与降噪
 
 `auto_patrol_rescue.py` 采用「**0-Token `precheck` + 规则内自动救援 + 规则外 `Needs you`**」三段式闭环：
 
-1. **并行扫描（~18s）**：`ThreadPoolExecutor(max_workers=4)` 同时跑实时额度、`supervise_bots`、全服模型盘点（`scan_model_chats`）、失败队列扫描（`manage_queues`）及 `runsIn: new` 定时任务检查。
-2. **全绿 0 Token 跳过**：无任何异常时 `precheck` 输出 `ALL_CLEAN` 并返回 **exit code 1**，Orca 调度器直接跳过本次唤醒，**消耗 0 Token**。
+1. **并行扫描（~18s）**：`ThreadPoolExecutor(max_workers=4)` 同时跑实时额度、`supervise_bots`、全服模型盘点（`scan_model_chats`）、失败队列扫描（`manage_queues`）、Muse 收件箱兜底与 `runsIn: new` 定时任务检查。
+2. **全绿 0 Token 跳过 + 防假绿**：无任何异常时 `precheck` 输出 `ALL_CLEAN` 并返回 **exit code 1**，Orca 调度器直接跳过本次唤醒（消耗 0 Token）；扫描自身抛错时顶层 `try/except` 写 `out/patrol-precheck-error.json` 并返回 **exit 0**（唤醒巡查建 `Needs you`），绝不伪装全绿。
 3. **误报降噪（`supervise_bots.py`）**：
    - 仅扫描 6 小时内活跃未关闭聊天；
-   - 优先识别真实硬错误前缀（`[error]`、`ENOENT:`、`DeepSeek Harness couldn't start`、`unknown model option`、`429`、`用量上限`）；
+   - 优先识别真实硬错误前缀（`[error]`、`ENOENT:`、`DeepSeek couldn't start`、`unknown model option`、`429`、`用量上限`）；
    - 过滤正常复盘/汇报正文中顺带提及“额度/ENOENT/quota-router”的段落，确保异常清单 0 误报。
 4. **分层处置**：
-   - **明确规则内**：空闲 Gemini↔GPT 互切（附 2h 冷却与 24h ≥2 次防震荡熔断）、清理已知瞬态授权/限流失败排队。
-   - **规则外一律建 `Needs you`**：双额度同低、未约定模型（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude）出错、受保护模型（Astra/Carbon/Opus）出错、`ENOENT` 会话损坏、运行中聊天需确认强停、`runsIn: new` 定时任务滞留耗尽通道。
+   - **明确规则内**：空闲 Gemini↔GPT 互切（附 2h 冷却与 24h ≥2 次防震荡熔断）、清理已知瞬态授权/限流失败排队、精确时间直接重置冲刺切空闲固定分析聊（并在冲刺结束后切回）、周余量突增 `>= 15%` 清救援冷却。
+   - **规则外一律建 `Needs you`**：双额度同低、未约定模型（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude）出错、受保护模型（Astra/Carbon/Opus）出错、`ENOENT` 会话损坏、运行中聊天需确认强停、`runsIn: new` 定时任务滞留耗尽通道、**已确认直接重置但未给具体时间**、**插件自动换卷停摆超 6h**（`out/auto-rollover-state.json` 超 6h 未更新 → `auto_rollover_stalled`）、**自动化固定子聊超硬线**（`automation_chat_needs_migration`）、`precheck` 自检崩溃。
+5. **巡查战报（严禁 `NO_REPLY` 隐身）**：被唤醒后即使本轮 0 切换、0 清理、`needs_owner_items` 为空，也要在巡查子聊内输出 4 行精简战报（北京时间 + 战报 / Gemini·GPT 余量与动态档位 / **Muse 重置反馈** `muse_reset_status.summary` / 全服状态）；`muse_reset_status` 随 `out/patrol-findings-live.json` 输出。
+
+---
+
+## 7. 控制台插件（`trusted-worker` v0.4.0）与运行时兜底
+
+- **入口与状态栏**：`zap` 图标独立面板 + 右下角状态栏实时显示 Magpie GPT Pro 周余量（低于阈值标红，含冲刺态），每 15 分钟 0-Token 静默刷新，点击直开面板；后台每 2h 0-Token 跑 `rollover_analysis.py auto`。
+- **可选 wb2api 聚合卡片**：`config.json -> wb2api`（`enabled` / `ssh_host` / `ssh_connect_timeout_seconds` / `config_path` / `overview_url`）；`collect_quota.py` 并行 `ssh …` 远端读 `config_path` 的 `api_key` 调 `overview_url`，**只回传脱敏汇总数字**（绝不回传 `api_key` / `nickname` / `uid`），`quota_router.summarize_wb2api_overview()` 纯聚合 `credits_remaining / credits_total / remaining_percent / total_accounts / healthy_accounts / cooling_accounts / disabled_accounts / sticky_sessions`（禁用账号不计入），写入 `unified-quota-live.json` 顶层 `wb2api`；未启用 / 失败绝不影响 Gemini·GPT 路由决策。面板在 `GPT · 周` 行下方渲染 `wb2api · 积分` 行，未启用时不占版面。
+- **ssh 源加固**：`~/.ssh/config` 存在时显式带 `-F`（服务 / Electron 子进程的 HOME 与交互 shell 可能不同）；`magpie.quota` 与 `wb2api.overview` 首次 `exit_code=255` 或超时后隔 `0.8s` 自动重试一次（源记录多一个 `attempts`）；ssh 传输层失败把 stderr 归一成白名单短类别（`hostname_unresolved` / `connection_refused` / `connection_timed_out` / `permission_denied` / `network_unreachable` / `host_key_unverified` / `ssh_failed`），绝不回显主机名 / IP / 用户名 / 密钥。
+- **`PROGRAMDATA` 补齐**：插件 worker 的 Electron 风格 env 缺 `PROGRAMDATA`（Windows OpenSSH 必需，缺失会 ~12ms 退出 255 且 stderr 全空）；`worker.mjs -> ensureWindowsEnv()` 与 `collect_quota._ssh_subprocess_env()` 两侧按 `SystemDrive` / `USERPROFILE` 补齐 `PROGRAMDATA / SystemRoot / WINDIR / ComSpec / SYSTEMDRIVE / USERPROFILE / HOME`，已有变量一律不覆盖。
+- **原子写盘 + 快照兜底**：`--out` 与 `out/last-quota-snapshot.json` 全程原子替换；`worker.mjs -> loadState()` 缓存 `lastValidQuota`，`QUOTA_OUT` 读失败时依次回退「内存上次成功配额 → `out/last-quota-snapshot.json`」（`restored_from_snapshot=true` + `generated_at`），面板显示「（历史快照）· 等待下次刷新」而不是「暂无快照」；`state.quotaOrigin` 记录 `live / memory / snapshot / none`。
+- **额度行常驻**：`GPT · 周` 与 `wb2api · 积分` 两行在任何状态下都渲染，失败轮用 `last_known`（各带 `captured_at`）显示「（拉取失败）· 上次 X%」，状态栏区分 `GPT: 拉取失败`（warning）与 `GPT: 待刷新`。

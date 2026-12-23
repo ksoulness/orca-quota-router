@@ -1,6 +1,6 @@
-# Router 监督 Bot 实现指南
+# Router 监督 Bot 实现指南（v3.1）
 
-本文档完整记录 **Router Bot** 本身在 Orca 中是如何设计、配置并稳定运行的，包含目录结构、人设（`SOUL.md`）、记忆（`MEMORY.md`）、专用 30m 巡查子聊天与异常处理边界。
+本文档完整记录 **Router Bot** 本身在 Orca 中是如何设计、配置并稳定运行的，包含目录结构、人设（`SOUL.md`）、记忆（`MEMORY.md`）、专用 30m 巡查子聊天、Muse 重置信号接入与异常处理边界。
 
 ---
 
@@ -73,6 +73,13 @@ orca automations create --bot Router \
   --prompt "<见模板>"
 ```
 
+### 巡查 prompt 的 v3.1 口径（4 行战报，严禁 `NO_REPLY` 隐身）
+
+- 第 1 步先看 `out/patrol-precheck-error.json` 是否刚更新（`precheck` 自检崩溃要纳入 `needs_owner_items`）；
+- 第 2 步跑 `auto_patrol_rescue.py execute`（内部已同步 Muse 收件箱并写入 `muse_reset_status`）；
+- 被唤醒后**即使 0 切换 / 0 清理 / 0 待确认，也必须**在巡查子聊输出 4 行战报：北京时间 + 战报 / Gemini·GPT 余量与动态档位 / **Muse 重置反馈**（读 `muse_reset_status.summary`）/ 全服状态，不再用 `NO_REPLY` 隐身；
+- 平时全绿仍由 `--precheck` 返回 `exit 1` 实现 0 Token 跳过。
+
 ---
 
 ## 4. 自动处置 vs 必须建 `Needs you` 事项的清晰边界
@@ -87,15 +94,25 @@ python <QUOTA_ROUTER_DIR>/auto_patrol_rescue.py execute
 
 | 分类 | 典型场景 | Router 动作 |
 | :--- | :--- | :--- |
-| **规则内自动完成** | Gemini 5h/周耗尽且 GPT Pro 可用（或反向）且目标聊天空闲；瞬态授权/429 过期失败排队 | 自动原地切换模型 / 清理队列，仅向主聊天发 1 条精炼汇总 |
-| **规则外必建 `Needs you`** | ① 双通道同时不可用；② **其他未约定模型**（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude 等）报错无替代；③ 受保护模型（Astra/Carbon/Opus）出错；④ `ENOENT` 底层会话损坏；⑤ 运行中聊天需确认强停；⑥ 24h 内连续救援 ≥2 次仍失败；⑦ `runsIn=new` 定时任务绑在耗尽通道 | 严禁擅自猜测或越界切换；先查 `orca bot item list` 去重，再为每类问题单独建一条带选项的 `Needs you` 事项 |
-| **无实效动作** | 0 切换、0 清理且 0 `needs_owner_items` | 直接回 `NO_REPLY`，零打扰 |
+| **规则内自动完成** | Gemini 5h/周跌破动态底线且 GPT Pro 可用（或反向）且目标聊天空闲；瞬态授权/429 过期失败排队；**精确时间直接重置冲刺**（Codex→Sol / Gemini→Neon）；周余量单次突增 `>= 15%`（手动兑换重置卡） | 自动原地切换模型 / 清理队列 / 冲刺切换 / 清救援冷却，仅向主聊天发 1 条精炼汇总 |
+| **规则外必建 `Needs you`** | ① 双通道同时低于动态底线；② **其他未约定模型**（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude 等）报错无替代；③ 受保护模型（Astra/Carbon/Opus）出错；④ `ENOENT` 底层会话损坏；⑤ 运行中聊天需确认强停；⑥ 24h 内连续救援 ≥2 次仍失败；⑦ `runsIn=new` 定时任务绑在耗尽通道；⑧ **已确认直接重置但未给具体时间**；⑨ **插件自动换卷停摆超 6h**（`auto_rollover_stalled`）；⑩ **自动化固定子聊超 `120` 条 / `18` 万字**（`automation_chat_needs_migration`）；⑪ `precheck` 自检崩溃（`out/patrol-precheck-error.json`） | 严禁擅自猜测或越界切换；先查 `orca bot item list` 去重，再为每类问题单独建一条带选项的 `Needs you` 事项 |
+| **被唤醒但无实效动作** | 0 切换、0 清理且 0 `needs_owner_items`（含手动 Run Now / 复检全绿） | 在巡查子聊输出 4 行战报（含 Muse 重置反馈），**不向主聊天刷屏，也不回 `NO_REPLY` 隐身** |
 
 ---
 
-## 5. 与业务 Bot 协作的防吞单纪律
+## 5. 二维动态底线与 Muse 重置信号速览
+
+- **二维动态底线**（`config.json -> dynamic_budget.floor_schedule`）：`5h > 2%` 硬门控不变；周底线随距有效周重置剩余小时动态放低 —— `> 48h: 10.0%`、`24 ~ 48h: 6.0%`、`12 ~ 24h: 3.0%`、`<= 12h: 1.0%`；冲刺期（精确时间直接重置 `<= 48h` 或临近自然重置 `<= 18h`）降到 `sprint_floor_percent = 1.0%`；档位 `sprint / abundant / normal / conserve / exhausted`。
+- **Muse 通知接入**：Muse → Hub `codex-gemini-reset-forward` → Router，`reset_signals.py` 写入 `out/reset-signals.json`（不入库）并按 5 条规则判定（重置卡忽略 / 可能重置只留痕 / 精确时间直接重置冲刺 / 未给具体时间推 `Needs you` / 已重置落地强刷恢复）。
+- **30m 收件箱兜底**：`auto_patrol_rescue.py` 每轮先 `reset_signals.sync_from_orca_inbox()` 扫 `orca orchestration inbox --full --json --limit 50`（只认含 `reset-watch-<ID>` 的真实事件，规则对齐帖一律忽略），结果写进巡查 JSON 的 `muse_reset_status`；`summary` 就是巡查战报第 3 行的内容。
+- **时间提取优先级**：`精确时间：` → `详细重置时间 / 预计重置时间 / 重置时间 / 到期时间：`（允许 `约 / 估算` 前缀）→ 全文回退（先剔除 `公告时间 / 发布时间 / 检测时间 / 发帖时间` 行）。详见 [ARCHITECTURE.md](ARCHITECTURE.md) §5。
+
+---
+
+## 6. 与业务 Bot 协作的防吞单纪律
 
 Orca 的跨 Bot `handoff` 要求接收方显式调用 `orca orchestration reply --id <msg_id>` 关单，否则发送方会弹出红色「无法接收此请求」卡片。
 
 - 业务 Bot 第一层 `SOUL.md`（由 `install_orca_integration.py` 统一写入）强制要求：收到任何 `handoff`，先转交 `0.🧭主控` 或记录，再必须回执 `已收悉并转交处理` 关单；
+- 固定 `0.🧭主控` 的结论必须回传第一层：`dispatch_branch.py` 优先走 Orca 原生 `orca orchestration send --type handoff`（自带 `[Reply: ...]` 句柄，回传走 `orca orchestration reply`），失败才回退 `orca agent send`（`delivery_mode` 字段标注）；
 - Router 收到业务 Bot 的完成回执卡片（`botAnswer`）后，若无冲突或待答问题，严格回复 `NO_REPLY`，绝不发无意义的“收到谢谢”造成回音循环。

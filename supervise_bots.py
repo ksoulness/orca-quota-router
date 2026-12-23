@@ -204,7 +204,7 @@ def scan(
                 }
                 if chat_id:
                     item["rescue_command"] = (
-                        f"python E:\\Code\\Ops\\tools\\quota-router\\switch_chat.py rescue --session {chat_id}"
+                        f"python <QUOTA_ROUTER_DIR>\\switch_chat.py rescue --session {chat_id}"
                     )
                     if inspect_models and cli_info and cli_info.get("available"):
                         try:
@@ -262,7 +262,7 @@ def scan(
                         "title": "Home",
                         "messages": row["home"].get("messages"),
                         "chars": row["home"].get("chars"),
-                        "nudge_command": f'python E:\\Code\\Ops\\tools\\quota-router\\rollover_analysis.py nudge --bot "{bot_name}" --layer home',
+                        "nudge_command": f'python <QUOTA_ROUTER_DIR>\\rollover_analysis.py nudge --bot "{bot_name}" --layer home',
                     }
                 )
             if row["analysis"].get("level") == "rollover":
@@ -274,7 +274,7 @@ def scan(
                         "title": row["analysis"].get("title") or "0.🧭主控：分析与规划",
                         "messages": row["analysis"].get("messages"),
                         "chars": row["analysis"].get("chars"),
-                        "nudge_command": f'python E:\\Code\\Ops\\tools\\quota-router\\rollover_analysis.py nudge --bot "{bot_name}" --layer analysis',
+                        "nudge_command": f'python <QUOTA_ROUTER_DIR>\\rollover_analysis.py nudge --bot "{bot_name}" --layer analysis',
                     }
                 )
 

@@ -4,7 +4,7 @@
 
 把两个来源的额度归一成同一套 JSON schema，并给出**建议**路由：
 
-  1. Orca / AGY 的 Gemini Neon（仅 ksoul 20x 主账号；2x 小号已剔除，不采集不路由不报告）——只看周额度；
+  1. Orca / AGY 的 Gemini Neon（仅 20x 主账号；2x 小号已剔除，不采集不路由不报告）——只看周额度；
   2. Linux Magpie 的 GPT/Codex Sol 账号池 —— 以周额度为主，5 小时窗口保留为短窗口信息。
 
 约束：本模块只做解析和纯函数决策，不跑任何命令、不切换账号、不写 Orca/Magpie 配置、

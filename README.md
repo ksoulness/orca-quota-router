@@ -1,11 +1,11 @@
-# Orca Quota Router (v3)
+# Orca Quota Router (v3.1)
 
-> **多 Bot 三层额度路由 · 5h/周双窗口门控 · 原地跨 Agent 切换 · 30m 0-Token 自动巡查救援 · Orca 实时控制台插件**
+> **多 Bot 三层额度路由 · 5h/周双窗口门控 + 二维动态底线 · 原地跨 Agent 切换 · 30m 0-Token 自动巡查救援 · Muse 重置信号冲刺 · Orca 实时控制台插件**
 
 一套面向本地 **Orca 多 Bot 协作集群** 的生产级额度治理与成本优化体系，包含四个完整组件：
 
 1. **核心路由与运维引擎（Python）**：只读并行额度采集、5h/周双窗口门控、原地跨 Agent 切模型、上下文双水位防膨胀换卷、0-Token 失败队列清理、全服 30m 自动巡查救援。
-2. **Orca 实时控制台插件（`orca-plugin/` · `trusted-worker` v0.4.0）**：闪电图标独立入口、右下角实时显示 Magpie GPT 额度（每 15 分钟 0-Token 自动刷新，点击直开面板）、全服聊天模型扫描与勾选/批量切换（`Gemini / GPT / Lite免 / Free免 / DSH`）、失败排队一键清理、双水位监测与 DIY 配置直改。
+2. **Orca 实时控制台插件（`orca-plugin/` · `trusted-worker` v0.4.0）**：闪电图标独立入口、右下角实时显示 Magpie GPT 额度与冲刺态（每 15 分钟 0-Token 自动刷新，点击直开面板）、可选 `wb2api · 积分` 只读聚合行、全服聊天模型扫描与勾选/批量切换（`Gemini / GPT / Lite免 / Free免 / DSH`）、失败排队一键清理、全聊天水位监测、后台每 2h 0-Token 自动换卷与 DIY 配置直改。
 3. **双角色技能包（`skills/`）**：
    - `quota-router`：注入全部三层业务 Bot，自带**顶置第一层工具硬禁令**与 `handoff` 防吞单规则。
    - `quota-router-supervisor`：Router 监督 Bot 专用技能。
@@ -13,7 +13,20 @@
 
 ---
 
-## 核心架构（v3 三层强分流 + Router 总监督）
+## 目录导航
+
+1. [核心架构（v3.1 三层强分流 + Router 总监督）](#核心架构v31-三层强分流--router-总监督) — 三层分工、`SOUL.md` 顶置硬禁令、第二层结论回传双保险
+2. [目录结构](#目录结构) — 全仓文件地图
+3. [快速上手（5 分钟部署）](#快速上手5-分钟部署) — 克隆 → 自测 → 同步技能 → 加载插件 → 建巡查
+4. [常用 CLI 速查](#常用-cli-速查) — 10 组常用命令
+5. [二维动态额度预算与 Muse 重置信号](#二维动态额度预算与-muse-重置信号) — 动态底线表 + 5 条判定规则 + 30m 收件箱兜底
+6. [全聊天分级换卷 + precheck 硬化](#全聊天分级换卷--precheck-硬化) — 全服动态枚举、分级换卷、precheck 防假绿、wb2api 积分、原子写盘与快照兜底
+7. [安全与隐私原则](#安全与隐私原则) — 脱敏与只读边界
+8. [延伸阅读](#延伸阅读) — 其余专项文档
+
+---
+
+## 核心架构（v3.1 三层强分流 + Router 总监督）
 
 ```mermaid
 flowchart TD
@@ -26,8 +39,9 @@ flowchart TD
 
     Router["Router 监督 Bot<br/>（豁免三层 · 独立巡查子聊 1.🛡️）"] -->|"每 30m 0-Token --precheck<br/>auto_patrol_rescue.py"| Patrol{"检出异常?"}
     Patrol -->|"全绿 exit 1"| Skip["0 Token 跳过"]
-    Patrol -->|"明确规则内<br/>(Neon↔Sol / 过期失败队列)"| AutoFix["原地切换 / 清理队列"]
-    Patrol -->|"规则外 / 无替代模型 / ENOENT / runsIn=new"| NeedsYou["单独建 Needs you 事项请主人拍板"]
+    Patrol -->|"明确规则内<br/>(Neon↔Sol / 过期失败队列 / 精确重置冲刺)"| AutoFix["原地切换 / 清理队列 / 冲刺切 Sol"]
+    Patrol -->|"规则外 / 无替代模型 / ENOENT / runsIn=new / 换卷停摆 / 自动化子聊超线"| NeedsYou["单独建 Needs you 事项请主人拍板"]
+    Muse["Muse 重置通知<br/>Hub → codex-gemini-reset-forward"] -.->|"30m 巡查 0-Token 收件箱兜底<br/>sync_from_orca_inbox() → muse_reset_status"| Router
 
     Plugin["Orca 插件（trusted-worker v0.4.0）<br/>右下角 ⚡ Magpie GPT 实时额度 + 侧边栏控制台"] -.->|"0-Token 读写 / 15m 静默刷新"| Router
 ```
@@ -50,7 +64,7 @@ orca-quota-router/
 ├── pyproject.toml                         # Python 配置与 pytest
 ├── config.example.json                    # 脱敏配置模板（复制为 config.json 后使用）
 ├── docs/
-│   ├── ARCHITECTURE.md                    # v3 三层架构、双窗口路由、防膨胀换卷与自动巡查详解
+│   ├── ARCHITECTURE.md                    # v3.1 三层架构、双窗口 + 二维动态底线路由、全聊天分级换卷、Muse 重置信号与自动巡查详解
 │   ├── ROUTER-BOT-GUIDE.md                # Router 监督 Bot 完整实现指南
 │   ├── SIDECAR-CLI.md                     # 原地跨 Agent 切模型与队列清理原理（PR #67731 旁路 CLI）
 │   ├── COST-OPTIMIZATION.md               # 动脑/机械分离：免费 group/lite 兜底 + --precheck 0-Token 实战
@@ -83,7 +97,7 @@ orca-quota-router/
 ├── configure_router.py                    # 非敏感 DIY 阈值与分层模型直改 CLI
 ├── install_orca_integration.py            # 全服 Bot SOUL 顶置硬禁令 + 技能双路径同步 + 更名自动迁移
 ├── fixtures/                              # 脱敏离线测试夹具
-└── test_*.py                              # 9 组单元测试（168 用例，离线秒跑）
+└── test_*.py                              # 9 组单元测试（201 用例，离线秒跑）
 ```
 
 ---

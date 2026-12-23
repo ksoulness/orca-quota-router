@@ -23,7 +23,6 @@ function resolveOrcaBinDir() {
   const candidates = [
     join(dirname(process.execPath), 'resources', 'bin'),
     join(dirname(process.execPath), '..', 'bin'),
-    'D:\\Agent-Trials\\Orca\\resources\\bin',
     process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Orca', 'resources', 'bin') : ''
   ].filter(Boolean)
   for (const dir of candidates) {
