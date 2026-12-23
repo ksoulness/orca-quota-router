@@ -248,7 +248,7 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
 | 1 | `kind == reset_card`（重置卡 / banked reset / 到期提醒） | `ignore` | 什么都不做 |
 | 2 | `certainty == possible` 或 `kind == unknown` | `ignore_keep_plan` | 只落盘留痕，按原计划走 |
 | 3 | `direct_reset` + `confirmed_scheduled` + `time_precision == exact` | `reset_at > now` → `sprint`；`now >= reset_at` → `refresh_now` | 提前有效重置时间 + 激活该通道冲刺 |
-| 4 | `direct_reset` + `confirmed_scheduled` + `estimated / none` | `notify_owner` | `needs_owner_push=True`，推老大拍板，不自动冲刺 |
+| 4 | `direct_reset` + `confirmed_scheduled` + `estimated / none` | `notify_owner` | `needs_owner_push=True`，推主人拍板，不自动冲刺 |
 | 5 | `direct_reset` + `completed` | `refresh_now` | 终结该通道所有活跃冲刺信号并强刷实时额度 |
 
 - 存储：`out/reset-signals.json`（运行态文件，不入库）。
