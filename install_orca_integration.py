@@ -15,10 +15,34 @@ HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 SOURCE_SKILL = HERE / "skills" / "quota-router" / "SKILL.md"
 SOURCE_SUPERVISOR_SKILL = HERE / "skills" / "quota-router-supervisor" / "SKILL.md"
+QUOTA_ROUTER_DIR_PLACEHOLDER = "<QUOTA_ROUTER_DIR>"
+PATROL_PROMPT_TEMPLATE = Path("bot-templates") / "router" / "patrol-prompt.txt"
+PATROL_PROMPT_RENDERED = Path("out") / "patrol-prompt.rendered.txt"
 OLD_MARKER = "## Quota Router · automatic branch policy"
 MARKER = "## Quota Router · v3 三层强分流铁律（最高优先级）"
 TOP_GUARD_MARKER = "## ⛔ 第一层主聊天工具硬禁令（高于本文件其余所有规则）"
 DEFAULT_EXEMPT_BOTS = {"router", "hub"}
+
+
+def render_quota_router_dir(text: str, root: Path | None = None) -> str:
+    """Replace the sanitized `<QUOTA_ROUTER_DIR>` placeholder with this machine's clone directory."""
+    if QUOTA_ROUTER_DIR_PLACEHOLDER not in text:
+        return text
+    target = root.resolve() if root is not None else HERE
+    return text.replace(QUOTA_ROUTER_DIR_PLACEHOLDER, str(target))
+
+
+def render_patrol_prompt(root: Path, *, write: bool = True) -> str | None:
+    """Render bot-templates/router/patrol-prompt.txt into out/patrol-prompt.rendered.txt (None if no template)."""
+    template = root / PATROL_PROMPT_TEMPLATE
+    if not template.is_file():
+        return None
+    rendered = render_quota_router_dir(template.read_text(encoding="utf-8"), root)
+    out_path = root / PATROL_PROMPT_RENDERED
+    if write:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+    return str(out_path)
 
 
 def load_exempt_bots() -> set[str]:
@@ -77,6 +101,21 @@ def build_policy(bot_name: str) -> str:
 """
 
 
+def strip_top_guard(text: str, bot_name: str | None = None) -> str:
+    """Remove a previously injected ⛔ hard-ban block, never touching the Bot's own SOUL prose.
+
+    Exact block match comes first: the legacy `(?=^## )` regex also swallowed any body text sitting
+    between the block and the next heading, so re-running the installer could delete a SOUL's own prose.
+    """
+    if bot_name:
+        block = build_top_guard(bot_name).strip()
+        if block and block in text:
+            if f"{block}\n\n" in text:
+                return text.replace(f"{block}\n\n", "", 1)
+            return text.replace(block, "", 1)
+    return re.sub(rf"(?ms)\n*^{re.escape(TOP_GUARD_MARKER)}\n.*?(?=^## |\Z)", "\n\n", text)
+
+
 def update_policy_section(path: Path, bot_name: str, *, write: bool = True) -> bool:
     if not path.exists():
         return False
@@ -86,8 +125,7 @@ def update_policy_section(path: Path, bot_name: str, *, write: bool = True) -> b
     updated = text
 
     # 1. Remove any existing top guard so we can place it cleanly right after the `# Title` line.
-    top_section = rf"(?ms)\n*^{re.escape(TOP_GUARD_MARKER)}\n.*?(?=^## |\Z)"
-    updated = re.sub(top_section, "\n\n", updated)
+    updated = strip_top_guard(updated, bot_name)
 
     # Insert top guard immediately after first `# ...` heading (or at file top if none).
     m_title = re.match(r"^(# [^\r\n]*\r?\n)", updated)
@@ -114,12 +152,12 @@ def update_policy_section(path: Path, bot_name: str, *, write: bool = True) -> b
     return False
 
 
-def remove_policy_section(path: Path, *, write: bool = True) -> bool:
+def remove_policy_section(path: Path, *, write: bool = True, bot_name: str | None = None) -> bool:
     if not path.exists():
         return False
     text = path.read_text(encoding="utf-8")
-    updated = text
-    for m in (TOP_GUARD_MARKER, MARKER, OLD_MARKER):
+    updated = strip_top_guard(text, bot_name) if bot_name else text
+    for m in (() if bot_name else (TOP_GUARD_MARKER,)) + (MARKER, OLD_MARKER):
         section = rf"(?ms)\n*^{re.escape(m)}\n.*?(?=^## |\Z)"
         updated = re.sub(section, "\n\n", updated)
     updated = re.sub(r"\n{3,}", "\n\n", updated).rstrip() + "\n"
@@ -160,8 +198,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Install the v3 quota-router skills (skills/quota-router + skills/quota-router-supervisor) and the "
-            "strict Chinese SOUL policy into every local Orca Bot. Without flags it rewrites every Bot's files; "
-            "pass --dry-run to only report what would change."
+            "strict Chinese SOUL policy into every local Orca Bot. Every <QUOTA_ROUTER_DIR> placeholder in the "
+            "skills is rendered to this script's folder (or --render-root), and bot-templates/router/"
+            "patrol-prompt.txt is rendered to out/patrol-prompt.rendered.txt. Without flags it rewrites every "
+            "Bot's files; pass --dry-run to only report what would change."
         )
     )
     parser.add_argument(
@@ -174,6 +214,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=str(BOT_ROOT),
         help="Override the Orca bots root (default: ~/.orca/bots on Windows).",
     )
+    parser.add_argument(
+        "--render-root",
+        default=str(HERE),
+        help=(
+            "Directory that <QUOTA_ROUTER_DIR> is rendered to, and where "
+            "bot-templates/router/patrol-prompt.txt -> out/patrol-prompt.rendered.txt is written "
+            "(default: this script's folder, i.e. your clone directory)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -181,8 +230,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     dry_run = bool(args.dry_run)
     bot_root = Path(args.bot_root)
-    skill_text = SOURCE_SKILL.read_text(encoding="utf-8")
-    supervisor_text = SOURCE_SUPERVISOR_SKILL.read_text(encoding="utf-8")
+    render_root = Path(args.render_root)
+    skill_text = render_quota_router_dir(SOURCE_SKILL.read_text(encoding="utf-8"), render_root)
+    supervisor_text = render_quota_router_dir(SOURCE_SUPERVISOR_SKILL.read_text(encoding="utf-8"), render_root)
     exempt_bots = load_exempt_bots()
     synced: list[str] = []
     changed: list[str] = []
@@ -214,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
 
         if name.lower() in exempt_bots or bot_dir.name.lower() in exempt_bots:
-            if remove_policy_section(bot_dir / "SOUL.md", write=not dry_run):
+            if remove_policy_section(bot_dir / "SOUL.md", write=not dry_run, bot_name=name):
                 changed.append(str(bot_dir / "SOUL.md"))
             synced.append(f"{name}(exempt)")
             continue
@@ -232,6 +282,7 @@ def main(argv: list[str] | None = None) -> int:
         synced.append(name)
 
     migrated = [] if dry_run else reconcile_analysis_chat_keys(bot_id_to_name)
+    rendered_patrol = None if dry_run else render_patrol_prompt(render_root)
     print(
         json.dumps(
             {
@@ -241,6 +292,7 @@ def main(argv: list[str] | None = None) -> int:
                 "changed_count": len(changed),
                 "dry_run": dry_run,
                 "migrated_analysis_keys": migrated,
+                "patrol_prompt_rendered": rendered_patrol,
             },
             ensure_ascii=False,
             indent=2,

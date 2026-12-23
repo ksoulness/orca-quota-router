@@ -1,0 +1,230 @@
+"""install_orca_integration.py 单测：<QUOTA_ROUTER_DIR> 占位符自动渲染、--dry-run 零写盘、Router 双路径同步。
+
+全部用例只在 tempfile 临时目录里读写，绝不触碰本机真实 ~/.orca/bots/ 与生产 out/。
+"""
+
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import install_orca_integration as inst
+
+PLACEHOLDER = "<QUOTA_ROUTER_DIR>"
+HERE = Path(inst.__file__).resolve().parent
+PATROL_TEMPLATE = HERE / "bot-templates" / "router" / "patrol-prompt.txt"
+PATROL_EXAMPLE = HERE / "bot-templates" / "router" / "patrol-automation.example.json"
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _run(argv):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = inst.main(argv)
+    return rc, json.loads(buf.getvalue())
+
+
+def _snapshot(root: Path) -> dict:
+    return {
+        str(p): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+class InstallOrcaIntegrationTests(unittest.TestCase):
+    def _set_config(self, tmp: Path, bots: list[str]) -> None:
+        cfg = {
+            "three_layer_exempt_bots": ["Router", "Hub"],
+            "analysis_chats": {"旧名": {"bot_id": "biz-id-0001", "session_id": "s1"}},
+        }
+        _write(tmp / "config.json", json.dumps(cfg, ensure_ascii=False, indent=2))
+        self.addCleanup(setattr, inst, "CONFIG_PATH", inst.CONFIG_PATH)
+        inst.CONFIG_PATH = tmp / "config.json"
+
+    def _make_bots_root(self, tmp: Path) -> Path:
+        bots = tmp / "bots"
+        # 业务 Bot：无技能目录、SOUL 待注入顶置硬禁令
+        _write(bots / "biz" / "bot.json", json.dumps({"id": "biz-id-0001", "name": "BizBot"}))
+        _write(bots / "biz" / "SOUL.md", "# BizBot\n\n你是业务助手。\n")
+        # 豁免 Bot：SOUL 里残留旧三层规则段，应被清理
+        _write(bots / "hub" / "bot.json", json.dumps({"id": "hub-id-0001", "name": "Hub"}))
+        _write(
+            bots / "hub" / "SOUL.md",
+            f"# Hub\n\n轻量中转 Bot。\n\n{inst.MARKER}\n\n旧的三层规则段。\n",
+        )
+        # Router：只吃监督技能，不吃业务策略
+        _write(bots / "router" / "bot.json", json.dumps({"id": "router-id-0001", "name": "Router"}))
+        _write(bots / "router" / "SOUL.md", "# Router\n\n监督 Bot。\n")
+        return bots
+
+    def _make_clone(self, tmp: Path) -> Path:
+        repo = tmp / "clone"
+        if PATROL_TEMPLATE.is_file():
+            _write(repo / "bot-templates" / "router" / "patrol-prompt.txt",
+                   PATROL_TEMPLATE.read_text(encoding="utf-8"))
+        return repo
+
+    # --- 纯函数 ---------------------------------------------------------
+
+    def test_render_quota_router_dir_helper(self):
+        self.assertEqual(inst.render_quota_router_dir("no placeholder here", Path("x")), "no placeholder here")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            rendered = inst.render_quota_router_dir(f"python {PLACEHOLDER}\\dispatch_branch.py", root)
+            self.assertEqual(rendered, f"python {root}\\dispatch_branch.py")
+            self.assertNotIn(PLACEHOLDER, rendered)
+
+    def test_render_patrol_prompt_returns_none_without_template(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(inst.render_patrol_prompt(Path(tmp)))
+            self.assertFalse((Path(tmp) / "out").exists())
+
+    def test_patrol_prompt_template_matches_automation_example(self):
+        if not PATROL_TEMPLATE.is_file() or not PATROL_EXAMPLE.is_file():
+            self.skipTest("bot-templates/ 未随该 checkout 发布")
+        prompt = PATROL_TEMPLATE.read_text(encoding="utf-8")
+        example = json.loads(PATROL_EXAMPLE.read_text(encoding="utf-8"))
+        self.assertEqual(prompt.strip(), example["prompt"].strip())
+        self.assertIn(PLACEHOLDER, prompt)
+        self.assertIn("muse_reset_status.summary", prompt)
+        self.assertIn("patrol-precheck-error.json", prompt)
+        self.assertIn("严禁回 `NO_REPLY` 隐身", prompt)
+
+    def test_sanitized_sources_keep_the_placeholder(self):
+        sources = (inst.SOURCE_SKILL, inst.SOURCE_SUPERVISOR_SKILL)
+        if any(PLACEHOLDER not in s.read_text(encoding="utf-8") for s in sources):
+            self.skipTest("该 checkout 的技能源文件是生产副本（已写字面路径，无 <QUOTA_ROUTER_DIR> 占位符）")
+        for source in sources:
+            self.assertIn(PLACEHOLDER, source.read_text(encoding="utf-8"))
+
+    # --- main() 集成 -----------------------------------------------------
+
+    def test_install_renders_placeholder_into_business_skill_and_router_dual_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self._set_config(tmp, ["Router", "Hub"])
+            bots = self._make_bots_root(tmp)
+            repo = self._make_clone(tmp)
+            root_str = str(repo.resolve())
+
+            rc, out = _run(["--bot-root", str(bots), "--render-root", str(repo)])
+
+            self.assertEqual(rc, 0)
+            self.assertFalse(out["dry_run"])
+
+            # 业务 Bot：技能已按本机目录渲染，源文件仍保持脱敏占位符
+            skill_path = bots / "biz" / "skills" / "quota-router" / "SKILL.md"
+            skill = skill_path.read_text(encoding="utf-8")
+            source_skill = inst.SOURCE_SKILL.read_text(encoding="utf-8")
+            self.assertEqual(skill, inst.render_quota_router_dir(source_skill, repo.resolve()))
+            if PLACEHOLDER in source_skill:
+                self.assertNotIn(PLACEHOLDER, skill)
+                self.assertIn(root_str, skill)
+            soul = (bots / "biz" / "SOUL.md").read_text(encoding="utf-8")
+            self.assertIn(inst.TOP_GUARD_MARKER, soul)
+            self.assertIn(inst.MARKER, soul)
+
+            # Router：skills/ 与 .agents/skills/ 双路径同步为同一份渲染后监督技能
+            dual = [
+                bots / "router" / "skills" / "quota-router-supervisor" / "SKILL.md",
+                bots / "router" / ".agents" / "skills" / "quota-router-supervisor" / "SKILL.md",
+            ]
+            for path in dual:
+                self.assertTrue(path.is_file(), path)
+            first, second = (p.read_text(encoding="utf-8") for p in dual)
+            self.assertEqual(first, second)
+            source_supervisor = inst.SOURCE_SUPERVISOR_SKILL.read_text(encoding="utf-8")
+            self.assertEqual(first, inst.render_quota_router_dir(source_supervisor, repo.resolve()))
+            if PLACEHOLDER in source_supervisor:
+                self.assertNotIn(PLACEHOLDER, first)
+                self.assertIn(root_str, first)
+            self.assertNotIn(inst.MARKER, (bots / "router" / "SOUL.md").read_text(encoding="utf-8"))
+
+            # 巡查 prompt 渲染件
+            rendered = repo / "out" / "patrol-prompt.rendered.txt"
+            if PATROL_TEMPLATE.is_file():
+                self.assertTrue(rendered.is_file())
+                self.assertEqual(out["patrol_prompt_rendered"], str(rendered))
+                body = rendered.read_text(encoding="utf-8")
+                self.assertNotIn(PLACEHOLDER, body)
+                self.assertIn(f"python {root_str}/auto_patrol_rescue.py execute", body)
+            else:
+                self.assertIsNone(out["patrol_prompt_rendered"])
+
+            # analysis_chats 键名按永久 bot_id 迁移
+            cfg = json.loads((tmp / "config.json").read_text(encoding="utf-8"))
+            self.assertIn("BizBot", cfg["analysis_chats"])
+            self.assertNotIn("旧名", cfg["analysis_chats"])
+            self.assertEqual(len(out["migrated_analysis_keys"]), 1)
+
+    def test_exempt_bot_policy_removed_and_no_skill_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self._set_config(tmp, ["Router", "Hub"])
+            bots = self._make_bots_root(tmp)
+
+            _run(["--bot-root", str(bots), "--render-root", str(tmp / "clone")])
+
+            hub_soul = (bots / "hub" / "SOUL.md").read_text(encoding="utf-8")
+            self.assertNotIn(inst.MARKER, hub_soul)
+            self.assertIn("# Hub", hub_soul)
+            self.assertFalse((bots / "hub" / "skills").exists())
+
+    def test_dry_run_reports_changes_without_writing_anything(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self._set_config(tmp, ["Router", "Hub"])
+            bots = self._make_bots_root(tmp)
+            repo = self._make_clone(tmp)
+            before = _snapshot(tmp)
+
+            rc, out = _run(["--bot-root", str(bots), "--render-root", str(repo), "--dry-run"])
+
+            self.assertEqual(rc, 0)
+            self.assertTrue(out["dry_run"])
+            self.assertIsNone(out["patrol_prompt_rendered"])
+            self.assertEqual(out["migrated_analysis_keys"], [])
+            self.assertTrue(any(p.endswith("SKILL.md") for p in out["changed_files"]))
+            self.assertFalse((bots / "biz" / "skills").exists())
+            self.assertFalse((bots / "router" / "skills").exists())
+            self.assertFalse((repo / "out" / "patrol-prompt.rendered.txt").exists())
+            self.assertNotIn(inst.TOP_GUARD_MARKER, (bots / "biz" / "SOUL.md").read_text(encoding="utf-8"))
+            self.assertIn(inst.MARKER, (bots / "hub" / "SOUL.md").read_text(encoding="utf-8"))
+            self.assertEqual(_snapshot(tmp), before)
+
+    def test_strip_top_guard_keeps_bot_prose(self):
+        soul = f"# BizBot\n\n你是业务助手。\n\n{inst.build_top_guard('BizBot').strip()}\n"
+        stripped = inst.strip_top_guard(soul, "BizBot")
+        self.assertNotIn(inst.TOP_GUARD_MARKER, stripped)
+        self.assertIn("你是业务助手。", stripped)
+
+    def test_second_run_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self._set_config(tmp, ["Router", "Hub"])
+            bots = self._make_bots_root(tmp)
+            repo = self._make_clone(tmp)
+            _run(["--bot-root", str(bots), "--render-root", str(repo)])
+            second = _snapshot(tmp)
+
+            rc, out = _run(["--bot-root", str(bots), "--render-root", str(repo)])
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(out["changed_files"], [])
+            self.assertEqual(_snapshot(tmp), second)
+            # 重复安装绝不能吞掉 Bot 自己的 SOUL 正文
+            soul = (bots / "biz" / "SOUL.md").read_text(encoding="utf-8")
+            self.assertIn("你是业务助手。", soul)
+            self.assertEqual(soul.count(inst.TOP_GUARD_MARKER), 1)
+            self.assertEqual(soul.count(inst.MARKER), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

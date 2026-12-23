@@ -33,6 +33,27 @@ Router 是 Orca 里的**独立监督 Bot**，与其他业务 Bot 严格隔离：
 
 > **踩坑经验（双路径漂移）**：某些 Agent 运行时会同时从 `.agents/skills/` 与 `skills/` 发现技能。如果只更新其中一处，Router 会读到旧版技能。`install_orca_integration.py` 已把 Router 的两处路径统一写入同一份源文件。
 
+### 第 0 步 · 新建 Router Bot 并拷贝 SOUL / MEMORY 模板
+
+`install_orca_integration.py` 只会给**已存在**的 Bot 目录灌技能，所以先把 Router 建出来再谈装技能：
+
+1. 在 Orca UI 里新建 Bot、命名 **`Router`**（或用 CLI 新建），确认 `~/.orca/bots/router/` 已生成；
+2. 拷入仓库模板（模板原文见 `bot-templates/router/`）：
+
+   ```bash
+   cp bot-templates/router/SOUL.md           ~/.orca/bots/router/SOUL.md
+   cp bot-templates/router/MEMORY.example.md ~/.orca/bots/router/MEMORY.md
+   ```
+
+3. `bot-templates/router/SOUL.md` 里的 `<QUOTA_ROUTER_DIR>` 占位符在拷入时替换成本机克隆目录（PowerShell 一行）：
+
+   ```powershell
+   (Get-Content bot-templates/router/SOUL.md -Raw).Replace('<QUOTA_ROUTER_DIR>', (Get-Location).Path) |
+     Set-Content "$env:USERPROFILE\.orca\bots\router\SOUL.md" -Encoding utf8
+   ```
+
+4. 跑安装脚本（先 `--dry-run` 预览）：`python install_orca_integration.py` —— 它把 `<QUOTA_ROUTER_DIR>` 渲染成本机克隆目录后写入 `skills/` 与 `.agents/skills/` **双路径**，同时把 `bot-templates/router/patrol-prompt.txt` 渲染成 `out/patrol-prompt.rendered.txt`（下一节建 30m 自动化直接取用）。
+
 ---
 
 ## 3. Router 聊天与定时任务布局
@@ -61,17 +82,25 @@ orca agent launch \
 # 2. 重命名子聊天（记下上一步返回的 sessionId）
 orca chat rename --session <SUBCHAT_ID> --name "1.🛡️ 全服额度与模型自动巡查救援（每30m）"
 
-# 3. 绑定每 30m 0-Token --precheck 自动化（具体 prompt 见 bot-templates/router/patrol-automation.example.json）
+# 3. 绑定每 30m 0-Token --precheck 自动化
+#    prompt 用上一步装好的渲染件 out/patrol-prompt.rendered.txt（模板原文 = bot-templates/router/patrol-prompt.txt）
 orca automations create --bot Router \
   --name "🛡️ 全服 Bot 额度与模型自动巡查救援（每30m）" \
   --trigger "*/30 * * * *" \
   --timezone Asia/Shanghai \
   --runs-in chat:<SUBCHAT_ID> \
   --results-to chat \
-  --precheck "python <QUOTA_ROUTER_DIR>/auto_patrol_rescue.py precheck" \
+  --precheck "python <本机克隆目录>/auto_patrol_rescue.py precheck" \
   --precheck-timeout 120 \
-  --prompt "<见模板>"
+  --prompt "$(cat out/patrol-prompt.rendered.txt)"
+
+# 4. 手动 Run Now 验真首条 4 行战报（Run Now 绕过 precheck）
+orca automations run <AUTOMATION_ID>
 ```
+
+> **巡查 prompt 从哪来**：`bot-templates/router/patrol-prompt.txt` 就是 `bot-templates/router/patrol-automation.example.json` 里 `prompt` 字段的明文版（两者逐字一致，由 `test_install_orca_integration.py` 单测锁定）。
+> 装好第 0 步的安装脚本后直接用渲染件 `out/patrol-prompt.rendered.txt`（其中 3 处 `<QUOTA_ROUTER_DIR>` 已换成本机克隆目录）；不想用渲染件就直接拿模板，把 3 处 `<QUOTA_ROUTER_DIR>` 换成本机目录即可。
+> PowerShell 用户把 `--prompt "$(cat ...)"` 换成 `--prompt (Get-Content out/patrol-prompt.rendered.txt -Raw)`；当前 Orca CLI（实测 1.4.304）只接受 `--prompt <text>`，没有 `--prompt-file`（传了会报 `Unknown flag --prompt-file`）。
 
 ### 巡查 prompt 的 v3.1 口径（4 行战报，严禁 `NO_REPLY` 隐身）
 

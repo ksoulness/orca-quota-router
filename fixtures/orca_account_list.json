@@ -13,7 +13,7 @@
           "updatedAt": 1797821714301
         },
         {
-          "id": "09215b77-ba84-4048-b26a-6ba99a36f1ff",
+          "id": "00000000-0000-0000-0000-000000000002",
           "email": "sub-2x@example.invalid",
           "subject": "100000000000000000002",
           "authMethod": "consumer",
@@ -21,8 +21,8 @@
           "updatedAt": 1797828119480
         }
       ],
-      "activeAccountId": "09215b77-ba84-4048-b26a-6ba99a36f1ff",
-      "selectedAccountId": "09215b77-ba84-4048-b26a-6ba99a36f1ff",
+      "activeAccountId": "00000000-0000-0000-0000-000000000002",
+      "selectedAccountId": "00000000-0000-0000-0000-000000000002",
       "restoresSelectionAtLaunch": true,
       "agyInstalled": true,
       "chatUsesAgy": true
@@ -77,7 +77,7 @@
           }
         },
         {
-          "accountId": "09215b77-ba84-4048-b26a-6ba99a36f1ff",
+          "accountId": "00000000-0000-0000-0000-000000000002",
           "email": "sub-2x@example.invalid",
           "active": true,
           "selected": true,

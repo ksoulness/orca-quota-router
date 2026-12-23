@@ -9,7 +9,7 @@
 3. **双角色技能包（`skills/`）**：
    - `quota-router`：注入全部三层业务 Bot，自带**顶置第一层工具硬禁令**与 `handoff` 防吞单规则。
    - `quota-router-supervisor`：Router 监督 Bot 专用技能。
-4. **Router 监督 Bot 完整模板（`bot-templates/router/`）**：`SOUL.md`、`MEMORY.example.md` 与挂在独立子聊天的 30m 0-Token `--precheck` 自动巡查模板。
+4. **Router 监督 Bot 完整模板（`bot-templates/router/`）**：`SOUL.md`、`MEMORY.example.md`、挂在独立子聊天的 30m 0-Token `--precheck` 自动巡查模板（`patrol-prompt.txt` + `patrol-automation.example.json`）。
 
 ---
 
@@ -17,7 +17,7 @@
 
 1. [核心架构（v3.1 三层强分流 + Router 总监督）](#核心架构v31-三层强分流--router-总监督) — 三层分工、`SOUL.md` 顶置硬禁令、第二层结论回传双保险
 2. [目录结构](#目录结构) — 全仓文件地图
-3. [快速上手（5 分钟部署）](#快速上手5-分钟部署) — 克隆 → 自测 → 同步技能 → 加载插件 → 建巡查
+3. [快速上手（从零安装 6 步）](#快速上手从零安装-6-步) — 克隆 → 建 Router Bot → 同步技能 → 加载插件 → 建巡查 → 接上游监控
 4. [常用 CLI 速查](#常用-cli-速查) — 10 组常用命令
 5. [二维动态额度预算与 Muse 重置信号](#二维动态额度预算与-muse-重置信号) — 动态底线表 + 5 条判定规则 + 30m 收件箱兜底
 6. [全聊天分级换卷 + precheck 硬化](#全聊天分级换卷--precheck-硬化) — 全服动态枚举、分级换卷、precheck 防假绿、wb2api 积分、原子写盘与快照兜底
@@ -72,7 +72,8 @@ orca-quota-router/
 ├── bot-templates/router/
 │   ├── SOUL.md                            # Router Bot SOUL 模板
 │   ├── MEMORY.example.md                  # Router Bot 记忆模板
-│   └── patrol-automation.example.json     # 30m 0-Token 巡查自动化定义参考
+│   ├── patrol-prompt.txt                  # 30m 巡查 prompt 原文（`<QUOTA_ROUTER_DIR>` 占位符，可直接 --prompt-file / 渲染后使用）
+│   └── patrol-automation.example.json     # 30m 0-Token 巡查自动化定义参考（含同款 prompt）
 ├── skills/
 │   ├── quota-router/SKILL.md              # 业务 Bot 三层路由技能
 │   └── quota-router-supervisor/SKILL.md   # Router 监督技能
@@ -95,21 +96,29 @@ orca-quota-router/
 ├── supervise_bots.py                      # 全服异常巡查（6h 窗口 + 真实报错降噪，0 误报）
 ├── auto_patrol_rescue.py                  # 30m 0-Token precheck + 规则内自动救援 + 规则外 Needs you
 ├── configure_router.py                    # 非敏感 DIY 阈值与分层模型直改 CLI
-├── install_orca_integration.py            # 全服 Bot SOUL 顶置硬禁令 + 技能双路径同步 + 更名自动迁移
+├── install_orca_integration.py            # 全服 Bot SOUL 顶置硬禁令 + 技能双路径同步 + `<QUOTA_ROUTER_DIR>` 自动渲染 + 更名自动迁移
 ├── fixtures/                              # 脱敏离线测试夹具
-└── test_*.py                              # 9 组单元测试（201 用例，离线秒跑）
+└── test_*.py                              # 10 组单元测试（210 用例，离线秒跑）
 ```
 
 ---
 
-## 快速上手（5 分钟部署）
+## 快速上手（从零安装 6 步）
 
-### 1. 克隆并准备配置
+### 前置条件
+
+- **Python 3.11+**（`python --version` 可验，与 `pyproject.toml` 的 `requires-python` 一致；脚本与单测零第三方依赖）。
+- **已安装 Orca 且 `orca --version` 可用**：PATH 里找不到 `orca` 时设环境变量 **`ORCA_BIN`** 指向 `orca.exe`（`quota_router.resolve_orca_bin()` 全程读取它）。
+- **按需准备数据源**（只跑离线自测时**不需要**）：本机 `agy`（Gemini 额度通道）、Magpie 网关 SSH 别名（`ssh <别名> magpie quota --json` 能通，供 GPT 侧额度采集）。
+- **写盘范围**：`install_orca_integration.py` 会改写 `~/.orca/bots/*/SOUL.md` 与技能文件，所以下面第 3 步**先 `--dry-run` 预览**再真装。
+
+### 第 1 步 · 克隆仓库、建配置、跑离线自测
 
 ```bash
 git clone https://github.com/ksoulness/orca-quota-router.git
 cd orca-quota-router
-cp config.example.json config.json
+cp config.example.json config.json      # Windows: copy config.example.json config.json
+python -m pytest -q                     # 离线自测 210 用例，不联网、不碰本机 Orca
 ```
 
 编辑 `config.json`：
@@ -118,55 +127,96 @@ cp config.example.json config.json
 - `three_layer_exempt_bots`：不需要 `0.🧭主控` 的轻量中转 Bot（默认 `["Router", "Hub"]`）。
 - `chat_switch.sidecar_cli`：若所用 Orca 尚未内置 `orca chat model`，填入旁路 CLI 路径（见 [docs/SIDECAR-CLI.md](docs/SIDECAR-CLI.md)）。
 
-### 2. 运行离线自测（验证环境）
+### 第 2 步 · 新建 Router Bot 并拷贝 `SOUL.md` / `MEMORY.md` 模板
+
+`Router` 是独立监督 Bot（列入 `three_layer_exempt_bots`，自己不再建 `0.🧭主控`）。**先有 Bot 目录**，第 3 步的安装脚本才认得出它并把监督技能灌进去：
+
+1. 在 Orca UI 里新建一个名为 **`Router`** 的 Bot（或用 CLI 新建），确认 `~/.orca/bots/router/` 已生成；
+2. 拷入人设与记忆模板：
 
 ```bash
-python -m pytest -q
+cp bot-templates/router/SOUL.md           ~/.orca/bots/router/SOUL.md
+cp bot-templates/router/MEMORY.example.md ~/.orca/bots/router/MEMORY.md
 ```
 
-### 3. 同步技能与顶置硬禁令到全部本地 Bot
+> `bot-templates/router/SOUL.md` 里有一处 `<QUOTA_ROUTER_DIR>/config.json` 占位符，复制时一并替换成本机克隆目录（PowerShell 一行；bash 用户 `sed "s|<QUOTA_ROUTER_DIR>|$PWD|g"` 同理）：
+> ```powershell
+> (Get-Content bot-templates/router/SOUL.md -Raw).Replace('<QUOTA_ROUTER_DIR>', (Get-Location).Path) |
+>   Set-Content "$env:USERPROFILE\.orca\bots\router\SOUL.md" -Encoding utf8
+> ```
+
+### 第 3 步 · 一键安装全服技能与 `SOUL.md` 顶置硬禁令
 
 ```bash
-# 默认读取 ~/.orca/bots（可通过环境变量 ORCA_BOTS_ROOT 覆盖）
-python install_orca_integration.py
+python install_orca_integration.py --dry-run   # 先预览：只报告会改哪些文件，一个字节都不落盘
+python install_orca_integration.py             # 真正安装（默认读 ~/.orca/bots，可用 --bot-root 或 ORCA_BOTS_ROOT 覆盖）
 ```
 
 该脚本会自动：
-- 给所有非豁免业务 Bot 的 `SOUL.md` 顶部注入 `⛔ 第一层主聊天工具硬禁令`、底部更新完整 v3 规则、同步 `skills/quota-router/SKILL.md`；
+- **自动替换 `<QUOTA_ROUTER_DIR>`**：仓库里的技能源文件保持 100% 脱敏占位符，写入 Bot 前把 `<QUOTA_ROUTER_DIR>` 换成本机克隆目录（`str(HERE)`，也可 `--render-root <目录>` 显式指定），**新手不必手工改任何路径**；
+- 顺手把 `bot-templates/router/patrol-prompt.txt` 渲染成 `out/patrol-prompt.rendered.txt`（第 5 步直接用；`--dry-run` 时不写盘）；
+- 给所有非豁免业务 Bot 的 `SOUL.md` 顶部注入 `⛔ 第一层主聊天工具硬禁令`、底部更新完整 v3 规则、同步 `skills/quota-router/SKILL.md`（已渲染）；
 - 对 `three_layer_exempt_bots`（如 `Hub`）清理三层规则段，保持单主聊轻架构；
-- 将监督技能同步写入 Router 的 `skills/` 与 `.agents/skills/` 双路径，消除漂移；
+- 将监督技能同步写入 Router 的 `skills/` 与 `.agents/skills/` **双路径**，消除漂移；
 - 按永久 `bot_id` 自动迁移改名 Bot 在 `config.json -> analysis_chats` 里的键名。
 
-### 4. 加载 Orca 实时控制台插件
+> 重复运行是幂等的：不会重复注入规则段，也不会动 Bot 自己的 SOUL 正文。
+
+### 第 4 步 · 安装与验证 Orca 控制台插件
 
 ```bash
-orca plugin validate ./orca-plugin --json
-orca plugin dev load ./orca-plugin
+orca plugin validate ./orca-plugin --json      # 校验清单、能力声明与面板贡献
+orca plugin dev load ./orca-plugin             # 以开发插件载入本机 Orca
+orca plugin list --json                        # 核对 local.quota-router 的 status = running
+```
+
+日常改完插件（`worker.mjs` / `panel/index.html`）后的重载命令：
+
+```bash
+orca plugin dev reload                     # 重载开发插件
+orca plugin restart local.quota-router     # 重启该插件 worker（改了 worker.mjs 后）
+orca plugin list --json                    # 再核对 status = running
 ```
 
 加载后：
 - 右侧边栏出现独立 **⚡（`zap`）Quota Router** 面板（不与 `gauge` 控制室撞图标）；
 - 右下角状态栏实时显示 **Magpie GPT Pro 周余量**（低于阈值标红，每 15 分钟 0-Token 静默刷新，点击直接打开 Quota Router 面板）。
 
-### 5. 创建 Router Bot 与 30m 0-Token 自动巡查
+### 第 5 步 · 创建 `1.🛡️` 巡查子聊并绑定 30m 0-Token 自动化
 
-完整步骤见 **[docs/ROUTER-BOT-GUIDE.md](docs/ROUTER-BOT-GUIDE.md)**。核心命令：
+完整步骤见 **[docs/ROUTER-BOT-GUIDE.md](docs/ROUTER-BOT-GUIDE.md)**。核心命令（按顺序跑，`<...>` 换成上一步返回的真实 ID）：
 
 ```bash
 # 1) 在 Router 下新建专用巡查子聊（用便宜的 dsh Flash，避免贵模型耗尽把巡查自身卡死）
-orca agent launch --worktree <router_worktree_id> --agent dsh \
+orca agent launch --worktree <ROUTER_WORKTREE_ID> --agent dsh \
   --model nas/group/deepseek-v4-1-flash --effort low \
   --prompt "你是 Router 的 30 分钟全服巡查自动救援专用子聊天，请仅回复「已就绪」。" --json
 
-# 2) 创建挂在该子聊天的 30m 0-Token --precheck 自动化
+# 2) 用上一步返回的 sessionId 重命名子聊
+orca chat rename --session <PATROL_SUBCHAT_ID> --name "1.🛡️ 全服额度与模型自动巡查救援（每30m）"
+
+# 3) 绑定每 30m 0-Token --precheck 自动化
+#    prompt 直接吃第 3 步渲染好的 out/patrol-prompt.rendered.txt（路径已是本机克隆目录，零手工改）
 orca automations create --bot Router \
   --name "🛡️ 全服 Bot 额度与模型自动巡查救援（每30m）" \
   --trigger "*/30 * * * *" --timezone Asia/Shanghai \
-  --runs-in chat:<patrol_subchat_id> --results-to chat \
-  --precheck "python <QUOTA_ROUTER_DIR>/auto_patrol_rescue.py precheck" \
+  --runs-in chat:<PATROL_SUBCHAT_ID> --results-to chat \
+  --precheck "python <本机克隆目录>/auto_patrol_rescue.py precheck" \
   --precheck-timeout 120 \
-  --prompt-file bot-templates/router/patrol-prompt.txt
+  --prompt "$(cat out/patrol-prompt.rendered.txt)"
+
+# 4) 手动 Run Now，验真首条 4 行战报（Run Now 会绕过 precheck，与 Orca UI 的 Run now 一致）
+orca automations run <AUTOMATION_ID>
 ```
+
+- **PowerShell 用户**：把最后一行换成 `--prompt (Get-Content out/patrol-prompt.rendered.txt -Raw)`；
+- 不想用渲染件也可以直接拿模板 `bot-templates/router/patrol-prompt.txt`，**记得把里面 3 处 `<QUOTA_ROUTER_DIR>` 换成本机克隆目录**；
+- `--precheck` 里的 `<本机克隆目录>` 同样要换成真实路径（如 `E:\Code\orca-quota-router`，JSON/命令行里反斜杠请写双反斜杠或改用正斜杠）；
+- 首跑 `orca automations run <AUTOMATION_ID>` 应立即在 `1.🛡️` 子聊产出一条 4 行战报：北京时间 + 战报 / Gemini·GPT 余量与动态档位 / **Muse 重置反馈**（读 `muse_reset_status.summary`）/ 全服状态；口径详见 [docs/ROUTER-BOT-GUIDE.md](docs/ROUTER-BOT-GUIDE.md)。
+
+### 第 6 步 ·（可选）接入上游重置监控（如 Muse）
+
+想让「上游 Agent 通知重置」自动驱动冲刺切换与主人推送，按 **[docs/UPSTREAM-RESET-MONITOR.md](docs/UPSTREAM-RESET-MONITOR.md)** 配：Muse → Hub `codex-gemini-reset-forward` → Router 的 30m 收件箱兜底，或外部脚本直调 `reset_signals.py ingest` / `record`。
 
 ---
 
