@@ -146,7 +146,7 @@ Step 4 · 均不可用
 
 `auto_patrol_rescue.py` 采用「**0-Token `precheck` + 规则内自动救援 + 规则外 `Needs you`**」三段式闭环：
 
-1. **并行扫描（~18s）**：`ThreadPoolExecutor(max_workers=4)` 同时跑实时额度、`supervise_bots`、全服模型盘点（`scan_model_chats`）、失败队列扫描（`manage_queues`）、Muse 收件箱兜底与 `runsIn: new` 定时任务检查。
+1. **并行扫描（~18s）**：`ThreadPoolExecutor(max_workers=5)` 同时跑实时额度、`supervise_bots`、全服模型盘点（`scan_model_chats`）、失败队列扫描（`manage_queues`）、0-Token 工作者看门狗（`scan_stalled_workers`）、Muse 收件箱兜底与 `runsIn: new` 定时任务检查。
 2. **全绿 0 Token 跳过 + 防假绿**：无任何异常时 `precheck` 输出 `ALL_CLEAN` 并返回 **exit code 1**，Orca 调度器直接跳过本次唤醒（消耗 0 Token）；扫描自身抛错时顶层 `try/except` 写 `out/patrol-precheck-error.json` 并返回 **exit 0**（唤醒巡查建 `Needs you`），绝不伪装全绿。
 3. **误报降噪（`supervise_bots.py`）**：
    - 仅扫描 6 小时内活跃未关闭聊天；
@@ -165,6 +165,15 @@ Step 4 · 均不可用
 - **识别（`supervise_bots.py`）**：`HARD_SYSTEM_ERROR_RE` 新增 `^\s*(?:⚠\s*)?failed to construct executor\b` 与 `^\s*(?:⚠\s*)?unknown model key\s+MODEL_PLACEHOLDER_[A-Za-z0-9_]+`；`FAILURE_RE` 新增 `failed to construct executor|unknown model key\s+MODEL_PLACEHOLDER_[A-Za-z0-9_]+`；`is_agy_transient_model_key_error()` 要求同时含 `failed to construct executor` 与 `unknown model key` / `MODEL_PLACEHOLDER_`。尾部实读把「`kind == "message"` + `role == "assistant"` 且正文直接命中 `HARD_SYSTEM_ERROR_RE`、不命中 `COMPLETED_REPORT_RE`」判为 `error_source = "trailing_hard_error_message"`，命中 AGY 模式打 `failure_subtype = "agy_transient_model_key"` 并保留 `last_activity_at`；复盘/汇报正文引用该字符串一律不误报。
 - **两级轻兜底（`auto_patrol_rescue.py`）**：先过「绑定启用定时任务 `nextRunAt <= 30 分钟` → `skipped_soon_automation_retry`」与「`busy` / 距上次活动 `< 120s` → 静默等待」两道闸；**第 1 级** `agy.usage ok == True` + 距上次活动 `>= 120s` + 2h 内未轻试 → `auto_retryable`，`execute` 原位 `orca agent send` 轻推 1 次并写 `agy_503_retries`（每聊每 2h 至多 1 次）；**第 2 级** 轻试已用完仍再败或 `agy.usage` 仍失败 → `gpt-sol` 可用（高于动态底线且 `5h > 2%`）则 `auto_switchable` 切 `sol`，否则 `agy_503_no_fallback` 进 `needs_owner_items`。**绝不切 AGY 账号**。
 
+### 6.2 0-Token 工作者停滞/弹窗看门狗（`config.json -> worker_monitor`，v3.9 · Win 事项 433 方案 1）
+
+- **配置**：`worker_monitor = {"enabled": true, "stalled_minutes": 25}`（默认 25 分钟，硬夹在 `20~30` 分钟之间）。
+- **纯确定性扫描**：`auto_patrol_rescue.scan_stalled_workers(config, agents_payload=None, workers_payload=None, now_ms=None)`，payload 与 `now_ms` 可注入单测；orca 命令失败只记 `errors` 平滑降级，绝不阻断主巡查。
+  - **规则 A（等人工弹窗，立刻告警）**：`orca agent list --json` 或 `orca orchestration worker-list --json`（+ 对活跃/非终态 dispatch 按需 `worker-show --dispatch` 查 `waitingOnHuman`）里任意在途 worker/agent `waitingOnHuman == True`（或 `"yes"`）或 `state ∈ {blocked, waiting_permission}` → **立刻**进 `needs_owner_items`（`category = worker_waiting_human`），**不等待 25 分钟**。
+  - **规则 B（静默停滞）**：`state == working` 的第三层工作者/子会话 `updatedAt` 距今 `>= stalled_minutes` → `category = worker_stalled`（写明 Bot/workspace、session/dispatch、标题与已停滞分钟数）。
+  - 终态 dispatch（`succeeded/failed/stopped` 或 `liveness == exited`）一律不查 `worker-show`，省调用；活跃/空闲/已完成工作者零误报，全绿仍 `precheck exit 1`。
+- **巡查输出**：`findings["worker_monitor_summary"] = {checked, waiting_human_count, stalled_count, stalled_minutes}`（+ 失败时 `errors`），并同步进 `summary.worker_waiting_human` / `summary.worker_stalled` 与 `has_action`。
+
 ---
 
 ## 7. 控制台插件（`trusted-worker` v0.4.0）与运行时兜底
@@ -175,3 +184,29 @@ Step 4 · 均不可用
 - **`PROGRAMDATA` 补齐**：插件 worker 的 Electron 风格 env 缺 `PROGRAMDATA`（Windows OpenSSH 必需，缺失会 ~12ms 退出 255 且 stderr 全空）；`worker.mjs -> ensureWindowsEnv()` 与 `collect_quota._ssh_subprocess_env()` 两侧按 `SystemDrive` / `USERPROFILE` 补齐 `PROGRAMDATA / SystemRoot / WINDIR / ComSpec / SYSTEMDRIVE / USERPROFILE / HOME`，已有变量一律不覆盖。
 - **原子写盘 + 快照兜底**：`--out` 与 `out/last-quota-snapshot.json` 全程原子替换；`worker.mjs -> loadState()` 缓存 `lastValidQuota`，`QUOTA_OUT` 读失败时依次回退「内存上次成功配额 → `out/last-quota-snapshot.json`」（`restored_from_snapshot=true` + `generated_at`），面板显示「（历史快照）· 等待下次刷新」而不是「暂无快照」；`state.quotaOrigin` 记录 `live / memory / snapshot / none`。
 - **额度行常驻**：`GPT · 周` 与 `wb2api · 积分` 两行在任何状态下都渲染，失败轮用 `last_known`（各带 `captured_at`）显示「（拉取失败）· 上次 X%」，状态栏区分 `GPT: 拉取失败`（warning）与 `GPT: 待刷新`。
+
+---
+
+## 8. 急刹车转向 / 按需 `@verifier` 盲审 / 省流定档（v3.9 · Win 事项 433）
+
+### 铁律
+
+- **凡会耗 Token 的增强功能（`@verifier` 盲审、`--effort xhigh` 等）默认绝不自动触发**：只能由主人**明确手动点名**，或在**改线上配置 / 核心代码 / 复杂脚本等高危交付**时由上层**建议**主人触发。
+- 任何自动路径都不选 `xhigh`；`dispatch_execution.py` 不做任何自动阻塞式会审；**绝不修改生产 `out/unified-quota-live.json`**。
+
+### 8.1 急刹车转向 `dispatch_branch.py --steer`
+
+- 仅在**复用已有固定 `0.🧭主控`（`existing_session`）且无需切模型**时生效：原生 `orca orchestration send --type handoff ...` 追加 `--interrupt`，回退 `orca agent send` 追加 `--now`；输出 JSON 增加 `"steered": bool(args.steer)`（切模型 / 新建聊天路径恒为 `false`）。
+- **只对正在运行的第二层 `0.🧭主控` 急刹车/急补关键条件有效；实测 `--interrupt` 对 `dsh` 第三层工人无效**（help 文本、SKILL 与 README 均已注明）。
+
+### 8.2 按需轻量 `@verifier` 只读盲审 `dispatch_review.py --reviewer dsh|lite`
+
+- `--reviewer dsh` → `dsh / nas/group/deepseek-v4-1-flash / high`；`--reviewer lite` → `dsh / nas/group/lite / high`（4 免费 NIM + Flash 兜底）；agent/model/effort 读 `config.diy.layers.execution.choices`，缺省落回硬编码兜底。
+- 盲审 spec：**严格只读**（不改业务代码/配置、不 git 提交、不碰线上）、**不继承作者偏见**（只认真实 `git diff`/改动文件与亲手复跑的输出）、复跑验证命令、逐条对照验收清单、输出 `VERDICT: PASS | FAIL` + 缺陷清单、完成后 2 分钟自动关闭归档；JSON 输出带 `trigger = explicit_manual`。
+- 原有 `--mode bilateral|trilateral|single`（Carbon/Astra/Opus）路径 100% 向后兼容。
+
+### 8.3 省流 `conserve` 自动降 `medium`（不自动 `xhigh`）
+
+- `branch_spec(route, config, *, budget_tier=None, effort_override=None, is_new_chat=False)` 保持元组返回向后兼容；`branch_spec_detail()` 给出 `effort_source` 与 `conserve_downgraded_effort`。
+- 显式 `--effort low|medium|high|xhigh` 优先（`xhigh` 仅手动点名）；否则**仅新建 `0.🧭主控`（`is_new_chat=True`）或 `rollover_analysis.py rebuild` 换卷定档**、`budget_tier == "conserve"` 且默认 effort 为 `high` → 降为 `medium`；`abundant/normal/sprint` 保持配置默认，绝不自动升 `xhigh`。
+- **热聊防横跳硬保护**：复用 `0.🧭主控` 且未显式 `--effort` 时，`needs_switch` 只看 `agent`/`model`，绝不因 effort 差异中途切模型。`switch_chat.py switch --effort` 支持显式 `xhigh`（仅手动）。

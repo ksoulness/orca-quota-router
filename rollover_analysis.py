@@ -33,6 +33,8 @@ from typing import Any
 
 from dispatch_branch import (
     branch_spec,
+    branch_spec_detail,
+    resolve_budget_tier,
     run_collector,
     update_analysis_chat_record,
 )
@@ -1407,7 +1409,10 @@ def main() -> int:
 
     snapshot = run_collector(args.config)
     route = snapshot["routing"]["decision"]
-    selected = branch_spec(route, config)
+    # 换卷 rebuild 是「重新定档」：省流 conserve 档可把默认 high 自动降为 medium（绝不自动升 xhigh）。
+    budget_tier = resolve_budget_tier(snapshot, route)
+    detail = branch_spec_detail(route, config, budget_tier=budget_tier, is_new_chat=True)
+    selected = branch_spec(route, config, budget_tier=budget_tier, is_new_chat=True)
     if selected is None:
         print(
             json.dumps(
@@ -1507,6 +1512,10 @@ def main() -> int:
                 "agent": agent,
                 "model": model,
                 "effort": effort,
+                "effort_source": detail["effort_source"] if detail else "config_default",
+                "conserve_downgraded_effort": bool(
+                    detail["conserve_downgraded_effort"] if detail else False
+                ),
                 "route": route,
                 "rename": rename,
                 "note": "旧分析聊天已改名归档保留为审计记录，未声称删除；摘要已存档到 Bot memory/，config.json 已指向新固定分析聊天。",

@@ -17,7 +17,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 import collect_quota
@@ -45,6 +45,28 @@ AUTOMATION_RETRY_GATE_SECONDS = 1800.0
 AGY_503_RETRY_PROMPT = (
     "上一轮因 Antigravity Cloud Code 瞬时 503（unknown model key）中断，现服务已恢复，请承接上一条待办继续执行。"
 )
+
+# ---- 老大规则（item 428）：startFailed 类失败排队卡默认「清失败卡 → 原样重发原文」 ----------
+# 同一会话连续 3 次失败才升级给老大（考虑自动切 dsh；已是 dsh 同理）。
+STARTFAIL_RESEND_MAX = 3
+STARTFAIL_RESEND_WINDOW_HOURS = 6.0
+
+# ---- 老大铁律（Win 事项 433 · 方案 1）：0-Token 工作者停滞/弹窗看门狗（绝不消耗任何 Token） ----------
+# 只看 Orca 本地只读状态：`orca agent list --json`（state / updatedAt / kind / title / workspace）与
+# `orca orchestration worker-list --json`（+ 对活跃/非终态 dispatch 按需 `worker-show` 看 waitingOnHuman）。
+# 规则 A：任意在途 worker/agent 处于 waitingOnHuman == yes（或 blocked / waiting_permission）→ **立刻**告警；
+# 规则 B：state == working 且 updatedAt 距今 >= stalled_minutes（默认 25m，硬夹在 20~30m 之间）→ 停滞告警。
+WORKER_MONITOR_DEFAULT_STALLED_MINUTES = 25.0
+WORKER_MONITOR_MIN_STALLED_MINUTES = 20.0
+WORKER_MONITOR_MAX_STALLED_MINUTES = 30.0
+WORKER_WAITING_HUMAN_VALUES = frozenset({
+    "yes", "y", "true", "1", "waiting", "waiting_human", "needs_human", "needs-you", "needs you", "human",
+})
+WORKER_WAITING_HUMAN_STATES = frozenset({
+    "blocked", "waiting_permission", "waiting_permission_prompt", "waiting_on_human", "waiting_human", "needs_human",
+})
+WORKER_TERMINAL_STATES = frozenset({"succeeded", "failed", "stopped", "cancelled", "canceled", "abandoned", "done"})
+WORKER_SHOW_PROBE_LIMIT = 12
 
 PROVIDER_FAMILY = {"gemini-neon": "gemini", "gpt-sol": "gpt"}
 PRESET_FAMILY = {"neon": "gemini", "sol": "gpt"}
@@ -204,6 +226,35 @@ def record_agy_503_retry(
     retries[session_id] = {"at": iso, "action": action, "history_24h": kept}
 
 
+def startfail_resend_count(state: dict[str, Any], session_id: str, now: datetime | None = None) -> int:
+    """同一会话连续 startFailed 自动重发的次数（超过窗口自动清零）。"""
+    rec = (state.get("startfail_resends") or {}).get(session_id)
+    if not isinstance(rec, dict):
+        return 0
+    try:
+        last = datetime.fromisoformat(str(rec.get("last_at") or "").replace("Z", "+00:00"))
+    except Exception:
+        return 0
+    if ((now or utc_now()) - last) >= timedelta(hours=STARTFAIL_RESEND_WINDOW_HOURS):
+        return 0
+    try:
+        return int(rec.get("count") or 0)
+    except Exception:
+        return 0
+
+
+def record_startfail_resend(
+    state: dict[str, Any], session_id: str, *, now: datetime | None = None
+) -> int:
+    """记一次 startFailed 自动重发（清卡 + 原样重发），返回累计次数。"""
+    ref = now or utc_now()
+    iso = ref.strftime("%Y-%m-%dT%H:%M:%SZ")
+    bucket = state.setdefault("startfail_resends", {})
+    n = startfail_resend_count(state, session_id, ref) + 1
+    bucket[session_id] = {"count": n, "first_at": iso, "last_at": iso, "at": iso}
+    return n
+
+
 def _load_automations() -> list[dict[str, Any]]:
     """``orca automations list --json`` -> list；任何异常都平滑返回空列表。"""
     try:
@@ -331,6 +382,7 @@ def classify_patrol(
     auto_retryable: list[dict[str, Any]] = []
     skipped_soon_automation_retry: list[dict[str, Any]] = []
     auto_clearable_queues: list[dict[str, Any]] = []
+    auto_resend_queue: list[dict[str, Any]] = []
     needs_owner_items: list[dict[str, Any]] = []
     seen_sids: set[str] = set()
 
@@ -716,6 +768,35 @@ def classify_patrol(
             any(k in (r.lower() + " " + kd.lower()) for k in ("antigravityauthunreachable", "couldn't reach google", "usage limit", "rate limit", "429", "用量上限"))
             for r, kd in zip(reasons, kinds)
         )
+        # 老大规则（item 428）：startFailed（Antigravity/DeepSeek couldn't start）默认清卡 + 原样重发；
+        # 同一会话连续 3 次失败才升级给老大（考虑自动切 dsh，dsh 同理）。
+        all_start_failed = bool(cards) and all("couldn't start" in (r or "").lower() for r in reasons)
+        if all_start_failed:
+            n_prev = startfail_resend_count(state, sid, ref)
+            if n_prev < STARTFAIL_RESEND_MAX:
+                auto_resend_queue.append({
+                    "bot": row["bot"],
+                    "session_id": sid,
+                    "title": row["title"],
+                    "failed_count": row["failed_count"],
+                    "reasons": reasons[:3],
+                    "attempt": n_prev + 1,
+                    "max_attempts": STARTFAIL_RESEND_MAX,
+                })
+            else:
+                needs_owner_items.append({
+                    "category": "startfail_queue_3x",
+                    "bot": row["bot"],
+                    "session_id": sid,
+                    "title": row["title"],
+                    "failed_count": row["failed_count"],
+                    "reason": (
+                        f"同一会话已连续 {n_prev} 次启动失败（{'；'.join(reasons[:2])[:120]}），"
+                        f"达 {STARTFAIL_RESEND_MAX} 次阈值，请老大拍板：是否自动切 dsh 续跑（已 dsh 同理）。"
+                    ),
+                })
+            continue
+
         if all_known_transient and cards:
             auto_clearable_queues.append({
                 "bot": row["bot"],
@@ -776,7 +857,7 @@ def classify_patrol(
         needs_owner_items = others
 
     has_action = bool(
-        auto_switchable or auto_retryable or auto_clearable_queues or needs_owner_items
+        auto_switchable or auto_retryable or auto_clearable_queues or auto_resend_queue or needs_owner_items
     )
     return {
         "checked_at": utc_now_iso(),
@@ -791,12 +872,14 @@ def classify_patrol(
             "auto_retryable": len(auto_retryable),
             "skipped_soon_automation_retry": len(skipped_soon_automation_retry),
             "auto_clearable_queues": len(auto_clearable_queues),
+            "auto_resend_queue": len(auto_resend_queue),
             "needs_owner_items": len(needs_owner_items),
         },
         "auto_switchable": auto_switchable,
         "auto_retryable": auto_retryable,
         "skipped_soon_automation_retry": skipped_soon_automation_retry,
         "auto_clearable_queues": auto_clearable_queues,
+        "auto_resend_queue": auto_resend_queue,
         "needs_owner_items": needs_owner_items,
     }
 
@@ -940,6 +1023,272 @@ def check_rollover_health(
     return result
 
 
+def worker_monitor_settings(config: dict[str, Any] | None) -> dict[str, Any]:
+    """Read `config.json -> worker_monitor` with safe defaults (25m, hard-clamped to 20~30m)."""
+    raw = config.get("worker_monitor") if isinstance(config, dict) else None
+    raw = raw if isinstance(raw, dict) else {}
+    enabled_raw = raw.get("enabled", True)
+    if isinstance(enabled_raw, str):
+        enabled = enabled_raw.strip().lower() not in {"0", "false", "no", "off", ""}
+    else:
+        enabled = bool(enabled_raw)
+    try:
+        stalled = float(raw.get("stalled_minutes", WORKER_MONITOR_DEFAULT_STALLED_MINUTES))
+    except (TypeError, ValueError):
+        stalled = WORKER_MONITOR_DEFAULT_STALLED_MINUTES
+    if stalled <= 0:
+        stalled = WORKER_MONITOR_DEFAULT_STALLED_MINUTES
+    stalled = min(max(stalled, WORKER_MONITOR_MIN_STALLED_MINUTES), WORKER_MONITOR_MAX_STALLED_MINUTES)
+    return {"enabled": enabled, "stalled_minutes": stalled}
+
+
+def _payload_rows(payload: Any, key: str) -> list[dict[str, Any]]:
+    """Tolerate every Orca JSON envelope shape (`{result: {<key>: [...]}}`, `{<key>: [...]}`, bare list)."""
+    rows: Any = None
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict):
+        result = payload.get("result")
+        if isinstance(result, dict):
+            rows = result.get(key)
+        if rows is None:
+            rows = payload.get(key)
+    return [row for row in (rows or []) if isinstance(row, dict)]
+
+
+def worker_waiting_human_flag(value: Any) -> bool:
+    """`waitingOnHuman` may be a bool, a string (`yes`/`no`/`unknown`) or missing."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value or "").strip().lower() in WORKER_WAITING_HUMAN_VALUES
+
+
+def worker_idle_ms(updated_at: Any, now_ms: int) -> int | None:
+    """Milliseconds since an epoch-ms / epoch-s / ISO-8601 timestamp (None when unparseable)."""
+    if updated_at is None:
+        return None
+    try:
+        if isinstance(updated_at, (int, float)):
+            value = float(updated_at)
+            if value < 1e11:
+                value *= 1000.0
+            return max(0, int(now_ms - value))
+        text = str(updated_at).strip()
+        if not text:
+            return None
+        if text.isdigit():
+            return worker_idle_ms(int(text), now_ms)
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return max(0, int(now_ms - parsed.timestamp() * 1000.0))
+    except Exception:
+        return None
+
+
+def _worker_orca_json(args: list[str], timeout: int = 25) -> tuple[Any, str | None]:
+    """Run one read-only `orca ... --json`; never raises (smooth degradation)."""
+    command = [resolve_orca_bin(), *args, "--json"]
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        if proc.returncode != 0:
+            return None, f"orca {' '.join(args)} 退出码 {proc.returncode}: {(proc.stderr or proc.stdout).strip()[:160]}"
+        return json.loads(proc.stdout), None
+    except Exception as exc:
+        return None, f"orca {' '.join(args)} 失败: {type(exc).__name__}: {str(exc)[:140]}"
+
+
+def _worker_show_waiting_probe(dispatch_id: str) -> Any:
+    if not dispatch_id:
+        return None
+    payload, _err = _worker_orca_json(
+        ["orchestration", "worker-show", "--dispatch", dispatch_id], timeout=15
+    )
+    return payload
+
+
+def _probe_waiting_human(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    result = payload.get("result") if isinstance(payload.get("result"), dict) else payload
+    if worker_waiting_human_flag(result.get("waitingOnHuman")):
+        return True
+    observation = result.get("observation")
+    if isinstance(observation, dict):
+        if worker_waiting_human_flag(observation.get("waitingOnHuman")):
+            return True
+        if observation.get("agentWait"):
+            return True
+    return False
+
+
+def scan_stalled_workers(
+    config: dict[str, Any] | None = None,
+    agents_payload: Any = None,
+    workers_payload: Any = None,
+    now_ms: int | None = None,
+    *,
+    worker_show: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """0-Token 工作者停滞/弹窗看门狗（纯确定性；支持单测注入 payload 与 now_ms）。
+
+    - **规则 A（等人工弹窗，立刻告警）**：任意在途 worker/agent 的 `waitingOnHuman == True`（或 `"yes"`）
+      或 `state in {blocked, waiting_permission, ...}` → 立刻进 `needs_owner_items`
+      （`category = "worker_waiting_human"`），**不等待 25 分钟**。
+    - **规则 B（静默停滞，>= stalled_minutes 才告警）**：`state == "working"` 的第三层工作者/子会话
+      `updatedAt` 距今 `>= stalled_minutes`（默认 25m）无任何推进 → `category = "worker_stalled"`。
+    - 活跃或空闲工作者绝不误报；命令失败只记 `errors`，不阻断主巡查（0 Token 全绿仍 exit 1）。
+    """
+    settings = worker_monitor_settings(config)
+    stalled_minutes = float(settings["stalled_minutes"])
+    now = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+    result: dict[str, Any] = {
+        "enabled": bool(settings["enabled"]),
+        "checked_at": utc_now_iso(),
+        "stalled_minutes": stalled_minutes,
+        "checked": 0,
+        "waiting_human_count": 0,
+        "stalled_count": 0,
+        "needs_owner_items": [],
+        "errors": [],
+    }
+    if not settings["enabled"]:
+        return result
+
+    errors: list[str] = result["errors"]
+    try:
+        if agents_payload is None:
+            agents_payload, err = _worker_orca_json(["agent", "list"])
+            if err:
+                errors.append(err)
+        if workers_payload is None:
+            workers_payload, err = _worker_orca_json(["orchestration", "worker-list"])
+            if err:
+                errors.append(err)
+
+        agents = _payload_rows(agents_payload, "agents")
+        workers = _payload_rows(workers_payload, "workers")
+        probe = worker_show or _worker_show_waiting_probe
+        items: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+
+        def _push(item: dict[str, Any]) -> None:
+            key = (item["category"], str(item.get("session_id") or item.get("title") or ""))
+            if key in seen:
+                return
+            seen.add(key)
+            items.append(item)
+
+        for row in agents:
+            state = str(row.get("state") or "").strip().lower()
+            sid = str(row.get("orcaSessionId") or row.get("sessionId") or row.get("id") or "").strip()
+            bot = str(row.get("workspace") or row.get("bot") or "").strip() or "全服"
+            title = str(row.get("title") or sid[:8] or "未命名会话")
+            agent_name = str(row.get("agent") or "")
+            kind = str(row.get("kind") or "")
+            result["checked"] += 1
+
+            if worker_waiting_human_flag(row.get("waitingOnHuman")) or state in WORKER_WAITING_HUMAN_STATES:
+                _push({
+                    "category": "worker_waiting_human",
+                    "bot": bot,
+                    "session_id": sid,
+                    "title": f"工作者等待人工弹窗：{title}",
+                    "agent": agent_name,
+                    "kind": kind,
+                    "state": state or "waitingOnHuman",
+                    "observed_waiting_on_human": row.get("waitingOnHuman", state or "yes"),
+                    "source": "agent_list",
+                    "reason": (
+                        f"{bot} 的在途会话「{title}」（{agent_name or kind or '未知引擎'}，session {sid}）"
+                        f"处于等待人工弹窗/权限确认状态（state={state or 'n/a'}，"
+                        f"waitingOnHuman={row.get('waitingOnHuman', 'n/a')}）：0-Token 看门狗**立刻**告警，"
+                        "不等待 25 分钟。请老大到该会话放行/deny 后才会继续推进。"
+                    ),
+                })
+                continue
+
+            if state != "working":
+                continue
+            idle_ms = worker_idle_ms(row.get("updatedAt"), now)
+            if idle_ms is None:
+                continue
+            stalled_for = idle_ms / 60000.0
+            if stalled_for < stalled_minutes:
+                continue
+            _push({
+                "category": "worker_stalled",
+                "bot": bot,
+                "session_id": sid,
+                "title": f"工作者静默停滞：{title}",
+                "agent": agent_name,
+                "kind": kind,
+                "state": state,
+                "stalled_minutes": round(stalled_for, 1),
+                "threshold_minutes": stalled_minutes,
+                "source": "agent_list",
+                "reason": (
+                    f"{bot} 的第三层工作者/子会话「{title}」（{agent_name or kind or '未知引擎'}，"
+                    f"session {sid}）state=working 但已 {round(stalled_for, 1)} 分钟无任何活动推进"
+                    f"（阈值 {stalled_minutes:g}m）：疑似静默卡死，请老大核实是否需要急刹车/重派。"
+                ),
+            })
+
+        probed = 0
+        for row in workers:
+            state = str(row.get("state") or "").strip().lower()
+            liveness = str(row.get("liveness") or "").strip().lower()
+            if state in WORKER_TERMINAL_STATES or liveness == "exited":
+                continue  # 终态 dispatch 一概不查（0 Token 预算只花在在途工作者上）
+            dispatch_id = str(row.get("dispatchId") or "").strip()
+            task_id = str(row.get("taskId") or "").strip()
+            bot = str(row.get("workspace") or row.get("bot") or "").strip() or "全服"
+            agent_name = str(row.get("agent") or "")
+            result["checked"] += 1
+            waiting = worker_waiting_human_flag(row.get("waitingOnHuman"))
+            observed = row.get("waitingOnHuman")
+            if not waiting and probed < WORKER_SHOW_PROBE_LIMIT and dispatch_id:
+                probed += 1
+                payload = probe(dispatch_id)
+                if _probe_waiting_human(payload):
+                    waiting = True
+                    observed = "yes"
+            if waiting:
+                _push({
+                    "category": "worker_waiting_human",
+                    "bot": bot,
+                    "session_id": dispatch_id,
+                    "title": f"工作者等待人工弹窗：{dispatch_id}",
+                    "dispatch_id": dispatch_id,
+                    "task_id": task_id,
+                    "agent": agent_name,
+                    "state": state,
+                    "observed_waiting_on_human": observed,
+                    "source": "worker_list",
+                    "reason": (
+                        f"在途第三层工作者 dispatch {dispatch_id}（task {task_id}，{agent_name}，"
+                        f"workspace {bot}）waitingOnHuman={observed or 'yes'}：正卡在只有老大能回答的弹窗/权限提示上，"
+                        "0-Token 看门狗**立刻**告警（不等待 25 分钟）。请老大到该工作者终端放行、deny 或 worker-stop。"
+                    ),
+                })
+
+        result["needs_owner_items"] = items
+        result["waiting_human_count"] = sum(1 for i in items if i["category"] == "worker_waiting_human")
+        result["stalled_count"] = sum(1 for i in items if i["category"] == "worker_stalled")
+    except Exception as exc:  # 单点失败绝不阻断主巡查
+        errors.append(f"{type(exc).__name__}: {str(exc)[:160]}")
+    return result
+
+
 def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
     t0 = time.monotonic()
     config = load_config(config_path)
@@ -948,15 +1297,26 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
     muse_sync = reset_signal_engine.sync_from_orca_inbox(config)
 
     # Run all 4 independent scans concurrently (cuts wall-clock latency from ~61s down to ~12-18s).
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         f_quota = pool.submit(collect_quota.collect, config, timeout=60.0, state_dir=str(OUT_DIR))
         f_sup = pool.submit(supervise_bots.scan)
         f_models = pool.submit(scan_model_chats.scan_all_bot_chats, config_path)
         f_queues = pool.submit(manage_queues.scan_failed_queues, config_path)
+        f_workers = pool.submit(scan_stalled_workers, config)
         quota = f_quota.result()
         supervise = f_sup.result()
         model_chats = f_models.result()
         failed_queues = f_queues.result()
+        try:
+            worker_monitor = f_workers.result()
+        except Exception as exc:  # 0-Token 看门狗自身异常只降级记录，绝不阻断主巡查
+            worker_monitor = {
+                "checked": 0,
+                "waiting_human_count": 0,
+                "stalled_count": 0,
+                "needs_owner_items": [],
+                "errors": [f"{type(exc).__name__}: {str(exc)[:160]}"],
+            }
 
     state = load_state()
     reset_store = reset_signal_engine.load_store(RESET_SIGNALS_PATH)
@@ -989,6 +1349,22 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
     }
     if rollover_health["needs_owner_items"]:
         findings["needs_owner_items"].extend(rollover_health["needs_owner_items"])
+        findings["summary"]["needs_owner_items"] = len(findings["needs_owner_items"])
+        findings["has_action"] = True
+
+    # 方案 1：0-Token 工作者停滞 / 等人工弹窗看门狗（waitingOnHuman 立刻告警 + >=25m 无活动停滞告警）
+    findings["worker_monitor_summary"] = {
+        "checked": int(worker_monitor.get("checked") or 0),
+        "waiting_human_count": int(worker_monitor.get("waiting_human_count") or 0),
+        "stalled_count": int(worker_monitor.get("stalled_count") or 0),
+        "stalled_minutes": worker_monitor.get("stalled_minutes", WORKER_MONITOR_DEFAULT_STALLED_MINUTES),
+    }
+    if worker_monitor.get("errors"):
+        findings["worker_monitor_summary"]["errors"] = list(worker_monitor["errors"])
+    findings["summary"]["worker_waiting_human"] = findings["worker_monitor_summary"]["waiting_human_count"]
+    findings["summary"]["worker_stalled"] = findings["worker_monitor_summary"]["stalled_count"]
+    if worker_monitor.get("needs_owner_items"):
+        findings["needs_owner_items"].extend(worker_monitor["needs_owner_items"])
         findings["summary"]["needs_owner_items"] = len(findings["needs_owner_items"])
         findings["has_action"] = True
 
@@ -1100,6 +1476,34 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
         clr = manage_queues.clear_failed_queues(session_ids=queue_sids, config_path=config_path)
         cleared_queues = clr.get("results") or []
 
+    # 老大规则（item 428）：startFailed 失败排队卡 → 清卡后原样重发原文；连续 3 次才升级。
+    resent: list[dict[str, Any]] = []
+    for item in findings.get("auto_resend_queue") or []:
+        sid = item["session_id"]
+        try:
+            text = manage_queues.first_failed_card_text(sid, config_path)
+            if not (text or "").strip():
+                raise RuntimeError("未取到失败排队卡原文")
+            manage_queues.clear_failed_queues(session_ids=[sid], config_path=config_path)
+            _orca_agent_send(sid, text)
+            attempt = record_startfail_resend(state, sid)
+            resent.append({
+                "bot": item.get("bot"),
+                "session_id": sid,
+                "title": item.get("title"),
+                "mode": "clear_and_resend",
+                "attempt": attempt,
+                "max_attempts": STARTFAIL_RESEND_MAX,
+            })
+        except Exception as exc:
+            extra_owner_items.append({
+                "category": "startfail_resend_failed",
+                "bot": item.get("bot"),
+                "session_id": sid,
+                "title": item.get("title"),
+                "reason": f"startFailed 自动清卡重发失败，请人工确认：{str(exc)[:180]}",
+            })
+
     save_state(state)
     all_owner_items = list(findings.get("needs_owner_items") or []) + extra_owner_items
     return {
@@ -1109,6 +1513,7 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
         "retried": retried,
         "skipped": skipped,
         "cleared_queues": cleared_queues,
+        "resent": resent,
         "needs_owner_items": all_owner_items,
     }
 

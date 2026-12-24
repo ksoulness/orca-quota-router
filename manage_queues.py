@@ -207,6 +207,26 @@ def clear_failed_queues(
     }
 
 
+def first_failed_card_text(session_id: str, config_path: str | Path | None = None) -> str:
+    """Return the full text of the first failed/returned queued card of one chat (for resend)."""
+    config = load_config(config_path)
+    cli_cmd = resolve_queue_cli(config)
+    res = _run_json([*cli_cmd, "chat", "queue", "--session", session_id, "--json"]).get("result", {})
+    queued = res.get("queuedMessages") if isinstance(res.get("queuedMessages"), list) else []
+    for card in queued:
+        if not (isinstance(card, dict) and is_failed_card(card)):
+            continue
+        body = card.get("body") if isinstance(card.get("body"), dict) else {}
+        blocks = body.get("blocks") if isinstance(body.get("blocks"), list) else []
+        text = next(
+            (str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("text")),
+            "",
+        )
+        if text.strip():
+            return text
+    return ""
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

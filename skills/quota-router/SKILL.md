@@ -68,6 +68,16 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
 - **严禁用 `cua-driver` 去点 Orca 界面 composer 的模型选择器** —— 它只显示 `Switches to ... for your next message` 的待生效态，按 ESC 后不持久，不能当作切换成功。
 - 切换是否成功一律以 `switch_chat.py inspect`（或 `orca agent show`）**回读**结果为准，不看界面提示；401/429 撞限后切模型同样照此办理。
 
+## 急刹车转向 / 按需轻量盲审 / 省流定档（v3.2 · Win 事项 433）
+
+- **急刹车转向（`dispatch_branch.py --steer`）**：复用已有固定 `0.🧭主控`（`existing_session`）且**无需切模型**时，`--steer` 才能生效——原生 handoff 路径追加 `--interrupt`，`orca agent send` 回退路径追加 `--now`，输出 JSON 带 `steered: true`。**`--steer` 仅用于对正在运行的第二层 `0.🧭主控` 急刹车/急补关键条件**；新建聊天或需要切模型时该参数不生效。**不要指望对 `dsh` 第三层工人使用 `--interrupt`（实测对 dsh 工人无效）**。
+- **按需轻量 `@verifier` 盲审（`dispatch_review.py --reviewer dsh|lite`）**：
+  `python <QUOTA_ROUTER_DIR>\dispatch_review.py --reviewer dsh --task "<验收目标>" --context "<改动文件、测试与验收清单>"`
+  （`--reviewer dsh` = `dsh / nas/group/deepseek-v4-1-flash / high`；`--reviewer lite` = `dsh / nas/group/lite / high`，4 免费 NIM + Flash 兜底）启动 1 个**严格只读盲审**第三层 `[工作者]`：不修改任何业务代码、不继承作者偏见、只读 `git diff`/改动文件、亲手复跑指定验证命令、逐条对照验收清单输出结构化 `VERDICT: PASS | FAIL` + 缺陷清单，完成后 2 分钟自动关闭归档。原有 `--mode bilateral|trilateral|single`（Carbon/Astra/Opus）会审 100% 保持不变。
+- **⛔ 主人铁律（最高优先级，绝不违反）**：**凡会耗 Token 的增强功能（`@verifier` 盲审、`--effort xhigh` 等）默认绝不自动触发** —— 只能由主人**明确手动点名**，或在**改线上配置 / 核心代码 / 复杂脚本等高危交付**时由上层**建议**主人触发。`dispatch_execution.py` 绝不做自动阻塞式会审，任何自动路径都不选 `xhigh`。
+- **显式 `--effort xhigh`**：`dispatch_branch.py --effort low|medium|high|xhigh` 与 `switch_chat.py switch --effort ...` 支持显式覆盖；`xhigh` **只在主人手动点名时**才允许出现。
+- **省流 `conserve` 档只在定档时降 `medium`，热聊绝不横跳**：仅当**新建 `0.🧭主控`**（首次创建 / `--new-chat`）或 `rollover_analysis.py rebuild` 换卷重建定档，且该 provider `budget_tier == "conserve"` 而默认 effort 为 `high`（如 Neon）时，自动降为 `medium`（输出标注 `conserve_downgraded_effort: true`）；`abundant/normal/sprint` 保持配置默认，**绝不自动升 `xhigh`**。复用已有 `0.🧭主控` 热聊且未显式传 `--effort` 时，`needs_switch` 只看 `agent`/`model`，**绝不因为 effort 差异在热聊中途切模型横跳**。
+
 ## Layer 2 · Fixed Analysis & Planning Chat (1 per Bot, `0.🧭主控：分析与规划，Neon/Sol`)
 
 - **STRICT RULE: Analysis & planning ONLY — NEVER execute concrete work yourself**.
@@ -81,7 +91,7 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
 - Once planning is ready, **Layer 2 directly dispatches Layer 3 `[工作者]` child workers** (`dispatch_execution.py`, auto-closing 2m after completion):
   - Default execution: `--choice dsh` (or `--choice lite` / `--choice free` / `--choice helium` / `--choice auto --complexity low|medium|high`).
   - **Only exception**: when the owner explicitly approves "let Neon/Sol execute it itself", STILL do not work inside Layer 2 — spawn a Layer 3 `[工作者]` with `--choice self-neon --owner-approved` or `--choice self-sol --owner-approved`.
-- Reviews (`dispatch_review.py`: Carbon `high` / Astra 6.3 `medium` / Opus `high`) and special workers (`dispatch_worker.py`: `pjdsh` / `pjpi`) run ONLY on explicit owner request, also as `[工作者]` child workers.
+- Reviews (`dispatch_review.py`: Carbon `high` / Astra 6.3 `medium` / Opus `high`, or the on-demand lightweight **read-only blind review** `--reviewer dsh|lite`) and special workers (`dispatch_worker.py`: `pjdsh` / `pjpi`) run **ONLY on explicit owner request**, also as `[工作者]` child workers. **Iron law: any Token-spending enhancement (`@verifier`, `xhigh`, …) is NEVER auto-triggered** — the owner names it manually, or Layer 2 only *suggests* it to the owner for high-risk deliverables (live config / core code / complex scripts).
 
 ## Layer 3 · Execution `[工作者]` Workers (`orca orchestration worker-start`)
 

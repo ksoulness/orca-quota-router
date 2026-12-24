@@ -31,6 +31,14 @@ from switch_chat import (
 ROOT = Path(__file__).resolve().parent
 COLLECTOR = ROOT / "collect_quota.py"
 
+# ---- 老大铁律（Win 事项 433）：凡会耗 Token 的增强功能默认绝不自动触发 ----------------
+# - `--effort xhigh` 仅限主人**显式手动点名**时使用，任何自动路径（含 conserve 省流档）都绝不自动选 xhigh；
+# - 省流 `conserve` 档**只在新建 `0.🧭主控` / 换卷 rebuild 定档时**把默认 `high` 自动降为 `medium`，
+#   已在热聊中的固定分析聊绝不因为 effort 差异中途横跳（防上下文断裂）。
+EFFORT_CHOICES = ("low", "medium", "high", "xhigh")
+CONSERVE_DOWNGRADE_FROM = "high"
+CONSERVE_DOWNGRADE_TO = "medium"
+
 
 def save_config(config: dict[str, Any], path: str | Path | None = None) -> None:
     target = Path(path) if path else CONFIG_PATH
@@ -117,6 +125,24 @@ def resolve_bot_identity(bot_name: str) -> dict[str, Any]:
     chats_data = _orca_json_safe(["bot", "chats", "--bot", bot_name])
     chats = (chats_data or {}).get("result", {}).get("chats", [])
     return {"bot_id": bot_id, "chats": chats}
+
+
+def resolve_budget_tier(snapshot: dict[str, Any] | None, route: dict[str, Any] | None) -> str | None:
+    """Read the live `budget_tier` of the routed provider from a collector snapshot."""
+    routing = (snapshot or {}).get("routing") or {}
+    dynamic_budget = routing.get("dynamic_budget") or {}
+    provider = str((route or {}).get("provider") or "").strip()
+    if not provider or not isinstance(dynamic_budget, dict):
+        return None
+    row = dynamic_budget.get(provider)
+    if isinstance(row, dict) and row.get("budget_tier"):
+        return str(row.get("budget_tier"))
+    alias = {"gemini-neon": "neon_provider", "gpt-sol": "sol_provider"}.get(provider)
+    if alias:
+        row = dynamic_budget.get(alias)
+        if isinstance(row, dict) and row.get("budget_tier"):
+            return str(row.get("budget_tier"))
+    return None
 
 
 def resolve_existing_analysis_chat(
@@ -223,7 +249,7 @@ def run_collector(config_path: str | None = None) -> dict[str, Any]:
     return json.loads(result.stdout)
 
 
-def branch_spec(route: dict[str, Any], config: dict[str, Any]) -> tuple[str, str, str] | None:
+def _default_branch_spec(route: dict[str, Any], config: dict[str, Any]) -> tuple[str, str, str] | None:
     choices = (
         config.get("diy", {})
         .get("layers", {})
@@ -245,6 +271,80 @@ def branch_spec(route: dict[str, Any], config: dict[str, Any]) -> tuple[str, str
             choice.get("effort", "medium"),
         )
     return None
+
+
+def branch_spec_detail(
+    route: dict[str, Any],
+    config: dict[str, Any],
+    *,
+    budget_tier: str | None = None,
+    effort_override: str | None = None,
+    is_new_chat: bool = False,
+) -> dict[str, Any] | None:
+    """Resolve agent/model/effort with the v3.2 cost rules (backward-compatible tuple via `branch_spec`).
+
+    1. 显式 `--effort low|medium|high|xhigh` → 按显式值生效（`xhigh` 仅主人手动点名才会出现）；
+    2. 否则**仅当新建 `0.🧭主控` / `rollover_analysis.py rebuild` 换卷定档**（`is_new_chat=True`）时：
+       该 provider `budget_tier == "conserve"` 且默认 effort 为 `high` → 自动降为 `medium`
+       （输出标注 `conserve_downgraded_effort: true`）；其余档位保持配置默认，**绝不自动升 xhigh**。
+    3. 热聊中途复用（`is_new_chat=False`）永不做 effort 降档，防横跳。
+    """
+    base = _default_branch_spec(route, config)
+    if base is None:
+        return None
+    agent, model, default_effort = base
+    effort = default_effort
+    source = "config_default"
+    downgraded = False
+    if effort_override is not None and str(effort_override).strip():
+        requested = str(effort_override).strip().lower()
+        if requested not in EFFORT_CHOICES:
+            raise ValueError(
+                f"不支持的 --effort: {effort_override}（仅 {' / '.join(EFFORT_CHOICES)}）"
+            )
+        effort = requested
+        source = "explicit"
+    elif (
+        is_new_chat
+        and str(budget_tier or "").strip().lower() == "conserve"
+        and str(default_effort or "").strip().lower() == CONSERVE_DOWNGRADE_FROM
+    ):
+        effort = CONSERVE_DOWNGRADE_TO
+        source = "conserve_downgrade"
+        downgraded = True
+    return {
+        "agent": agent,
+        "model": model,
+        "effort": effort,
+        "provider": route.get("provider"),
+        "is_new_chat": bool(is_new_chat),
+        "budget_tier": budget_tier,
+        "default_effort": default_effort,
+        "effort_source": source,
+        "conserve_downgraded_effort": downgraded,
+        "auto_xhigh": False,  # 铁律：任何自动路径都不选 xhigh
+    }
+
+
+def branch_spec(
+    route: dict[str, Any],
+    config: dict[str, Any],
+    *,
+    budget_tier: str | None = None,
+    effort_override: str | None = None,
+    is_new_chat: bool = False,
+) -> tuple[str, str, str] | None:
+    """Backward-compatible (agent, model, effort) tuple; see `branch_spec_detail` for the cost rules."""
+    detail = branch_spec_detail(
+        route,
+        config,
+        budget_tier=budget_tier,
+        effort_override=effort_override,
+        is_new_chat=is_new_chat,
+    )
+    if detail is None:
+        return None
+    return detail["agent"], detail["model"], detail["effort"]
 
 
 def handoff_subject(task: str) -> str:
@@ -305,6 +405,7 @@ def send_orchestration_handoff(
     prompt: str,
     *,
     timeout: int = 60,
+    steer: bool = False,
 ) -> dict[str, Any]:
     """Deliver the Layer 2 task via Orca's native `orchestration send --type handoff`.
 
@@ -325,23 +426,27 @@ def send_orchestration_handoff(
         ) as handle:
             handle.write(prompt)
             tmp_path = Path(handle.name)
+        command = [
+            resolve_orca_bin(),
+            "orchestration",
+            "send",
+            "--to",
+            f"bot:{bot_name}",
+            "--chat",
+            session_id,
+            "--type",
+            "handoff",
+            "--subject",
+            subject,
+            "--body-file",
+            str(tmp_path),
+        ]
+        if steer:
+            # 急刹车转向：只对正在运行的第二层 `0.🧭主控` 有效（实测对 dsh 第三层工人无效）。
+            command.append("--interrupt")
+        command.append("--json")
         proc = subprocess.run(
-            [
-                resolve_orca_bin(),
-                "orchestration",
-                "send",
-                "--to",
-                f"bot:{bot_name}",
-                "--chat",
-                session_id,
-                "--type",
-                "handoff",
-                "--subject",
-                subject,
-                "--body-file",
-                str(tmp_path),
-                "--json",
-            ],
+            command,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -370,12 +475,15 @@ def deliver_analysis_prompt(
     bot_name: str | None = None,
     subject: str = "",
     timeout: int = 60,
+    steer: bool = False,
 ) -> dict[str, Any]:
     """Send a Layer 2 task: native orchestration handoff first, `orca agent send` as fallback."""
     subject = subject or "0.🧭主控任务"
     handoff_error: str | None = None
     if bot_name:
-        handoff = send_orchestration_handoff(bot_name, session_id, subject, prompt, timeout=timeout)
+        handoff = send_orchestration_handoff(
+            bot_name, session_id, subject, prompt, timeout=timeout, steer=steer
+        )
         if handoff["ok"]:
             return {
                 "delivery_mode": "orchestration_handoff",
@@ -383,10 +491,16 @@ def deliver_analysis_prompt(
                 "handoff": handoff["payload"],
                 "send": None,
                 "handoff_error": None,
+                "steered": bool(steer),
             }
         handoff_error = handoff["error"]
+    send_command = [resolve_orca_bin(), "agent", "send", session_id, prompt]
+    if steer:
+        # `--now` 急刹车：同样只对正在运行的第二层 `0.🧭主控` 有效，别指望对 dsh 工人 --interrupt。
+        send_command.append("--now")
+    send_command.append("--json")
     sent = subprocess.run(
-        [resolve_orca_bin(), "agent", "send", session_id, prompt, "--json"],
+        send_command,
         check=True,
         capture_output=True,
         text=True,
@@ -400,6 +514,7 @@ def deliver_analysis_prompt(
         "handoff": None,
         "send": _parse_json_stdout(sent.stdout),
         "handoff_error": handoff_error,
+        "steered": bool(steer),
     }
 
 
@@ -506,6 +621,24 @@ def main() -> int:
         action="store_true",
         help="Force creating a brand-new fixed analysis chat instead of reusing the registered one.",
     )
+    parser.add_argument(
+        "--effort",
+        choices=EFFORT_CHOICES,
+        help=(
+            "显式指定第二层 effort（low|medium|high|xhigh）。铁律：xhigh 仅限主人明确手动点名，"
+            "任何自动路径（含 conserve 省流档）都绝不自动选 xhigh；不传时新建/换卷定档会按 "
+            "budget_tier 自动把 conserve 档的 high 降为 medium，热聊中途绝不横跳。"
+        ),
+    )
+    parser.add_argument(
+        "--steer",
+        action="store_true",
+        help=(
+            "急刹车/急补关键条件：仅对正在运行的第二层 0.🧭主控（复用 existing_session 且无需切模型）生效，"
+            "handoff 追加 --interrupt / agent send 追加 --now。不要指望对 dsh 第三层工人使用 --interrupt"
+            "（实测对 dsh 工人无效）；新建聊天或需要切模型时该参数不生效。"
+        ),
+    )
     args = parser.parse_args()
 
     config = load_config(args.config)
@@ -517,7 +650,6 @@ def main() -> int:
         )
 
     route = snapshot["routing"]["decision"]
-    selected = branch_spec(route, config)
     if args.force_account:
         main_account = config["neon"]["roles"]["main"]["account"]
         forced = next((
@@ -534,9 +666,11 @@ def main() -> int:
             parser.error("强制账号必须是已核验的 GPT Pro 或当前选中的 Neon 20x")
         route = {**forced, "reason": "owner_forced_account"}
         snapshot["routing"]["decision"] = route
-        selected = branch_spec(route, config)
 
-    if selected is None:
+    budget_tier = resolve_budget_tier(snapshot, route)
+    if branch_spec(
+        route, config, budget_tier=budget_tier, effort_override=args.effort, is_new_chat=True
+    ) is None:
         print(
             json.dumps(
                 {
@@ -553,10 +687,6 @@ def main() -> int:
         )
         return 0
 
-    agent, model, effort = selected
-    default_title = config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
-    title = format_analysis_title(args.title or default_title, agent, model)
-
     # Resolve existing fixed Layer 2 session for this Bot unless --new-chat is explicitly requested.
     existing_session: str | None = None
     resolved_bot_id: str | None = None
@@ -568,18 +698,34 @@ def main() -> int:
                 args.bot, config, args.config
             )
 
+    # 省流自动降 medium 只在「新建 0.🧭主控 / 换卷 rebuild 定档」时生效；热聊复用绝不横跳。
+    detail = branch_spec_detail(
+        route,
+        config,
+        budget_tier=budget_tier,
+        effort_override=args.effort,
+        is_new_chat=existing_session is None,
+    )
+    agent, model, effort = detail["agent"], detail["model"], detail["effort"]
+    conserve_downgraded = bool(detail["conserve_downgraded_effort"])
+    default_title = config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
+    title = format_analysis_title(args.title or default_title, agent, model)
+
     if existing_session:
         health = check_rollover_health(existing_session, config)
         prompt = analysis_prompt(
             args.task, snapshot, args.context, is_new_chat=False, bot_name=args.bot
         )
         cli_info = resolve_chat_model_cli(config)
+        current: dict[str, Any] = {}
         if cli_info.get("available"):
             current = inspect_chat(existing_session, config=config, cli_info=cli_info)
+            # 热聊防横跳硬保护：未显式传 --effort 时只比 agent/model，绝不因 effort 差异中途切模型。
+            effort_explicit = bool(args.effort)
             needs_switch = (
                 current.get("agent") != agent
                 or current.get("model") != model
-                or current.get("effort") != effort
+                or (effort_explicit and current.get("effort") != effort)
             )
             if needs_switch:
                 switched = switch_chat(
@@ -606,6 +752,9 @@ def main() -> int:
                             "agent": agent,
                             "model": model,
                             "effort": effort,
+                            "effort_source": detail["effort_source"],
+                            "conserve_downgraded_effort": conserve_downgraded,
+                            "steered": False,
                             "route": route,
                             "rollover_health": health,
                             "switch": switched,
@@ -622,6 +771,7 @@ def main() -> int:
             existing_session,
             bot_name=args.bot,
             subject=handoff_subject(args.task),
+            steer=args.steer,
         )
         print(
             json.dumps(
@@ -635,6 +785,20 @@ def main() -> int:
                     "agent": agent,
                     "model": model,
                     "effort": effort,
+                    "effort_source": detail["effort_source"],
+                    "conserve_downgraded_effort": conserve_downgraded,
+                    "current_effort": (
+                        current.get("effort") if cli_info.get("available") else None
+                    ),
+                    "effort_auto_switch_skipped": bool(
+                        cli_info.get("available")
+                        and not args.effort
+                        and current.get("effort")
+                        and current.get("effort") != effort
+                        and current.get("agent") == agent
+                        and current.get("model") == model
+                    ),
+                    "steered": bool(delivery.get("steered", args.steer)),
                     "route": route,
                     "rollover_health": health,
                     "delivery_mode": delivery["delivery_mode"],
@@ -728,6 +892,9 @@ def main() -> int:
                 "agent": agent,
                 "model": model,
                 "effort": effort,
+                "effort_source": detail["effort_source"],
+                "conserve_downgraded_effort": conserve_downgraded,
+                "steered": False,
                 "title": title,
                 "route": route,
                 "rename": rename,

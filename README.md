@@ -22,8 +22,9 @@
 5. [二维动态额度预算与 Muse 重置信号](#二维动态额度预算与-muse-重置信号) — 动态底线表 + 5 条判定规则 + 30m 收件箱兜底
 6. [全聊天分级换卷 + precheck 硬化](#全聊天分级换卷--precheck-硬化) — 全服动态枚举、分级换卷、precheck 防假绿、wb2api 积分、原子写盘与快照兜底
 7. [Antigravity Cloud Code 瞬时 503 识别 + 两级轻兜底](#7-antigravity-cloud-code-瞬时-503-识别--通用两级轻兜底supervise_botspy--auto_patrol_rescuepy) — 普通 assistant 消息里的 503 硬错误识别、原地轻试 1 次与 `sol` 兜底
-8. [安全与隐私原则](#安全与隐私原则) — 脱敏与只读边界
-9. [延伸阅读](#延伸阅读) — 其余专项文档
+8. [0-Token 工作者看门狗 + 按需 `@verifier` 盲审 + 省流定档](#0-token-工作者看门狗--按需-verifier-盲审--省流定档v39--win-事项-433-方案-123) — `worker_monitor`（`waitingOnHuman` 立刻告警 + `>=25m` 停滞告警）、`--steer` 急刹车、`--reviewer dsh|lite` 只读盲审、`conserve` 仅新建/换卷降 `medium`、耗 Token 功能默认绝不自动触发铁律
+9. [安全与隐私原则](#安全与隐私原则) — 脱敏与只读边界
+10. [延伸阅读](#延伸阅读) — 其余专项文档
 
 ---
 
@@ -87,20 +88,20 @@ orca-quota-router/
 ├── reset_signals.py                       # Muse 重置信号判定引擎（5 条规则 + 事件状态升级 + out/reset-signals.json）
 ├── collect_quota.py                       # 3 源并行只读额度采集器（Orca + AGY + SSH Magpie）+ 周余量突增感知
 ├── switch_chat.py                         # 单聊探测、原地跨 Agent 切换、撞限救援与主控联动改名
-├── dispatch_branch.py                     # 第一层入口：复用/新建 0.🧭主控、按额度切模型并下发（优先原生 orchestration handoff，失败回退 agent send）
+├── dispatch_branch.py                     # 第一层入口：复用/新建 0.🧭主控、按额度切模型并下发（优先原生 orchestration handoff，失败回退 agent send）；`--steer` 急刹车 + `--effort` 显式覆盖 + conserve 仅新建/换卷降 medium
 ├── dispatch_execution.py                  # 第三层 [工作者] 派发器（dsh / lite / free / helium / auto / self-* + --complexity）
-├── dispatch_review.py                     # 主人指定双/三方会审派发器（Carbon / Astra / Opus）
+├── dispatch_review.py                     # 主人指定双/三方会审派发器（Carbon / Astra / Opus）+ 按需轻量只读盲审 `--reviewer dsh|lite`（`@verifier`，默认绝不自动触发）
 ├── dispatch_worker.py                     # 主人指定特殊 Worker 派发器（pjdsh / pjpi）
 ├── continue_branch.py                     # 撞限续接（原地优先，被拒才兜底新分支）
 ├── rollover_analysis.py                   # 全服动态发现 + 全聊天分级水位（Home / L2 / 支线 / 自动化子聊）+ 并行缓存 + 自动换卷
 ├── scan_model_chats.py                    # 全服聊天真实模型核查（0 Token）与批量原地切换
 ├── manage_queues.py                       # 全服失败排队消息扫描与 0-Token 一键清理
 ├── supervise_bots.py                      # 全服异常巡查（6h 窗口 + 真实报错降噪 + 尾部 kind=error 实读，0 误报）
-├── auto_patrol_rescue.py                  # 30m 0-Token precheck + 规则内自动救援 + 规则外 Needs you
+├── auto_patrol_rescue.py                  # 30m 0-Token precheck + 规则内自动救援 + 规则外 Needs you + 0-Token 工作者停滞/弹窗看门狗（`scan_stalled_workers`）
 ├── configure_router.py                    # 非敏感 DIY 阈值与分层模型直改 CLI
 ├── install_orca_integration.py            # 全服 Bot SOUL 顶置硬禁令 + 技能双路径同步 + `<QUOTA_ROUTER_DIR>` 自动渲染 + 更名自动迁移
 ├── fixtures/                              # 脱敏离线测试夹具
-└── test_*.py                              # 10 组单元测试（220 用例，离线秒跑）
+└── test_*.py                              # 11 组单元测试（276 用例，离线秒跑）
 ```
 
 ---
@@ -271,6 +272,12 @@ python reset_signals.py prune --keep-days 7
 
 # 10. 第三层派发档位：--choice lite / free / auto + --complexity low|medium|high
 python dispatch_execution.py --choice auto --complexity high --task "<任务>" --handoff "<方案>"
+
+# 11. 急刹车转向 / 按需轻量只读盲审 @verifier / 显式 effort（Win 事项 433，三项都只能手动或建议触发）
+python dispatch_branch.py --bot <Bot名> --task "停手，先补一条关键条件" --steer
+python dispatch_review.py --reviewer dsh --task "<验收目标>" --context "<改动文件、测试、验收清单>"
+python dispatch_review.py --reviewer lite --task "<验收目标>" --context "<验收清单>"
+python dispatch_branch.py --bot <Bot名> --task "<任务>" --effort xhigh   # 仅主人手动点名时才允许
 ```
 
 ---
@@ -384,6 +391,40 @@ python dispatch_execution.py --choice auto --complexity high --task "<任务>" -
   - **第 1 级（原地轻试 1 次，不切模型）**：`quota.sources` 里 `agy.usage` 已恢复 `ok == True` + 距上次活动 `>= 120s` + `agy_503_retries` 最近 2h 内未轻试过 → 归 `auto_retryable`（计入 `has_action` / `should_wake`）；`execute` 调 `orca agent send <session_id> "上一轮因 Antigravity Cloud Code 瞬时 503（unknown model key）中断，现服务已恢复，请承接上一条待办继续执行。" --json`，写 `agy_503_retries[session_id]` 到 `out/auto-rescue-state.json`，输出进 `retried`；发送失败 → `agy_503_retry_failed` 进 `needs_owner_items`。
   - **第 2 级（轻试已用过仍再败 / `agy.usage` 仍失败）**：`gpt-sol`（Pro）可用（周余量高于动态底线且 `5h > 2%`）→ 归 `auto_switchable` 原地切 `sol`；`gpt-sol` 不可用 → `needs_owner_items` 的 `agy_503_no_fallback`，唤醒建 `Needs you` 请主人拍板。**绝不切 AGY 账号**（同一生态同吃 503）。
 - **单测**：`test_supervise_bots.py` 5 条 + `test_auto_patrol_rescue.py` 9 条 = 14 条新增（100% 检出、汇报正文提及 `MODEL_PLACEHOLDER_*` 绝不误报（含不带 `已修复/— 执行端：` 关键词的纯正文）、两级兜底、自动化 `<=30m` 门控、`execute_patrol` 真发 `orca agent send` 并落盘冷却）；全量 `pytest` 234 passed。
+
+---
+
+## 0-Token 工作者看门狗 + 按需 `@verifier` 盲审 + 省流定档（v3.9 · Win 事项 433 方案 1+2+3）
+
+> **⛔ 铁律（写进代码、单测与文档）**：**凡会耗 Token 的增强功能（`@verifier` 盲审、`--effort xhigh` 等）默认绝不自动触发** —— 只能由主人**明确手动点名**，或在**改线上配置 / 核心代码 / 复杂脚本等高危交付**时由上层**建议**主人触发。任何自动路径都不选 `xhigh`；`dispatch_execution.py` 绝不自动阻塞式会审；**绝不修改生产 `out/unified-quota-live.json`**。
+
+### 方案 1 · 0-Token 停滞/弹窗看门狗 `@monitor` + `dispatch_branch.py --steer`
+
+- **可配参数（`config.json -> worker_monitor`）**：`{"enabled": true, "stalled_minutes": 25}`（默认 25 分钟，硬夹在 `20~30` 分钟之间）。
+- **纯确定性扫描 `auto_patrol_rescue.scan_stalled_workers(config, agents_payload=None, workers_payload=None, now_ms=None)`**（payload 可注入单测、orca 命令失败只记 `errors` 平滑降级不阻断主巡查）：
+  - 输入：`orca agent list --json`（`state` / `updatedAt` / `kind` / `title` / `workspace`）+ `orca orchestration worker-list --json`，并对活跃/非终态 dispatch 按需 `orca orchestration worker-show --dispatch <id> --json` 看 `waitingOnHuman`（终态 dispatch 一律不查，省调用）。
+  - **规则 A（等人工弹窗，立刻告警）**：任意在途 worker / agent `waitingOnHuman == True`（或 `"yes"`）或 `state ∈ {blocked, waiting_permission}` → **立刻**进 `needs_owner_items`（`category = worker_waiting_human`），**不等待 25 分钟**。
+  - **规则 B（静默停滞，`>= stalled_minutes` 告警）**：`state == working` 的第三层工作者 / 子会话 `updatedAt` 距当前 `>= 25m` 无任何活动推进 → `category = worker_stalled`（写明 Bot/workspace、session/dispatch、标题与已停滞分钟数）。
+  - 正常活跃 / 空闲 / 已完成工作者零误报；`run_patrol_scan()` 在巡查 JSON 输出中附 `worker_monitor_summary`（`checked` / `waiting_human_count` / `stalled_count`）并进 `summary` 与 `has_action`，全绿仍 `precheck exit 1`。
+- **轻量 `dispatch_branch.py --steer`**（默认 `False`）：仅当复用已有固定 `0.🧭主控`（`existing_session`）且**无需切模型**时生效 —— 原生 `orca orchestration send --to bot:<Bot> --chat <sid> --type handoff ...` 追加 `--interrupt`，回退 `orca agent send <sid> <prompt> --json` 追加 `--now`；输出 JSON 带 `"steered": bool(args.steer)`。**`--steer` 只用于对正在运行的第二层 `0.🧭主控` 急刹车/急补关键条件；不要指望对 `dsh` 第三层工人使用 `--interrupt`（实测对 dsh 工人无效）。**
+
+### 方案 2 · 按需轻量 `@verifier` 盲审（`dispatch_review.py --reviewer dsh|lite`）
+
+```powershell
+python dispatch_review.py --reviewer dsh  --task "<验收目标>" --context "<改动文件、测试与验收清单>"
+python dispatch_review.py --reviewer lite --task "<验收目标>" --context "<验收清单>"
+```
+
+- `--reviewer dsh` → 1 个只读盲审第三层 `[工作者]`（`dsh / nas/group/deepseek-v4-1-flash / high`）；`--reviewer lite` → 1 个免费只读盲审第三层 `[工作者]`（`dsh / nas/group/lite / high`，4 免费 NIM + Flash 兜底）；agent/model/effort 读 `config.diy.layers.execution.choices`，缺省落回硬编码兜底。
+- **盲审 spec 硬要求**：**严格只读盲审**（不修改业务代码、不 git 提交、不碰线上）、**不继承作者偏见**（只认真实 `git diff` / 改动文件与自己复跑的命令输出）、复跑指定验证命令、逐条对照验收清单核查并输出结构化 `VERDICT: PASS | FAIL` + 缺陷清单，完成后 2 分钟自动关闭归档；输出 JSON 标 `trigger = explicit_manual`。
+- **不动 `dispatch_execution.py`**（绝不做自动阻塞式会审）；原有 `--mode bilateral|trilateral|single`（Carbon / Astra / Opus）逻辑 100% 向后兼容（无需 `--mode` 的盲审与需要 `--mode` 的会审互不干扰）。
+
+### 方案 3 · 省流 `conserve` 自动降 `medium`（仅新建 / 换卷定档，绝不热聊横跳，不自动 `xhigh`）
+
+- `branch_spec(route, config, *, budget_tier=None, effort_override=None, is_new_chat=False)` 保持元组返回向后兼容；`branch_spec_detail()` 额外给出 `effort_source` 与 `conserve_downgraded_effort`。
+- 显式 `--effort low|medium|high|xhigh`（`dispatch_branch.py` 新增可选参数，`xhigh` 仅限主人手动点名）优先；否则**仅当新建 `0.🧭主控`（`is_new_chat=True`）或 `rollover_analysis.py rebuild` 换卷重建定档**、该 provider `budget_tier == "conserve"` 且默认 effort 为 `high`（如 Neon）时自动降为 `medium`（输出标注 `conserve_downgraded_effort: true`）；`abundant / normal / sprint` 保持配置默认，**绝不自动升 `xhigh`**。
+- **热聊防横跳硬保护**：复用已有 `0.🧭主控`（`existing_session`）且**未**显式传 `--effort` 时，`needs_switch` 只看 `current.agent != agent or current.model != model` —— 绝不因为 `conserve` 与 `high/medium` 的 effort 差异在热聊中途切模型横跳；只有显式 `--effort` 才按 effort 差异切换。
+- `switch_chat.py switch --effort` 支持显式 `xhigh` 覆盖（仅手动调用生效，绝不自动触发）。
 
 ---
 

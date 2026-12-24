@@ -283,6 +283,8 @@ class TrailingErrorPatrolTests(unittest.TestCase):
                 auto_patrol_rescue, "FINDINGS_PATH", tmpdir / "patrol-findings-live.json"
             ), mock.patch.object(
                 auto_patrol_rescue, "RESET_SIGNALS_PATH", tmpdir / "reset-signals.json"
+            ), mock.patch.object(
+                auto_patrol_rescue, "scan_stalled_workers", return_value=_clean_worker_monitor()
             ):
                 findings = auto_patrol_rescue.run_patrol_scan()
             out = io.StringIO()
@@ -308,6 +310,20 @@ def _healthy_entries():
         {"provider": "gemini-neon", "window": "5h", "remaining_percent": 60.0, "status": "ok", "account_role": "main"},
         {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 60.0, "status": "active"},
     ]
+
+
+def _clean_worker_monitor():
+    """0-Token 工作者看门狗的「全绿」默认返回（测试里钉死，避免依赖本机真实 orca 状态）。"""
+    return {
+        "enabled": True,
+        "checked_at": "2026-12-24T00:00:00Z",
+        "stalled_minutes": 25.0,
+        "checked": 0,
+        "waiting_human_count": 0,
+        "stalled_count": 0,
+        "needs_owner_items": [],
+        "errors": [],
+    }
 
 
 class ResetSignalPatrolTests(unittest.TestCase):
@@ -768,6 +784,8 @@ class MuseResetStatusPatrolTests(unittest.TestCase):
                 auto_patrol_rescue, "FINDINGS_PATH", tmpdir / "patrol-findings-live.json"
             ), mock.patch.object(
                 auto_patrol_rescue, "RESET_SIGNALS_PATH", tmpdir / "reset-signals.json"
+            ), mock.patch.object(
+                auto_patrol_rescue, "scan_stalled_workers", return_value=_clean_worker_monitor()
             ):
                 findings = auto_patrol_rescue.run_patrol_scan()
             saved = json.loads((tmpdir / "patrol-findings-live.json").read_text(encoding="utf-8"))
@@ -1070,6 +1088,267 @@ class AgyTransient503PatrolTests(unittest.TestCase):
         self.assertNotIn("s-alpha-home", state.get("agy_503_retries") or {})
         cats = [x["category"] for x in result["needs_owner_items"]]
         self.assertEqual(cats, ["agy_503_retry_failed"])
+
+
+class WorkerMonitorTests(unittest.TestCase):
+    """Win 事项 433 方案 1：0-Token 工作者停滞/弹窗看门狗（scan_stalled_workers）。"""
+
+    NOW_MS = 1_769_000_000_000  # 固定 now，全部用 now_ms 注入，绝不依赖真实时钟/真实 orca
+
+    def setUp(self):
+        self.cfg = copy.deepcopy(quota_router.load_config())
+        self.cfg["worker_monitor"] = {"enabled": True, "stalled_minutes": 25}
+
+    def _agents(self, *rows):
+        return {"ok": True, "result": {"agents": list(rows)}}
+
+    def _workers(self, *rows):
+        return {"ok": True, "result": {"workers": list(rows)}}
+
+    def _scan(self, agents, workers=None, **kwargs):
+        return auto_patrol_rescue.scan_stalled_workers(
+            self.cfg,
+            agents_payload=agents,
+            workers_payload=workers if workers is not None else self._workers(),
+            now_ms=self.NOW_MS,
+            worker_show=kwargs.pop("worker_show", lambda _d: None),
+            **kwargs,
+        )
+
+    def test_waiting_human_alerts_immediately_without_waiting_25_minutes(self):
+        agents = self._agents({
+            "orcaSessionId": "s-wait",
+            "kind": "chat",
+            "agent": "dsh",
+            "state": "working",
+            "workspace": "Win",
+            "title": "[工作者] 修复登录超时",
+            "waitingOnHuman": True,
+            "updatedAt": self.NOW_MS - 30_000,  # 才 0.5 分钟，也必须立刻告警
+        })
+        res = self._scan(agents)
+        self.assertEqual(res["waiting_human_count"], 1)
+        self.assertEqual(res["stalled_count"], 0)
+        item = res["needs_owner_items"][0]
+        self.assertEqual(item["category"], "worker_waiting_human")
+        self.assertEqual(item["session_id"], "s-wait")
+        self.assertEqual(item["bot"], "Win")
+        self.assertIn("立刻", item["reason"])
+        self.assertIn("等待人工弹窗", item["title"])
+
+    def test_waiting_human_string_yes_and_permission_states_alert_immediately(self):
+        agents = self._agents(
+            {"orcaSessionId": "s-yes", "state": "working", "workspace": "Alpha", "title": "A", "waitingOnHuman": "yes", "updatedAt": self.NOW_MS},
+            {"orcaSessionId": "s-blocked", "state": "blocked", "workspace": "Alpha", "title": "B", "updatedAt": self.NOW_MS},
+            {"orcaSessionId": "s-perm", "state": "waiting_permission", "workspace": "Alpha", "title": "C", "updatedAt": self.NOW_MS},
+        )
+        res = self._scan(agents)
+        self.assertEqual(res["waiting_human_count"], 3)
+        self.assertEqual(
+            sorted(i["session_id"] for i in res["needs_owner_items"]),
+            ["s-blocked", "s-perm", "s-yes"],
+        )
+        self.assertTrue(all(i["category"] == "worker_waiting_human" for i in res["needs_owner_items"]))
+
+    def test_working_worker_stalled_25m_or_more_alerts(self):
+        agents = self._agents(
+            {"orcaSessionId": "s-25", "kind": "chat", "agent": "dsh", "state": "working", "workspace": "Win", "title": "[工作者] 25m", "updatedAt": self.NOW_MS - 25 * 60_000},
+            {"orcaSessionId": "s-40", "kind": "chat", "agent": "dsh", "state": "working", "workspace": "Poly-GCT", "title": "[工作者] 40m", "updatedAt": self.NOW_MS - 40 * 60_000},
+        )
+        res = self._scan(agents)
+        self.assertEqual(res["stalled_count"], 2)
+        self.assertEqual(res["waiting_human_count"], 0)
+        by_sid = {i["session_id"]: i for i in res["needs_owner_items"]}
+        self.assertEqual(by_sid["s-25"]["category"], "worker_stalled")
+        self.assertEqual(by_sid["s-25"]["stalled_minutes"], 25.0)
+        self.assertIn("Win", by_sid["s-25"]["reason"])
+        self.assertIn("40.0 分钟", by_sid["s-40"]["reason"])
+
+    def test_working_worker_below_25m_is_not_reported(self):
+        agents = self._agents({
+            "orcaSessionId": "s-24",
+            "agent": "dsh",
+            "state": "working",
+            "workspace": "Win",
+            "title": "[工作者] 24m",
+            "updatedAt": self.NOW_MS - 24 * 60_000,
+        })
+        res = self._scan(agents)
+        self.assertEqual(res["needs_owner_items"], [])
+        self.assertEqual(res["stalled_count"], 0)
+        self.assertEqual(res["checked"], 1)
+
+    def test_active_and_done_workers_never_false_positive(self):
+        agents = self._agents(
+            {"orcaSessionId": "s-active", "agent": "dsh", "state": "working", "workspace": "Win", "title": "活跃", "updatedAt": self.NOW_MS - 20_000},
+            {"orcaSessionId": "s-done", "agent": "dsh", "state": "done", "workspace": "Win", "title": "已完成", "updatedAt": self.NOW_MS - 300 * 60_000},
+            {"orcaSessionId": "s-idle", "agent": "dsh", "state": "idle", "workspace": "Win", "title": "空闲", "updatedAt": self.NOW_MS - 300 * 60_000},
+        )
+        workers = self._workers(
+            {"dispatchId": "ctx_done", "taskId": "t1", "state": "succeeded", "liveness": "exited", "agent": "dsh/x", "workspace": "Win"},
+            {"dispatchId": "ctx_live", "taskId": "t2", "state": "ready", "outcome": "in_progress", "liveness": "live", "agent": "dsh/x", "workspace": "Win", "waitingOnHuman": "no"},
+        )
+        res = self._scan(agents, workers, worker_show=lambda _d: {"result": {"waitingOnHuman": "no"}})
+        self.assertEqual(res["needs_owner_items"], [])
+        self.assertEqual(res["waiting_human_count"], 0)
+        self.assertEqual(res["stalled_count"], 0)
+        self.assertEqual(res["errors"], [])
+
+    def test_live_worker_waiting_on_human_probe_alerts(self):
+        workers = self._workers({
+            "dispatchId": "ctx_live",
+            "taskId": "task_1",
+            "state": "ready",
+            "outcome": "in_progress",
+            "liveness": "live",
+            "agent": "dsh/nas/group/deepseek-v4-1-flash",
+            "workspace": "folder:abc",
+            "waitingOnHuman": "unknown",
+        })
+        probed = []
+
+        def fake_probe(dispatch_id):
+            probed.append(dispatch_id)
+            return {"ok": True, "result": {"waitingOnHuman": "yes"}}
+
+        res = self._scan(self._agents(), workers, worker_show=fake_probe)
+        self.assertEqual(probed, ["ctx_live"], "非终态 dispatch 按需 worker-show 查 waitingOnHuman")
+        self.assertEqual(res["waiting_human_count"], 1)
+        item = res["needs_owner_items"][0]
+        self.assertEqual(item["category"], "worker_waiting_human")
+        self.assertEqual(item["session_id"], "ctx_live")
+        self.assertEqual(item["dispatch_id"], "ctx_live")
+        self.assertEqual(item["task_id"], "task_1")
+
+    def test_terminal_dispatch_is_never_probed(self):
+        workers = self._workers(
+            {"dispatchId": "ctx_done", "state": "succeeded", "liveness": "exited"},
+            {"dispatchId": "ctx_stop", "state": "stopped", "liveness": "exited"},
+        )
+        probed = []
+        res = self._scan(self._agents(), workers, worker_show=lambda d: probed.append(d))
+        self.assertEqual(probed, [], "终态 dispatch 绝不白花 worker-show 调用")
+        self.assertEqual(res["needs_owner_items"], [])
+
+    def test_waiting_human_flag_in_worker_list_alerts_without_probe(self):
+        workers = self._workers({
+            "dispatchId": "ctx_w",
+            "taskId": "task_w",
+            "state": "ready",
+            "liveness": "live",
+            "agent": "dsh/x",
+            "workspace": "Win",
+            "waitingOnHuman": "yes",
+        })
+        probed = []
+        res = self._scan(self._agents(), workers, worker_show=lambda d: probed.append(d))
+        self.assertEqual(probed, [])
+        self.assertEqual(res["waiting_human_count"], 1)
+
+    def test_disabled_monitor_returns_empty_summary(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["worker_monitor"] = {"enabled": False, "stalled_minutes": 25}
+        res = auto_patrol_rescue.scan_stalled_workers(
+            cfg,
+            agents_payload=self._agents({"orcaSessionId": "s", "state": "working", "updatedAt": 0}),
+            workers_payload=self._workers(),
+            now_ms=self.NOW_MS,
+        )
+        self.assertFalse(res["enabled"])
+        self.assertEqual(res["checked"], 0)
+        self.assertEqual(res["needs_owner_items"], [])
+
+    def test_stalled_minutes_default_25_and_clamped_to_20_30(self):
+        self.assertEqual(
+            auto_patrol_rescue.worker_monitor_settings({})["stalled_minutes"], 25.0
+        )
+        self.assertEqual(
+            auto_patrol_rescue.worker_monitor_settings({"worker_monitor": {"stalled_minutes": 1}})["stalled_minutes"],
+            20.0,
+        )
+        self.assertEqual(
+            auto_patrol_rescue.worker_monitor_settings({"worker_monitor": {"stalled_minutes": 999}})["stalled_minutes"],
+            30.0,
+        )
+        self.assertTrue(auto_patrol_rescue.worker_monitor_settings({})["enabled"], "缺省即开启")
+
+    def test_orca_command_failure_degrades_gracefully(self):
+        with mock.patch.object(
+            auto_patrol_rescue,
+            "subprocess",
+            mock.Mock(run=mock.Mock(side_effect=OSError("orca not found"))),
+        ):
+            res = auto_patrol_rescue.scan_stalled_workers(self.cfg, now_ms=self.NOW_MS)
+        self.assertEqual(res["needs_owner_items"], [])
+        self.assertEqual(len(res["errors"]), 2, res["errors"])
+        self.assertIn("orca not found", res["errors"][0])
+
+    def test_patrol_scan_attaches_worker_monitor_summary_and_owner_items(self):
+        monitor = {
+            "enabled": True,
+            "stalled_minutes": 25.0,
+            "checked": 7,
+            "waiting_human_count": 1,
+            "stalled_count": 1,
+            "needs_owner_items": [
+                {"category": "worker_waiting_human", "bot": "Win", "session_id": "s-wait", "title": "x", "reason": "等人工弹窗"},
+                {"category": "worker_stalled", "bot": "Win", "session_id": "s-stall", "title": "y", "reason": "停滞 26 分钟"},
+            ],
+            "errors": [],
+        }
+        sync_result = {
+            "checked_at": "2026-12-24T00:00:00Z", "inbox_checked": True, "inbox_matched": 0,
+            "newly_ingested": [], "ignored_admin_posts": 0, "messages_seen": 0,
+            "thread": "t", "errors": [],
+        }
+        healthy = {
+            "stalled": False, "stalled_hours": None, "reason": None, "last_run_at": None,
+            "automation_bound_overflow": [], "needs_owner_items": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            with mock.patch.object(
+                auto_patrol_rescue.reset_signal_engine, "sync_from_orca_inbox", return_value=sync_result
+            ), mock.patch.object(
+                auto_patrol_rescue.collect_quota, "collect",
+                return_value={
+                    "routing": {"decision": {"status": "ok", "provider": "gemini-neon"}, "dynamic_budget": {}},
+                    "entries": _healthy_entries(),
+                    "quota_surges": [],
+                },
+            ), mock.patch.object(
+                auto_patrol_rescue.supervise_bots, "scan", return_value={"issues": []}
+            ), mock.patch.object(
+                auto_patrol_rescue.scan_model_chats, "scan_all_bot_chats", return_value={"chats": []}
+            ), mock.patch.object(
+                auto_patrol_rescue.manage_queues, "scan_failed_queues", return_value={"chats": []}
+            ), mock.patch.object(
+                auto_patrol_rescue, "_scan_runs_in_new_automations", return_value=[]
+            ), mock.patch.object(
+                auto_patrol_rescue, "check_rollover_health", return_value=healthy
+            ), mock.patch.object(
+                auto_patrol_rescue, "load_state", return_value={"rescued": {}}
+            ), mock.patch.object(
+                auto_patrol_rescue, "scan_stalled_workers", return_value=monitor
+            ), mock.patch.object(
+                auto_patrol_rescue, "OUT_DIR", tmpdir
+            ), mock.patch.object(
+                auto_patrol_rescue, "FINDINGS_PATH", tmpdir / "patrol-findings-live.json"
+            ), mock.patch.object(
+                auto_patrol_rescue, "RESET_SIGNALS_PATH", tmpdir / "reset-signals.json"
+            ):
+                findings = auto_patrol_rescue.run_patrol_scan()
+        self.assertEqual(
+            findings["worker_monitor_summary"]["checked"], 7
+        )
+        self.assertEqual(findings["worker_monitor_summary"]["waiting_human_count"], 1)
+        self.assertEqual(findings["worker_monitor_summary"]["stalled_count"], 1)
+        self.assertEqual(findings["summary"]["worker_waiting_human"], 1)
+        self.assertEqual(findings["summary"]["worker_stalled"], 1)
+        cats = [i["category"] for i in findings["needs_owner_items"]]
+        self.assertEqual(cats, ["worker_waiting_human", "worker_stalled"])
+        self.assertTrue(findings["has_action"])
+        self.assertTrue(findings["should_wake"])
 
 
 if __name__ == "__main__":

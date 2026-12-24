@@ -537,7 +537,13 @@ def main() -> int:
     )
     p_switch.add_argument("--agent")
     p_switch.add_argument("--model")
-    p_switch.add_argument("--effort")
+    p_switch.add_argument(
+        "--effort",
+        help=(
+            "显式覆盖 effort（low|medium|high|xhigh），可与 --to <预设> 同用（覆盖 neon/sol 预设默认值）。"
+            "铁律：xhigh 仅限主人明确手动点名才用，任何自动路径都绝不自动选 xhigh。"
+        ),
+    )
     p_switch.add_argument("--text", default="")
     p_switch.add_argument("--send-same-agent", action="store_true")
     p_switch.add_argument("--owner-approved", action="store_true")

@@ -10,6 +10,7 @@
 import json
 import os
 import unittest
+import contextlib
 from unittest import mock
 
 import dispatch_branch
@@ -18,7 +19,9 @@ import quota_router
 ORCA_BIN = quota_router.resolve_orca_bin()
 
 
-class DispatchBranchHandoffTests(unittest.TestCase):
+class _DispatchBranchTestBase(unittest.TestCase):
+    """共享夹具：固定 config/snapshot 与 `dispatch_branch.main()` 的隔离运行器。"""
+
     def setUp(self):
         self.config = quota_router.load_config()
         self.snap = {
@@ -40,30 +43,37 @@ class DispatchBranchHandoffTests(unittest.TestCase):
         }
         return cfg
 
-    def _run_main(self, argv, cfg, fake_run):
-        with mock.patch.object(dispatch_branch, "load_config", return_value=cfg), \
-             mock.patch.object(dispatch_branch, "run_collector", return_value=self.snap), \
-             mock.patch.object(
-                 dispatch_branch,
-                 "check_rollover_health",
-                 return_value={"checked": True, "messages": 4, "chars": 900, "rollover_recommended": False},
-             ), \
-             mock.patch.object(
-                 dispatch_branch,
-                 "resolve_chat_model_cli",
-                 return_value={"available": True, "source": "sidecar_pr67731", "command": ["node", "x"]},
-             ), \
-             mock.patch.object(
-                 dispatch_branch,
-                 "inspect_chat",
-                 return_value={"agent": "antigravity", "model": "gemini-4-neon", "effort": "high"},
-             ), \
-             mock.patch("subprocess.run", side_effect=fake_run), \
-             mock.patch("sys.argv", ["dispatch_branch.py", *argv]), \
-             mock.patch("builtins.print") as m_print:
+    def _run_main(self, argv, cfg, fake_run, snap=None, patches=(), inspect=None):
+        with contextlib.ExitStack() as stack:
+            for ctx in (
+                mock.patch.object(dispatch_branch, "load_config", return_value=cfg),
+                mock.patch.object(dispatch_branch, "run_collector", return_value=snap or self.snap),
+                mock.patch.object(
+                    dispatch_branch,
+                    "check_rollover_health",
+                    return_value={"checked": True, "messages": 4, "chars": 900, "rollover_recommended": False},
+                ),
+                mock.patch.object(
+                    dispatch_branch,
+                    "resolve_chat_model_cli",
+                    return_value={"available": True, "source": "sidecar_pr67731", "command": ["node", "x"]},
+                ),
+                mock.patch.object(
+                    dispatch_branch,
+                    "inspect_chat",
+                    return_value=inspect or {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high"},
+                ),
+                mock.patch("subprocess.run", side_effect=fake_run),
+                mock.patch("sys.argv", ["dispatch_branch.py", *argv]),
+                *patches,
+            ):
+                stack.enter_context(ctx)
+            m_print = stack.enter_context(mock.patch("builtins.print"))
             rc = dispatch_branch.main()
         return rc, json.loads(m_print.call_args[0][0])
 
+
+class DispatchBranchHandoffTests(_DispatchBranchTestBase):
     def test_dispatch_branch_prefers_orchestration_handoff_for_bot(self):
         cfg = self._cfg()
         calls = []
@@ -191,6 +201,232 @@ class DispatchBranchHandoffTests(unittest.TestCase):
         self.assertTrue(long_subject.endswith("…"))
         self.assertTrue(long_subject.startswith("0.🧭主控任务："))
         self.assertEqual(dispatch_branch.handoff_subject(""), "0.🧭主控任务：分析与规划任务")
+
+
+class DispatchBranchSteerAndEffortTests(_DispatchBranchTestBase):
+    """Win 事项 433：`--steer` 急刹车 + 省流 conserve 自动降 medium（仅新建/换卷定档）+ 显式 --effort。"""
+
+    def _snap(self, tier="normal"):
+        return {
+            "routing": {
+                "decision": {
+                    "status": "ok",
+                    "provider": "gemini-neon",
+                    "account": "agy/neon-main",
+                    "remaining_percent": 41.0,
+                },
+                "dynamic_budget": {"gemini-neon": {"budget_tier": tier}},
+            },
+            "entries": [],
+        }
+
+    def _ok_run(self, calls):
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[:3] == [ORCA_BIN, "agent", "launch"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps({"ok": True, "result": {"outcome": {"sessionId": "new-sid"}}}),
+                    stderr="",
+                )
+            return mock.Mock(
+                returncode=0,
+                stdout=json.dumps({"ok": True, "result": {"messageId": "msg-9"}}),
+                stderr="",
+            )
+
+        return fake_run
+
+    def test_steer_handoff_appends_interrupt(self):
+        cfg = self._cfg()
+        calls = []
+        rc, payload = self._run_main(
+            ["--bot", "Win", "--task", "停手，先补一条关键条件", "--steer"],
+            cfg,
+            self._ok_run(calls),
+        )
+        self.assertEqual(rc, 0)
+        cmd = calls[0]
+        self.assertEqual(cmd[:3], [ORCA_BIN, "orchestration", "send"])
+        self.assertIn("--interrupt", cmd, "复用第二层 0.🧭主控 时 --steer 必须透传 --interrupt")
+        self.assertTrue(payload["steered"])
+        self.assertEqual(payload["delivery_mode"], "orchestration_handoff")
+
+    def test_steer_agent_send_fallback_appends_now(self):
+        cfg = self._cfg()
+        calls = []
+        responses = [
+            mock.Mock(
+                returncode=1,
+                stdout=json.dumps({"ok": False, "error": {"code": "no_active_sender_terminal", "message": "x"}}),
+                stderr="",
+            ),
+            mock.Mock(returncode=0, stdout=json.dumps({"ok": True}), stderr=""),
+        ]
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return responses[len(calls) - 1]
+
+        rc, payload = self._run_main(["--bot", "Win", "--task", "急刹车", "--steer"], cfg, fake_run)
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[1][:3], [ORCA_BIN, "agent", "send"])
+        self.assertIn("--now", calls[1], "agent send 回退路径 --steer 必须透传 --now")
+        self.assertIn("--json", calls[1])
+        self.assertTrue(payload["steered"])
+
+    def test_without_steer_never_adds_interrupt_or_now(self):
+        cfg = self._cfg()
+        calls = []
+        rc, payload = self._run_main(["--bot", "Win", "--task", "普通投递"], cfg, self._ok_run(calls))
+        self.assertEqual(rc, 0)
+        self.assertNotIn("--interrupt", calls[0])
+        self.assertNotIn("--now", calls[0])
+        self.assertFalse(payload["steered"])
+
+    def test_conserve_new_chat_downgrades_high_to_medium(self):
+        cfg = self._cfg()
+        calls = []
+        rc, payload = self._run_main(
+            ["--new-chat", "--task", "新开第二层"],
+            cfg,
+            self._ok_run(calls),
+            snap=self._snap("conserve"),
+        )
+        self.assertEqual(rc, 0)
+        launch = calls[0]
+        self.assertEqual(launch[:3], [ORCA_BIN, "agent", "launch"])
+        self.assertEqual(launch[launch.index("--effort") + 1], "medium", "conserve 省流档新建 0.🧭主控 必须降 medium")
+        self.assertTrue(payload["launched"])
+        self.assertTrue(payload["conserve_downgraded_effort"])
+        self.assertEqual(payload["effort"], "medium")
+        self.assertEqual(payload["effort_source"], "conserve_downgrade")
+        self.assertFalse(payload["steered"])
+
+    def test_non_conserve_new_chat_keeps_config_default_never_xhigh(self):
+        cfg = self._cfg()
+        calls = []
+        rc, payload = self._run_main(
+            ["--new-chat", "--task", "新开第二层"],
+            cfg,
+            self._ok_run(calls),
+            snap=self._snap("abundant"),
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[0][calls[0].index("--effort") + 1], "high")
+        self.assertFalse(payload["conserve_downgraded_effort"])
+        self.assertNotEqual(payload["effort"], "xhigh")
+
+    def test_conserve_reused_hot_chat_never_switches_effort_midway(self):
+        cfg = self._cfg()
+        calls = []
+        rc, payload = self._run_main(
+            ["--bot", "Win", "--task", "继续热聊"],
+            cfg,
+            self._ok_run(calls),
+            snap=self._snap("conserve"),
+            inspect={"agent": "antigravity", "model": "gemini-4-neon", "effort": "medium"},
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[0][:3], [ORCA_BIN, "orchestration", "send"], "agent/model 一致就必须直接投递，不切模型")
+        self.assertFalse(payload["switched"], "热聊中途绝不因 conserve 与 high 的 effort 差异横跳")
+        self.assertTrue(payload["effort_auto_switch_skipped"])
+        self.assertEqual(payload["current_effort"], "medium")
+        self.assertFalse(payload["conserve_downgraded_effort"], "热聊复用不做 effort 降档")
+
+    def test_reused_chat_still_switches_when_agent_or_model_differs(self):
+        cfg = self._cfg()
+        switch_mock = mock.Mock(return_value={"mode": "in_place_cross_agent"})
+        calls = []
+        rc, payload = self._run_main(
+            ["--bot", "Win", "--task", "换通道"],
+            cfg,
+            self._ok_run(calls),
+            snap=self._snap("conserve"),
+            patches=[mock.patch.object(dispatch_branch, "switch_chat", switch_mock)],
+            inspect={"agent": "codex", "model": "nas/group/gpt-6-3-astra", "effort": "high"},
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(payload["switched"])
+        self.assertEqual(switch_mock.call_args.kwargs["target_effort"], "high")
+
+    def test_explicit_effort_xhigh_applies_only_when_manually_passed(self):
+        cfg = self._cfg()
+        switch_mock = mock.Mock(return_value={"mode": "in_place_same_agent"})
+        calls = []
+        rc, payload = self._run_main(
+            ["--bot", "Win", "--task", "主人点名 xhigh", "--effort", "xhigh"],
+            cfg,
+            self._ok_run(calls),
+            snap=self._snap("conserve"),
+            patches=[mock.patch.object(dispatch_branch, "switch_chat", switch_mock)],
+            inspect={"agent": "antigravity", "model": "gemini-4-neon", "effort": "medium"},
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(payload["switched"], "仅当显式传 --effort 时 effort 差异才触发切换")
+        self.assertEqual(switch_mock.call_args.kwargs["target_effort"], "xhigh")
+        self.assertEqual(payload["effort"], "xhigh")
+        self.assertEqual(payload["effort_source"], "explicit")
+
+    def test_explicit_effort_overrides_conserve_downgrade(self):
+        cfg = self._cfg()
+        calls = []
+        rc, payload = self._run_main(
+            ["--new-chat", "--task", "显式 high", "--effort", "high"],
+            cfg,
+            self._ok_run(calls),
+            snap=self._snap("conserve"),
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[0][calls[0].index("--effort") + 1], "high")
+        self.assertFalse(payload["conserve_downgraded_effort"])
+        self.assertEqual(payload["effort_source"], "explicit")
+
+    def test_branch_spec_detail_never_auto_selects_xhigh(self):
+        for tier in ("sprint", "abundant", "normal", "conserve", "exhausted", None):
+            for is_new_chat in (True, False):
+                detail = dispatch_branch.branch_spec_detail(
+                    {"provider": "gemini-neon"},
+                    self.config,
+                    budget_tier=tier,
+                    is_new_chat=is_new_chat,
+                )
+                self.assertNotEqual(detail["effort"], "xhigh", f"tier={tier} 绝不能自动选 xhigh")
+                self.assertFalse(detail["auto_xhigh"])
+                if tier == "conserve" and is_new_chat:
+                    self.assertEqual(detail["effort"], "medium")
+                    self.assertTrue(detail["conserve_downgraded_effort"])
+                else:
+                    self.assertEqual(detail["effort"], "high")
+
+    def test_branch_spec_tuple_stays_backward_compatible(self):
+        self.assertEqual(
+            dispatch_branch.branch_spec({"provider": "gemini-neon"}, self.config),
+            ("antigravity", "gemini-4-neon", "high"),
+        )
+        self.assertIsNone(dispatch_branch.branch_spec({"provider": "other"}, self.config))
+        self.assertEqual(
+            dispatch_branch.branch_spec(
+                {"provider": "gemini-neon"}, self.config, budget_tier="conserve", is_new_chat=True
+            ),
+            ("antigravity", "gemini-4-neon", "medium"),
+        )
+        with self.assertRaises(ValueError):
+            dispatch_branch.branch_spec(
+                {"provider": "gemini-neon"}, self.config, effort_override="turbo"
+            )
+
+    def test_resolve_budget_tier_reads_routed_provider(self):
+        snap = self._snap("conserve")
+        self.assertEqual(
+            dispatch_branch.resolve_budget_tier(snap, {"provider": "gemini-neon"}), "conserve"
+        )
+        self.assertIsNone(dispatch_branch.resolve_budget_tier(snap, {"provider": "gpt-sol"}))
+        self.assertIsNone(dispatch_branch.resolve_budget_tier(None, {"provider": "gemini-neon"}))
+        alias_snap = {"routing": {"dynamic_budget": {"neon_provider": {"budget_tier": "normal"}}}}
+        self.assertEqual(
+            dispatch_branch.resolve_budget_tier(alias_snap, {"provider": "gemini-neon"}), "normal"
+        )
 
 
 if __name__ == "__main__":

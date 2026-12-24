@@ -118,6 +118,17 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 - **换卷健康兜底（只读本地状态文件，0 额外开销）**：`out/auto-rollover-state.json` 超过 6h 未更新 → `auto_rollover_stalled`；自动化固定子聊超硬线 → `automation_chat_needs_migration`。
 - **巡查结果字段**：`muse_reset_status`（Muse 重置反馈一览：inbox 命中的真实事件、活跃冲刺、待拍板、近 24h 信号、中文 summary）随 `out/patrol-findings-live.json` 输出。
 - **CLI 解析**：全脚本统一 `resolve_orca_bin()` / `resolve_agy_bin()`（`ORCA_BIN`/`AGY_BIN` → `shutil.which` → 常见安装路径 → 字面量兜底），Orca 调度器 PATH 无 `orca.exe` 时不再 `FileNotFoundError`。
+- **0-Token 工作者停滞/弹窗看门狗（`config.json -> worker_monitor`，默认 `{"enabled": true, "stalled_minutes": 25}`，硬夹在 20~30 分钟之间）**：`auto_patrol_rescue.scan_stalled_workers()` 纯只读 `orca agent list --json`（`state` / `updatedAt` / `kind` / `title` / `workspace`）与 `orca orchestration worker-list --json`，并对活跃/非终态 dispatch 按需 `worker-show --dispatch` 看 `waitingOnHuman`：
+  - **规则 A（等人工弹窗，立刻告警）**：任意在途 worker / agent `waitingOnHuman == True`（或 `"yes"`）或 `state` 为 `blocked` / `waiting_permission` → **立刻**进 `needs_owner_items`（`category = worker_waiting_human`），**不等待 25 分钟**；
+  - **规则 B（静默停滞，>= `stalled_minutes` 才告警）**：`state == working` 的第三层工作者/子会话 `updatedAt` 距今 `>= 25m` 无任何活动推进 → `category = worker_stalled`（写明 Bot/workspace、session/dispatch、标题与已停滞分钟数）；
+  - 正常活跃 / 空闲 / 已完成工作者零误报；orca 命令失败只记 `errors` 平滑降级不阻断主巡查，全绿仍 `exit 1`。巡查 JSON 输出附 `worker_monitor_summary`（`checked` / `waiting_human_count` / `stalled_count`）。
+
+### 7.1 急刹车转向 / 按需轻量盲审 / 省流定档（Win 事项 433）
+
+- **急刹车转向（`dispatch_branch.py --steer`）**：仅当复用已有固定 `0.🧭主控` 且无需切模型时生效——handoff 追加 `--interrupt`，`orca agent send` 回退追加 `--now`，输出 `steered: true`。**只用于对正在运行的第二层 `0.🧭主控` 急刹车/急补关键条件；实测 `--interrupt` 对 `dsh` 第三层工人无效，不要指望它。**
+- **按需轻量 `@verifier` 盲审（`dispatch_review.py --reviewer dsh|lite`）**：`dsh`（`nas/group/deepseek-v4-1-flash / high`）或 `lite`（`nas/group/lite / high`，4 免费 NIM + Flash 兜底）各起 1 个**严格只读盲审**第三层 `[工作者]`，输出结构化 `VERDICT: PASS | FAIL` + 缺陷清单，完成后 2 分钟自动关闭归档；原有 `--mode bilateral|trilateral|single`（Carbon/Astra/Opus）会审完全兼容。**`dispatch_execution.py` 不做任何自动阻塞式会审。**
+- **⛔ 主人铁律**：**凡会耗 Token 的增强功能（`@verifier` 盲审、`--effort xhigh` 等）默认绝不自动触发**——只能由主人明确手动点名，或在改线上配置 / 核心代码 / 复杂脚本等高危交付时由上层建议主人触发；任何自动路径都绝不自动选 `xhigh`。
+- **省流 `conserve` 自动降 `medium`**：仅新建 `0.🧭主控` 或 `rollover_analysis.py rebuild` 换卷定档时，该 provider `budget_tier == "conserve"` 且默认 effort 为 `high` → 定档降为 `medium`（标注 `conserve_downgraded_effort: true`）；`abundant/normal/sprint` 保持默认。**复用热聊且未显式 `--effort` 时 `needs_switch` 只看 agent/model，绝不因 effort 差异中途横跳。**
 
 ## 8. 路由铁律与升级边界
 

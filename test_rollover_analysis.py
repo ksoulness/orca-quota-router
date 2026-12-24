@@ -613,5 +613,76 @@ class DshMbAgentGateTests(unittest.TestCase):
             self.assertGreater(mb_all, 0.1, "不过滤时才看得到 worker 文件")
 
 
+class RebuildConserveEffortTests(unittest.TestCase):
+    """Win 事项 433 方案 3：`rebuild` 换卷定档时 conserve 省流档把默认 high 自动降为 medium（绝不自动 xhigh）。"""
+
+    def _run_rebuild(self, tier):
+        cfg = copy.deepcopy(quota_router.load_config())
+        cfg["analysis_chats"] = {
+            "Win": {
+                "session_id": "old-l2",
+                "title": "0.🧭主控：分析与规划，Neon",
+                "worktree": "current",
+            }
+        }
+        snap = {
+            "routing": {
+                "decision": {
+                    "status": "ok",
+                    "provider": "gemini-neon",
+                    "account": "agy/neon-main",
+                    "remaining_percent": 20.0,
+                },
+                "dynamic_budget": {"gemini-neon": {"budget_tier": tier}},
+            },
+            "entries": [],
+        }
+        calls = []
+        orca_bin = quota_router.resolve_orca_bin()
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[:3] == [orca_bin, "agent", "launch"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps({"ok": True, "result": {"outcome": {"sessionId": "new-l2"}}}),
+                    stderr="",
+                )
+            return mock.Mock(returncode=0, stdout=json.dumps({"ok": True}), stderr="")
+
+        with mock.patch.object(rollover_analysis, "load_config", return_value=cfg), \
+             mock.patch.object(rollover_analysis, "run_collector", return_value=snap), \
+             mock.patch.object(rollover_analysis, "rename_old_analysis_chat", return_value={"ok": True}), \
+             mock.patch.object(
+                 rollover_analysis, "archive_summary_to_bot_memory", return_value="memory/x.md"
+             ), \
+             mock.patch.object(rollover_analysis, "update_analysis_chat_record"), \
+             mock.patch("subprocess.run", side_effect=fake_run), \
+             mock.patch("sys.argv", ["rollover_analysis.py", "rebuild", "--bot", "Win", "--summary", "换卷摘要"]), \
+             mock.patch("builtins.print") as m_print:
+            rc = rollover_analysis.main()
+        payload = json.loads(m_print.call_args[0][0])
+        return rc, payload, calls
+
+    def test_rebuild_conserve_downgrades_high_to_medium(self):
+        rc, payload, calls = self._run_rebuild("conserve")
+        self.assertEqual(rc, 0)
+        self.assertTrue(payload["rebuilt"])
+        launch = next(c for c in calls if c[:3] == [quota_router.resolve_orca_bin(), "agent", "launch"])
+        self.assertEqual(launch[launch.index("--effort") + 1], "medium")
+        self.assertEqual(payload["effort"], "medium")
+        self.assertTrue(payload["conserve_downgraded_effort"])
+        self.assertEqual(payload["effort_source"], "conserve_downgrade")
+
+    def test_rebuild_non_conserve_keeps_default_and_never_xhigh(self):
+        for tier in ("abundant", "normal", "sprint"):
+            rc, payload, calls = self._run_rebuild(tier)
+            self.assertEqual(rc, 0)
+            launch = next(c for c in calls if c[:3] == [quota_router.resolve_orca_bin(), "agent", "launch"])
+            self.assertEqual(launch[launch.index("--effort") + 1], "high", f"tier={tier} 保持配置默认 high")
+            self.assertFalse(payload["conserve_downgraded_effort"])
+            self.assertNotEqual(payload["effort"], "xhigh")
+
+
 if __name__ == "__main__":
     unittest.main()

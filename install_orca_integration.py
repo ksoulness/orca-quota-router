@@ -104,6 +104,7 @@ def build_policy(bot_name: str) -> str:
 
 3. **第三层（`[工作者]` · `orca orchestration worker-start`）**：
    - 全部具体执行、授权贵模型自干、双/三方会审（`dispatch_review.py`）和 `pjdsh`/`pjpi`（`dispatch_worker.py`）一律以自动关闭归档的 `[工作者]` 运行，严禁裸跑 `orca agent launch` 在侧边栏堆永久聊天。
+   - **⛔ 主人铁律（Win 事项 433）**：**凡会耗 Token 的增强功能（`@verifier` 盲审 `dispatch_review.py --reviewer dsh|lite`、`--effort xhigh` 等）默认绝不自动触发** —— 只能由主人明确手动点名，或在改线上配置 / 核心代码 / 复杂脚本等高危交付时由上层建议主人触发；省流 `conserve` 档只在新建/换卷定档时把 `high` 降 `medium`，热聊中途绝不横跳；急刹车转向 `dispatch_branch.py --steer` 只对第二层 `0.🧭主控` 生效（实测 `--interrupt` 对 `dsh` 工人无效）；0-Token `@monitor` 看门狗（`worker_monitor`：`waitingOnHuman` 立刻告警 + 无活动 `>= 25m` 停滞告警）常开。
 """
 
 
