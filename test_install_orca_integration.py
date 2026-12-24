@@ -3,6 +3,7 @@
 全部用例只在 tempfile 临时目录里读写，绝不触碰本机真实 ~/.orca/bots/ 与生产 out/。
 """
 
+import hashlib
 import io
 import json
 import tempfile
@@ -127,6 +128,20 @@ class InstallOrcaIntegrationTests(unittest.TestCase):
             if PLACEHOLDER in source_skill:
                 self.assertNotIn(PLACEHOLDER, skill)
                 self.assertIn(root_str, skill)
+
+            # 业务 Bot 双路径同写：DSH/AGY 读的 .agents/skills 必须与 skills/ 逐字节一致
+            agents_skill_path = bots / "biz" / ".agents" / "skills" / "quota-router" / "SKILL.md"
+            self.assertTrue(agents_skill_path.is_file(), agents_skill_path)
+            self.assertEqual(agents_skill_path.read_text(encoding="utf-8"), skill)
+            self.assertEqual(
+                hashlib.sha256(agents_skill_path.read_bytes()).hexdigest(),
+                hashlib.sha256(skill_path.read_bytes()).hexdigest(),
+            )
+            # 落盘字节必须与渲染真源逐字节一致（LF 原样写，SHA-256 能直接对齐）
+            self.assertEqual(
+                hashlib.sha256(skill_path.read_bytes()).hexdigest(),
+                hashlib.sha256(skill.encode("utf-8")).hexdigest(),
+            )
             soul = (bots / "biz" / "SOUL.md").read_text(encoding="utf-8")
             self.assertIn(inst.TOP_GUARD_MARKER, soul)
             self.assertIn(inst.MARKER, soul)
@@ -142,6 +157,10 @@ class InstallOrcaIntegrationTests(unittest.TestCase):
             self.assertEqual(first, second)
             source_supervisor = inst.SOURCE_SUPERVISOR_SKILL.read_text(encoding="utf-8")
             self.assertEqual(first, inst.render_quota_router_dir(source_supervisor, repo.resolve()))
+            self.assertEqual(
+                hashlib.sha256(dual[0].read_bytes()).hexdigest(),
+                hashlib.sha256(first.encode("utf-8")).hexdigest(),
+            )
             if PLACEHOLDER in source_supervisor:
                 self.assertNotIn(PLACEHOLDER, first)
                 self.assertIn(root_str, first)
@@ -193,6 +212,7 @@ class InstallOrcaIntegrationTests(unittest.TestCase):
             self.assertEqual(out["migrated_analysis_keys"], [])
             self.assertTrue(any(p.endswith("SKILL.md") for p in out["changed_files"]))
             self.assertFalse((bots / "biz" / "skills").exists())
+            self.assertFalse((bots / "biz" / ".agents").exists())
             self.assertFalse((bots / "router" / "skills").exists())
             self.assertFalse((repo / "out" / "patrol-prompt.rendered.txt").exists())
             self.assertNotIn(inst.TOP_GUARD_MARKER, (bots / "biz" / "SOUL.md").read_text(encoding="utf-8"))
@@ -235,6 +255,57 @@ class InstallOrcaIntegrationTests(unittest.TestCase):
         self.assertIn("MUST NOT create a new Item for the same work", skill)
         self.assertIn("MUST NOT hang its own `Needs you` card", skill)
         self.assertIn(self.CROSS_BOT_STAMP, skill)
+
+    def test_business_bot_skill_dual_path_overwrites_agents_zombie(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self._set_config(tmp, ["Router", "Hub"])
+            bots = self._make_bots_root(tmp)
+            repo = self._make_clone(tmp)
+            # 复刻线上事故：.agents/skills 停在 12-21 的 1533B 僵尸旧版
+            zombie = bots / "biz" / ".agents" / "skills" / "quota-router" / "SKILL.md"
+            _write(zombie, "---\nname: quota-router\ndescription: ZOMBIE-1533B\n---\n\n旧版僵尸技能。\n")
+
+            rc, out = _run(["--bot-root", str(bots), "--render-root", str(repo)])
+
+            primary = bots / "biz" / "skills" / "quota-router" / "SKILL.md"
+            expected = inst.render_quota_router_dir(inst.SOURCE_SKILL.read_text(encoding="utf-8"), repo.resolve())
+            self.assertEqual(rc, 0)
+            self.assertEqual(primary.read_text(encoding="utf-8"), expected)
+            self.assertEqual(zombie.read_text(encoding="utf-8"), expected)
+            self.assertNotIn("ZOMBIE", zombie.read_text(encoding="utf-8"))
+            self.assertEqual(
+                hashlib.sha256(primary.read_bytes()).hexdigest(),
+                hashlib.sha256(zombie.read_bytes()).hexdigest(),
+            )
+            self.assertEqual(
+                hashlib.sha256(zombie.read_bytes()).hexdigest(),
+                hashlib.sha256(expected.encode("utf-8")).hexdigest(),
+            )
+            self.assertIn(str(primary), out["changed_files"])
+            self.assertIn(str(zombie), out["changed_files"])
+
+            # 二次同步幂等：双路径都不再被写
+            rc2, out2 = _run(["--bot-root", str(bots), "--render-root", str(repo)])
+            self.assertEqual(rc2, 0)
+            self.assertEqual(out2["changed_count"], 0)
+            self.assertEqual(zombie.read_text(encoding="utf-8"), expected)
+
+    def test_skill_source_carries_in_place_switch_chat_section(self):
+        skill = inst.SOURCE_SKILL.read_text(encoding="utf-8")
+        self.assertIn("单聊原地探测 / 切换 / 救援（`switch_chat.py`）", skill)
+        for sub in (
+            "switch_chat.py inspect --session",
+            "switch_chat.py switch --session",
+            "switch_chat.py rescue --session",
+            "switch_chat.py status",
+        ):
+            self.assertIn(sub, skill)
+        self.assertIn("--owner-approved", skill)
+        self.assertIn("原地换模型", skill)
+        self.assertIn("cua-driver", skill)
+        self.assertIn("Switches to ... for your next message", skill)
+        self.assertIn("orca automations edit --agent", skill)
 
     def test_cross_bot_rule_injected_once_and_second_sync_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:

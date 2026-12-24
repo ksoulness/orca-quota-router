@@ -1,6 +1,6 @@
 ---
 name: quota-router
-description: v3.1 3-layer routing policy: Layer 1 main chat (direct quick Q&A + quota/switch/rollover controller), fixed Layer 2 Analysis chat (no direct work), supervised Layer 3 `[工作者]` workers + free `lite`/`--precheck` cost optimization, two-dimensional dynamic quota floor, exact-time reset sprint and fleet-wide tiered rollover.
+description: v3.1 3-layer routing policy: Layer 1 main chat (direct quick Q&A + quota/switch/rollover controller), fixed Layer 2 Analysis chat (no direct work), supervised Layer 3 `[工作者]` workers + free `lite`/`--precheck` cost optimization, two-dimensional dynamic quota floor, exact-time reset sprint and fleet-wide tiered rollover, in-place chat model/agent switch（原地换模型、原地切换聊天模型、换 agent、antigravity→dsh、401/429 后切模型）via `switch_chat.py`.
 ---
 
 # Quota Router (v3.1)
@@ -52,6 +52,21 @@ All owner messages enter the main chat first. Triage by task weight:
   1. Wait until that branch chat is idle, summarize <=500 chars of its core consensus + open items into a temp file.
   2. Run `python <QUOTA_ROUTER_DIR>\rollover_analysis.py rollover-branch --bot <BotName> --session <session_id> --summary-file <file>` — it archives the summary to `memory/branch-handover-<slug>-YYYY-MM-DD.md`, renames the old chat to `归档·<title>（MM-DD）`, and opens a same-name continuation chat with that summary via `continue_branch.py`.
 - **Automation-bound fixed sub-chat** (`80`/`120` msgs, `120k`/`180k` chars): only warned (`warn_automation_migrate`) — **never** blindly rolled over (it would break the automation binding); ask the owner to migrate the binding manually.
+
+## 单聊原地探测 / 切换 / 救援（`switch_chat.py`）
+
+One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; always use `switch_chat.py` instead of clicking the Orca composer or launching a brand-new chat (the chat keeps its own context).
+
+- `python <QUOTA_ROUTER_DIR>\switch_chat.py inspect --session <id>` — 回读该聊天实时的 `agent / model / effort`。
+- `python <QUOTA_ROUTER_DIR>\switch_chat.py switch --session <id> --to dsh|neon|sol|lite|free|helium|carbon|astra|opus|pjdsh|pjpi [--owner-approved]` — 原地切到指定档位（也可用 `--agent/--model/--effort` 精确指定）；跨 Agent 目标与受保护模型必须带 `--owner-approved`；原聊天上下文原地承接。
+- `python <QUOTA_ROUTER_DIR>\switch_chat.py rescue --session <id>` — 采集实时额度并对撞限聊天做原地救援切换。
+- `python <QUOTA_ROUTER_DIR>\switch_chat.py status` — 检查旁路 CLI（Sidecar CLI）是否就绪。
+
+**别走弯路（hard rules）**:
+
+- Orca 原生 CLI **没有**修改现有聊天 agent 的命令：`orca chat` 只有 `rename`、`orca bot set` 只改 Bot 默认模型、`orca automations edit --agent` 仅限 `runs-in new`、`orca agent launch` 是**新开**聊天；要原地换模型/换 Agent 只能走 `switch_chat.py`。
+- **严禁用 `cua-driver` 去点 Orca 界面 composer 的模型选择器** —— 它只显示 `Switches to ... for your next message` 的待生效态，按 ESC 后不持久，不能当作切换成功。
+- 切换是否成功一律以 `switch_chat.py inspect`（或 `orca agent show`）**回读**结果为准，不看界面提示；401/429 撞限后切模型同样照此办理。
 
 ## Layer 2 · Fixed Analysis & Planning Chat (1 per Bot, `0.🧭主控：分析与规划，Neon/Sol`)
 

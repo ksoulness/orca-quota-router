@@ -260,12 +260,12 @@ def main(argv: list[str] | None = None) -> int:
                 bot_dir / ".agents" / "skills" / "quota-router-supervisor",
             ):
                 target = sup_dir / "SKILL.md"
-                before = target.read_text(encoding="utf-8") if target.is_file() else None
-                if before != supervisor_text:
+                before = target.read_bytes() if target.is_file() else None
+                if before != supervisor_text.encode("utf-8"):
                     changed.append(str(target))
                     if not dry_run:
                         sup_dir.mkdir(parents=True, exist_ok=True)
-                        target.write_text(supervisor_text, encoding="utf-8")
+                        target.write_text(supervisor_text, encoding="utf-8", newline="\n")
             synced.append(f"{name}(supervisor)")
             continue
 
@@ -275,14 +275,18 @@ def main(argv: list[str] | None = None) -> int:
             synced.append(f"{name}(exempt)")
             continue
 
-        skill_dir = bot_dir / "skills" / "quota-router"
-        target = skill_dir / "SKILL.md"
-        before = target.read_text(encoding="utf-8") if target.is_file() else None
-        if before != skill_text:
-            changed.append(str(target))
-            if not dry_run:
-                skill_dir.mkdir(parents=True, exist_ok=True)
-                target.write_text(skill_text, encoding="utf-8")
+        # 双路径同写：DSH/AGY 运行时读 `.agents/skills/`，只写 `skills/` 会留下僵尸旧版覆盖新规则。
+        for skill_dir in (
+            bot_dir / "skills" / "quota-router",
+            bot_dir / ".agents" / "skills" / "quota-router",
+        ):
+            target = skill_dir / "SKILL.md"
+            before = target.read_bytes() if target.is_file() else None
+            if before != skill_text.encode("utf-8"):
+                changed.append(str(target))
+                if not dry_run:
+                    skill_dir.mkdir(parents=True, exist_ok=True)
+                    target.write_text(skill_text, encoding="utf-8", newline="\n")
         if update_policy_section(bot_dir / "SOUL.md", name, write=not dry_run):
             changed.append(str(bot_dir / "SOUL.md"))
         synced.append(name)
