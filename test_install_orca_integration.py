@@ -205,6 +205,57 @@ class InstallOrcaIntegrationTests(unittest.TestCase):
         self.assertNotIn(inst.TOP_GUARD_MARKER, stripped)
         self.assertIn("你是业务助手。", stripped)
 
+    # --- 跨 Bot 单业主建单 / 单口出卡铁律 ---------------------------------
+
+    CROSS_BOT_RULE = "跨 Bot 派活单业主建单 / 单口出卡铁律"
+    CROSS_BOT_STAMP = "单口出卡：本台已建单跟踪，请勿重复建单或另挂 Needs you，需拍板请回传本台统一出卡"
+    CROSS_BOT_POLICY = "跨 Bot 单口出卡（防重复事项与双弹窗）"
+
+    def test_top_guard_injects_cross_bot_single_owner_rule_after_needs_you(self):
+        guard = inst.build_top_guard("BizBot")
+        self.assertIn(self.CROSS_BOT_RULE, guard)
+        self.assertIn("严禁为同一件事重复新建本 Bot 事项", guard)
+        self.assertIn("严禁自己另挂 `Needs you` 卡片", guard)
+        self.assertIn("orca orchestration reply", guard)
+        self.assertIn(self.CROSS_BOT_STAMP, guard)
+        # 必须紧跟「待拍板必进右侧事项」条款，且仍留在顶置硬禁令块内
+        self.assertLess(guard.index("待拍板必进右侧「事项（Needs you）」"), guard.index(self.CROSS_BOT_RULE))
+        self.assertLess(guard.index(self.CROSS_BOT_RULE), guard.index("- 下文若出现"))
+
+    def test_policy_layer1_summarizes_cross_bot_single_card(self):
+        policy = inst.build_policy("BizBot")
+        self.assertIn(self.CROSS_BOT_POLICY, policy)
+        self.assertIn(self.CROSS_BOT_STAMP, policy)
+        # 必须落在第一层规则段落里，不越级写进第二层
+        self.assertIn(self.CROSS_BOT_POLICY, policy.split("2. **第二层")[0])
+
+    def test_skill_source_documents_single_owner_needs_you_dedup(self):
+        skill = inst.SOURCE_SKILL.read_text(encoding="utf-8")
+        self.assertIn("Single-Owner Item & Needs-You Deduplication across Bots", skill)
+        self.assertIn("MUST NOT create a new Item for the same work", skill)
+        self.assertIn("MUST NOT hang its own `Needs you` card", skill)
+        self.assertIn(self.CROSS_BOT_STAMP, skill)
+
+    def test_cross_bot_rule_injected_once_and_second_sync_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self._set_config(tmp, ["Router", "Hub"])
+            bots = self._make_bots_root(tmp)
+            repo = self._make_clone(tmp)
+            _run(["--bot-root", str(bots), "--render-root", str(repo)])
+
+            soul_path = bots / "biz" / "SOUL.md"
+            first = soul_path.read_text(encoding="utf-8")
+            self.assertEqual(first.count(self.CROSS_BOT_RULE), 1)
+            self.assertEqual(first.count(self.CROSS_BOT_STAMP), 2)  # 顶置硬禁令 1 + 第一层策略 1
+            skill = (bots / "biz" / "skills" / "quota-router" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertEqual(skill.count("Single-Owner Item & Needs-You Deduplication across Bots"), 1)
+
+            rc, out = _run(["--bot-root", str(bots), "--render-root", str(repo)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(out["changed_count"], 0)
+            self.assertEqual(soul_path.read_text(encoding="utf-8"), first)
+
     def test_second_run_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

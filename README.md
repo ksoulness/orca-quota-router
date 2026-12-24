@@ -15,7 +15,7 @@
 
 ## 目录导航
 
-1. [核心架构（v3.1 三层强分流 + Router 总监督）](#核心架构v31-三层强分流--router-总监督) — 三层分工、`SOUL.md` 顶置硬禁令、第二层结论回传双保险
+1. [核心架构（v3.1 三层强分流 + Router 总监督）](#核心架构v31-三层强分流--router-总监督) — 三层分工、`SOUL.md` 顶置硬禁令、跨 Bot 单口出卡防重复弹窗、第二层结论回传双保险
 2. [目录结构](#目录结构) — 全仓文件地图
 3. [快速上手（从零安装 6 步）](#快速上手从零安装-6-步) — 克隆 → 建 Router Bot → 同步技能 → 加载插件 → 建巡查 → 接上游监控
 4. [常用 CLI 速查](#常用-cli-速查) — 10 组常用命令
@@ -50,7 +50,8 @@ flowchart TD
 ### 为什么需要三层 + 顶置硬禁令？
 
 - **省掉 70%+ 贵模型消耗**：廉价 `dsh Flash` 做前台总控，贵模型（Gemini Neon / GPT Pro Sol）只集中在每 Bot 唯一的 `0.🧭主控` 做分析规划，真正跑命令、改代码、查日志全部下沉到 2 分钟自动关闭的第三层 `[工作者]`（以及免费 `nas/group/lite` 机械定时任务）。
-- **防止第一层越权撸活、原地轮询与漏建事项（且保留专项聊天特区）**：实测发现，轻量模型（`dsh` Flash `low`）容易被 `SOUL.md` 上半段的业务指令带偏，出现主聊天直接敲 `pwsh`、派完工作者原地死等轮询、或把待拍板只用纯文字发在聊天里而不进右侧 `Needs you` 卡片三大通病。本仓库的 `install_orca_integration.py` 会将 **`## ⛔ 第一层主聊天工具硬禁令`** 直接置顶插入每个三层 Bot 的 `SOUL.md` 紧跟标题之后，锁死四条铁律：**禁敲业务命令 · 派完即停禁轮询 · 待拍板必进右侧 `Needs you` · `handoff` 必回执不吞单**；同时明确**作用域仅限「主聊天（Home）」与「`0.🧭主控`」**——主人在 Bot 下手动新建的其他独立特殊聊天自动豁免三层分流限制与自动换卷（仍保留 30m 无额度自动切模型兜底）。
+- **防止第一层越权撸活、原地轮询与漏建事项（且保留专项聊天特区）**：实测发现，轻量模型（`dsh` Flash `low`）容易被 `SOUL.md` 上半段的业务指令带偏，出现主聊天直接敲 `pwsh`、派完工作者原地死等轮询、或把待拍板只用纯文字发在聊天里而不进右侧 `Needs you` 卡片三大通病。本仓库的 `install_orca_integration.py` 会将 **`## ⛔ 第一层主聊天工具硬禁令`** 直接置顶插入每个三层 Bot 的 `SOUL.md` 紧跟标题之后，锁死五条铁律：**禁敲业务命令 · 派完即停禁轮询 · 待拍板必进右侧 `Needs you` · 跨 Bot 单口出卡 · `handoff` 必回执不吞单**；同时明确**作用域仅限「主聊天（Home）」与「`0.🧭主控`」**——主人在 Bot 下手动新建的其他独立特殊聊天自动豁免三层分流限制与自动换卷（仍保留 30m 无额度自动切模型兜底）。
+- **跨 Bot 派活「单业主建单 / 单口出卡」铁律（防重复事项与双弹窗）**：总控 Bot 把任务 `handoff` 给子机 Bot 后，如果子机也为同一件事新建事项并挂卡，右侧就会冒出两张重复的 `Needs you` 卡片、甚至双弹窗。因此顶置硬禁令追加第五条铁律：**谁直接从主人手里接单，谁就是唯一建单与出 `Needs you` 卡片的业主**（例如在总控 Bot 发起并 `handoff` 派给子机 Bot 的任务，总控是唯一业主）；下游 Bot **收到跨 Bot `handoff` 时严禁为同一件事重复新建本 Bot 事项、严禁自己另挂 `Needs you` 卡片**，遇到需要主人拍板/停手审批的节点一律把方案选项与证据用 `orca orchestration reply` 回传发起方 Bot，由发起方在其唯一事项上单口出卡、获批后再下发（上游发 `handoff` 时顺带注明「【单口出卡：本台已建单跟踪，请勿重复建单或另挂 Needs you，需拍板请回传本台统一出卡】」）；仅当主人直接在本 Bot 聊天发起，或本 Bot 自身定时巡检独立发现（未走上游总控）时才由本 Bot 建单出卡。该约定同时写进 `skills/quota-router/SKILL.md` 的 Layer 1 英文条款 *Single-Owner Item & Needs-You Deduplication across Bots*。
 - **第二层结论必回传第一层（断链双保险）**：`0.🧭主控` 干完只在自窗口输出、从不回传第一层主聊天，是第一层「派完即停」之后最容易断链的一环。`dispatch_branch.py` 给固定 `0.🧭主控` 派单时优先走 Orca 原生 `orca orchestration send --to bot:<Bot> --chat <session> --type handoff --subject ... --body-file <临时 UTF-8 文件> --json`（发完即清理临时文件），Orca 会原生附带 `[Reply: orca orchestration reply --id <msg_id> ...]` 双向回执通道；仅当未传 `--bot`、或发送端环境报错（如 `no_active_sender_terminal` / `same_chat`）时才平滑回退旧的 `orca agent send`，输出 JSON 用 `delivery_mode: orchestration_handoff | agent_send_fallback` 标注（失败时另带 `handoff_error`）。同时 `analysis_prompt()` 第 5 条写死回传铁律：**严禁只在 `0.🧭主控` 聊天窗口里输出完事而不回传第一层**——有 `[Reply: ...]` 句柄就走 `orca orchestration reply --id <msg_id> --body-file <精炼结论文件>` 原路回传，无句柄（新建聊天 / 切模型重发 / `reply` 因 Home 换卷报 `terminal_not_found`）就走 `orca orchestration send --to bot:<BotName> --type handoff --subject '0.🧭主控结论：<任务简题>' --body-file <精炼结论文件>` 主动推回该 Bot 最新第一层主聊天（自动兼容 Home 换卷）；派了第三层 `[工作者]` 则等全部 `worker_done` 验收汇总后一次性回传。
 - **事前绕过 5h 撞限**：路由判定同时校验 **周余量（>10% / ≥10%）** 与 **5h 短期窗口（>2%）**，防止周余量充足但 5h 归零时继续往里派单撞限。
 

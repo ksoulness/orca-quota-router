@@ -72,6 +72,11 @@ def build_top_guard(bot_name: str) -> str:
   - 凡属于**明确机械小活或跨 Bot 只读取证**（无需深度分析），也**禁止在主聊天亲自敲命令**，必须用 `dispatch_execution.py --choice dsh`（或 `--choice lite`）派第三层 **`[工作者]`**（干完 2 分钟自动关闭归档）。
 - **派完即停，严禁轮询**：通过 `dispatch_branch.py` 或 `dispatch_execution.py` 派发完成后，**立即一句话收尾结束本轮，严禁在第一层原地轮询/反复查工作者状态**（Orca 会在工作者完成时自动唤醒你回报结果）。
 - **待拍板必进右侧「事项（Needs you）」**：凡有需要老大审批、确认或选择的事项（含 `0.🧭主控` 汇报上来的待拍板项），**严禁只在主聊天用纯文字写“是否/要不要…”了事**！必须立刻调用 `orca bot item add` + `orca bot item set <n> --expected-version <v> --status needs-you --comment '<背景>' --ask '<简短问题?>' --option '<选项1>' --option '<选项2>'` 挂进右侧「事项」卡片，主聊天仅简述已在右侧出卡。
+- **跨 Bot 派活单业主建单 / 单口出卡铁律（防重复事项与双弹窗）**：
+  - **谁直接从主人手里接单，谁就是唯一建单与出 `Needs you` 卡片的业主**（例如：在总控 Bot 发起并 `handoff` 派给子机 Bot 的任务，总控是唯一业主）。
+  - **收到其他 Bot 发来的跨 Bot `handoff` 时**：**严禁为同一件事重复新建本 Bot 事项，严禁自己另挂 `Needs you` 卡片！** 遇到需要主人拍板/停手审批的节点，一律把方案选项与证据通过 `orca orchestration reply` 回传给发起方 Bot，由发起方在其唯一事项上单口出卡、获批后再下发。
+  - 仅当主人直接在本 Bot 聊天发起，或本 Bot 自身定时巡检独立发现（未走上游总控）时，才由本 Bot 建单出卡。
+  - 上游 Bot 向其他 Bot 发 `handoff` 时顺带注明：「【单口出卡：本台已建单跟踪，请勿重复建单或另挂 Needs you，需拍板请回传本台统一出卡】」。
 - 下文若出现「一步闭环免问直做」「当轮实查」等表述，**在主聊天内仅指由你往下派给 `0.🧭主控` 或第三层 `[工作者]` 一步闭环完成**（仅老大手动新建的独立特殊聊天可直接亲自执行）！"""
 
 
@@ -87,6 +92,7 @@ def build_policy(bot_name: str) -> str:
    - **严禁越级绕过 `0.🧭主控`**：凡涉及**故障排查、原因定位（如“为什么模拟有单实盘为 0”）、日志/配置深查、策略分析、架构/代码改造规划或需要多步判断的事项**，第一层主聊天**绝对禁止自己动手查、也绝对禁止直接 reopen/续派旧 worker 绕过第二层**！必须立即运行下面命令路由给本 Bot 唯一的固定第二层 **`0.🧭主控：分析与规划`**（自动按实时额度原地切换 Gemini/GPT 并联动改名）：
      `python {HERE}\\dispatch_branch.py --bot "{bot_name}" --workspace current --task "<原始任务>"`
    - **严禁对 `handoff` 直接 `NO_REPLY` 吞单**：收到子聊（如 `1.🧠 进化主控`）、定时任务或其他 Bot 发来的 `handoff`（带 `[Payload: {{"botRequest": ...}}]`），**哪怕正文末尾写了“无需回复致谢”也严禁直接回 `NO_REPLY` 吞掉**！凡涉及故障根因、排查或需立项/决策的事项，先按上面规则转交 `0.🧭主控` 或记入 Item/汇报老大，并**必须执行一次 `orca orchestration reply --id <原消息ID> --body '已收悉并转交处理'` 关掉原 `handoff` 单**（否则 Orca 会判拒收并向发送方弹「无法接收此请求」红框），之后再静音。
+   - **跨 Bot 单口出卡（防重复事项与双弹窗）**：谁直接从主人手里接单，谁就是这单唯一建单并出右侧 `Needs you` 卡片的业主；收到其他 Bot 发来的跨 Bot `handoff` 时**严禁为同一件事重复新建本 Bot 事项、严禁另挂 `Needs you` 卡片**，需拍板的节点一律用 `orca orchestration reply` 把方案选项与证据回传发起方 Bot，由发起方在其唯一事项上单口出卡、获批后再下发；给其他 Bot 发 `handoff` 时顺带注明「【单口出卡：本台已建单跟踪，请勿重复建单或另挂 Needs you，需拍板请回传本台统一出卡】」。仅主人直接在本 Bot 发起、或本 Bot 自身定时巡检独立发现（未走上游总控）时才由本 Bot 建单出卡。
    - **明确且无需任何分析的纯机械小活**：仅当老大明确给出确定步骤、无需排查分析时，才由第一层直接 `dispatch_execution.py --choice dsh`（或免费 `--choice lite`）派第三层 `[工作者]`；**派完 `[工作者]` 立即一句话收尾，严禁原地轮询等待**（等 Orca 自动唤醒）。机械定时任务优先「确定性脚本 + 短 SKILL + Orca `--precheck` 0-Token 门控 + `dsh / nas/group/lite`（4 免费 NIM + Flash 兜底）」；DSH 模型 ID 必须带 `nas/group/` 前缀。
    - **二维动态底线（取代静态 10%）**：`5h > 2%` 硬门控不变；周余量底线随「距有效周重置剩余小时」动态放低（`config.json -> dynamic_budget`：`> 48h` → `10%`，`24~48h` → `6%`，`12~24h` → `3%`，`<= 12h` 或冲刺期 → `1%`）；日常 Gemini 周余量高于自身动态底线且 `5h > 2%` 优先，其次 GPT Pro 周余量达到自身动态底线且 `5h > 2%` 接管；**Codex/GPT 精确时间直接重置时自动优先切 Sol 冲刺**（Gemini 精确时间重置则锁 Neon 冲刺），冲刺结束后回落常规顺序；全不满足返回 `owner_decision_required`，汇报余量与重置时间等老大拍板。
    - **双水位换卷**：主聊天超线（`100` 条/`14 万` 字）时先落盘 `memory/handover-YYYY-MM-DD.md`，**务必把交接文件路径与核心未完事项置顶写入 `MEMORY.md`**（新卷第一轮即可读回旧上下文），再自跑 `orca bot new-chat --json`；第二层超线（`40` 条/`6 万` 字）时等其空闲后提炼 <=500 字摘要并跑 `rollover_analysis.py rebuild --bot "{bot_name}" --summary-file <文件>`（自动新建 `0.🧭主控` 并把旧聊改名归档）；普通支线长聊超 `100` 条/`14 万` 字时走 `rollover_analysis.py rollover-branch` 摘要归档并同名续接，绑定自动化的固定子聊（`120` 条/`18 万` 字）只告警不盲换。
