@@ -47,10 +47,10 @@ All owner messages enter the main chat first. Triage by task weight:
 - **Layer 2 Fixed Analysis Chat nearing full** (warn `30` msgs / `45k` chars; rollover `40` msgs / `60k` chars, or switching major topics):
   1. Wait until Layer 2 is `state == done` (running Layer 3 `[工作者]` workers are unaffected).
   2. Summarize Layer 2's core consensus, decisions, unfinished work, and pending workers (<=500 chars) into a temp file.
-  3. Run `python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <BotName> --summary-file <file>`.
+  3. Run `python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <BotName> --summary-file <file>`. It creates the new `0.🧭主控`, renames the old chat to `归档·分析与规划（MM-DD）`, persists the summary to `memory/`, atomically updates `config.json`, then auto-closes the archived old chat tab via `chat close` (history is fully preserved — find it again in chat history or `orca bot chats open`; pass `--keep-old-open` to keep the old tab in the sidebar).
 - **Ordinary branch chat over the high safety line** (non-automation branch chat over `100` msgs / `140k` chars; `60`/`80k` is the warn line):
   1. Wait until that branch chat is idle, summarize <=500 chars of its core consensus + open items into a temp file.
-  2. Run `python <QUOTA_ROUTER_DIR>\rollover_analysis.py rollover-branch --bot <BotName> --session <session_id> --summary-file <file>` — it archives the summary to `memory/branch-handover-<slug>-YYYY-MM-DD.md`, renames the old chat to `归档·<title>（MM-DD）`, and opens a same-name continuation chat with that summary via `continue_branch.py`.
+  2. Run `python <QUOTA_ROUTER_DIR>\rollover_analysis.py rollover-branch --bot <BotName> --session <session_id> --summary-file <file>` — it archives the summary to `memory/branch-handover-<slug>-YYYY-MM-DD.md`, renames the old chat to `归档·<title>（MM-DD）`, opens a same-name continuation chat with that summary via `continue_branch.py`, then auto-closes the archived old chat tab via `chat close` (history is fully preserved; `--keep-old-open` skips the close).
 - **Automation-bound fixed sub-chat** (`80`/`120` msgs, `120k`/`180k` chars): only warned (`warn_automation_migrate`) — **never** blindly rolled over (it would break the automation binding); ask the owner to migrate the binding manually.
 
 ## 单聊原地探测 / 切换 / 救援（`switch_chat.py`）

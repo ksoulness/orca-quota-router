@@ -7,9 +7,11 @@ Deterministic execution layer (0 tokens):
   (`automation_bound` / `branch`) watermarks (`ok`/`warn`/`rollover`). Bots are discovered
   dynamically via `orca bot list --json` (union with config) and measured in parallel.
 - `rollover-branch`: summarize a long branch chat into `memory/branch-handover-<slug>-YYYY-MM-DD.md`,
-  rename the old chat to `归档·<原标题>（MM-DD）`, and open a same-name new chat via `continue_branch.py`.
+  rename the old chat to `归档·<原标题>（MM-DD）`, auto-close the old chat tab (`orca chat close`, history kept;
+  `--keep-old-open` skips), and open a same-name new chat via `continue_branch.py`.
 - `rebuild`: rebuild a Bot's fixed Layer 2 chat with Layer 1's distilled summary, archive-rename the old Layer 2
-  chat to `归档·分析与规划（MM-DD）`, persist the summary into the Bot's `memory/` folder, and atomically update
+  chat to `归档·分析与规划（MM-DD）`, auto-close the old chat tab (`orca chat close`, history kept;
+  `--keep-old-open` skips), persist the summary into the Bot's `memory/` folder, and atomically update
   `config.json -> analysis_chats[bot]`.
 - `nudge`: send an Orca handoff waking a Bot's Layer 1 Home Chat to summarize memory & execute rollover
   (`--layer home|analysis|branch`, `--session` for branch).
@@ -39,7 +41,11 @@ from dispatch_branch import (
     update_analysis_chat_record,
 )
 from quota_router import CONFIG_PATH, load_config, utc_now_iso, resolve_orca_bin
-from switch_chat import DEFAULT_ANALYSIS_BASE_TITLE, format_analysis_title
+from switch_chat import (
+    DEFAULT_ANALYSIS_BASE_TITLE,
+    format_analysis_title,
+    resolve_chat_model_cli,
+)
 
 
 BOT_ROOT = Path(os.environ.get("ORCA_BOTS_ROOT", str(Path.home() / ".orca" / "bots")))
@@ -301,6 +307,81 @@ def rename_old_analysis_chat(old_session: str | None) -> dict[str, Any] | None:
         return {"ok": True, "title": archive_title, "result": data.get("result", data)}
     except Exception as exc:
         return {"ok": False, "title": archive_title, "error": str(exc)[:160]}
+
+
+def _official_chat_close_supported() -> bool:
+    """Probe whether the official `orca` CLI already ships `chat close` (future upstream merge)."""
+    binary = resolve_orca_bin()
+    if not binary:
+        return False
+    try:
+        probe = subprocess.run(
+            [binary, "chat", "close", "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+    except Exception:
+        return False
+    return probe.returncode == 0 and "--session" in ((probe.stdout or "") + (probe.stderr or ""))
+
+
+def close_archived_chat(session_id: str, config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Close the archived old chat tab from the sidebar via `orca chat close` (history is preserved).
+
+    Prefers official `orca chat close` (once upstream ships it); otherwise reuses the PR #67731 sidecar
+    CLI resolved by `switch_chat.resolve_chat_model_cli`. Never raises and never blocks a rollover:
+    any failure returns ``{"ok": False, "skipped": ..., "error": ...}``.
+    """
+    sid = str(session_id or "").strip()
+    if not sid:
+        return {"ok": False, "skipped": "no_session", "error": "missing session_id"}
+    if _official_chat_close_supported():
+        command = [resolve_orca_bin()]
+        source = "official"
+    else:
+        try:
+            info = resolve_chat_model_cli(config)
+        except Exception as exc:
+            return {"ok": False, "skipped": "cli_unavailable", "error": str(exc)[:160]}
+        if not info.get("available"):
+            return {
+                "ok": False,
+                "skipped": "cli_unavailable",
+                "error": str(info.get("reason") or "chat close CLI unavailable")[:160],
+            }
+        command = list(info.get("command") or [])
+        source = str(info.get("source") or "unknown")
+    try:
+        proc = subprocess.run(
+            [*command, "chat", "close", "--session", sid, "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            return {
+                "ok": False,
+                "skipped": None,
+                "source": source,
+                "error": (proc.stderr or proc.stdout or "").strip()[:160],
+            }
+        data = json.loads(proc.stdout)
+    except Exception as exc:
+        return {"ok": False, "skipped": None, "source": source, "error": str(exc)[:160]}
+    if isinstance(data, dict) and data.get("ok") is False:
+        return {
+            "ok": False,
+            "skipped": None,
+            "source": source,
+            "error": str(data.get("error") or "chat close failed")[:160],
+        }
+    result = data.get("result", data) if isinstance(data, dict) else data
+    return {"ok": True, "source": source, "result": result}
 
 
 _ANALYSIS_TITLE_PREFIX = "0.🧭主控"
@@ -911,7 +992,8 @@ def nudge_bot_rollover(
             f"   `python {HERE}\\rollover_analysis.py rollover-branch --bot \"{bot_name}\" --session {session_id or '<session>'}"
             " --summary-file <摘要文件>`\n"
             "   （会归档摘要到 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、把原聊改名 `归档·<原标题>（MM-DD）`、"
-            "并用 continue_branch 同名新开一聊接上摘要；旧聊保留为审计上下文，不声称已删除）\n"
+            "并用 continue_branch 同名新开一聊接上摘要；旧聊改名归档并自动关闭标签页（保留历史记录），"
+            "不声称已删除，可用 `orca bot chats open` 找回）\n"
             "4. 新支线就绪即可。"
             + _NUDGE_CLOSING
         )
@@ -924,7 +1006,7 @@ def nudge_bot_rollover(
             "2. 用 `orca agent read`（或发一句收尾总结指令）提炼 <=500 字的核心记忆摘要（架构共识、已定方案、未完事项、待验收工作者）；\n"
             f"3. 将摘要写入临时文件并执行：\n"
             f"   `python {HERE}\\rollover_analysis.py rebuild --bot \"{bot_name}\" --summary-file <摘要文件>`\n"
-            "4. 该命令会自动新建 `0.🧭主控：分析与规划，Neon/Sol`、把旧聊改名为 `归档·分析与规划（MM-DD）`、归档摘要到 `memory/` 并原子更新 `config.json`。"
+            "4. 该命令会自动新建 `0.🧭主控：分析与规划，Neon/Sol`、把旧聊改名为 `归档·分析与规划（MM-DD）`、归档摘要到 `memory/` 并原子更新 `config.json`；旧聊改名归档并自动关闭标签页（保留历史记录）。"
             + _NUDGE_CLOSING
         )
 
@@ -1232,8 +1314,14 @@ def rollover_branch(
     config_path: str | None = None,
     bot_root: Path = BOT_ROOT,
     continue_fn: Any = None,
+    keep_old_open: bool = False,
+    config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """支线长聊换卷：摘要落盘 memory/ + 原聊改名归档 + continue_branch 同名新开并把摘要喂给新聊。"""
+    """支线长聊换卷：摘要落盘 memory/ + 原聊改名归档 + continue_branch 同名新开并把摘要喂给新聊。
+
+    旧聊改名归档并新开同名续接聊天之后，自动 `chat close` 关闭旧聊天标签页（完整保留历史记录）；
+    ``keep_old_open=True`` 跳过关闭。
+    """
     if not session_id:
         raise SystemExit("rollover-branch 需要 --session")
     if not summary or not summary.strip():
@@ -1270,6 +1358,10 @@ def rollover_branch(
             Path(tmp.name).unlink(missing_ok=True)
         except OSError:
             pass
+    if keep_old_open:
+        old_chat_close: dict[str, Any] = {"ok": False, "skipped": "keep_old_open"}
+    else:
+        old_chat_close = close_archived_chat(session_id, config)
     return {
         "branch_rollover": True,
         "bot": bot_name,
@@ -1277,9 +1369,10 @@ def rollover_branch(
         "old_title": title,
         "archive_title": rename.get("title"),
         "rename": rename,
+        "old_chat_close": old_chat_close,
         "memory_file": memory_file,
         "continue": launched,
-        "note": "旧支线聊天已改名归档保留为审计记录（未声称删除）；摘要已存档到 Bot memory/；新支线已同名新开并带上摘要。",
+        "note": "旧支线聊天已改名归档保留为审计记录（未声称删除），并自动关闭旧聊天标签页（完整保留历史记录）；摘要已存档到 Bot memory/；新支线已同名新开并带上摘要。",
     }
 
 
@@ -1332,6 +1425,11 @@ def main() -> int:
     p_rebuild.add_argument("--summary", default="")
     p_rebuild.add_argument("--summary-file")
     p_rebuild.add_argument("--title")
+    p_rebuild.add_argument(
+        "--keep-old-open",
+        action="store_true",
+        help="跳过 chat close：旧聊改名归档后不自动关闭其聊天标签页（保留在侧边栏）。",
+    )
 
     p_branch = sub.add_parser(
         "rollover-branch",
@@ -1343,6 +1441,11 @@ def main() -> int:
     p_branch.add_argument("--summary-file")
     p_branch.add_argument("--title")
     p_branch.add_argument("--workspace", default="active")
+    p_branch.add_argument(
+        "--keep-old-open",
+        action="store_true",
+        help="跳过 chat close：旧聊改名归档后不自动关闭其聊天标签页（保留在侧边栏）。",
+    )
 
     args = parser.parse_args()
     config = load_config(args.config)
@@ -1373,6 +1476,8 @@ def main() -> int:
                     title=args.title,
                     workspace=args.workspace,
                     config_path=args.config,
+                    keep_old_open=args.keep_old_open,
+                    config=config,
                 ),
                 ensure_ascii=False,
                 indent=2,
@@ -1465,6 +1570,7 @@ def main() -> int:
     new_session = launch.get("result", {}).get("outcome", {}).get("sessionId")
     rename = None
     old_rename = None
+    old_chat_close = None
     handover_file = None
     if new_session:
         renamed = subprocess.run(
@@ -1498,6 +1604,12 @@ def main() -> int:
             },
             args.config,
         )
+        # 新 0.🧭主控 已创建且 config.json 已落盘，再关闭旧聊标签页（完整保留历史记录）。
+        if old_session:
+            if args.keep_old_open:
+                old_chat_close = {"ok": False, "skipped": "keep_old_open"}
+            else:
+                old_chat_close = close_archived_chat(old_session, config)
 
     print(
         json.dumps(
@@ -1506,6 +1618,7 @@ def main() -> int:
                 "bot": args.bot,
                 "old_session": old_session,
                 "old_rename": old_rename,
+                "old_chat_close": old_chat_close,
                 "new_session": new_session,
                 "title": title,
                 "handover_file": handover_file,
@@ -1518,7 +1631,7 @@ def main() -> int:
                 ),
                 "route": route,
                 "rename": rename,
-                "note": "旧分析聊天已改名归档保留为审计记录，未声称删除；摘要已存档到 Bot memory/，config.json 已指向新固定分析聊天。",
+                "note": "旧分析聊天已改名归档并自动关闭标签页（完整保留历史记录），未声称删除；摘要已存档到 Bot memory/，config.json 已指向新固定分析聊天。",
             },
             ensure_ascii=False,
             indent=2,

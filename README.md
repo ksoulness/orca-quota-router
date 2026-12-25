@@ -93,7 +93,7 @@ orca-quota-router/
 ├── dispatch_review.py                     # 主人指定双/三方会审派发器（Carbon / Astra / Opus）+ 按需轻量只读盲审 `--reviewer dsh|lite`（`@verifier`，默认绝不自动触发）
 ├── dispatch_worker.py                     # 主人指定特殊 Worker 派发器（pjdsh / pjpi）
 ├── continue_branch.py                     # 撞限续接（原地优先，被拒才兜底新分支）
-├── rollover_analysis.py                   # 全服动态发现 + 全聊天分级水位（Home / L2 / 支线 / 自动化子聊）+ 并行缓存 + 自动换卷
+├── rollover_analysis.py                   # 全服动态发现 + 全聊天分级水位（Home / L2 / 支线 / 自动化子聊）+ 并行缓存 + 自动换卷（旧聊改名归档后自动 chat close 收起标签页）
 ├── scan_model_chats.py                    # 全服聊天真实模型核查（0 Token）与批量原地切换
 ├── manage_queues.py                       # 全服失败排队消息扫描与 0-Token 一键清理
 ├── supervise_bots.py                      # 全服异常巡查（6h 窗口 + 真实报错降噪 + 尾部 kind=error 实读，0 误报）
@@ -255,6 +255,7 @@ python rollover_analysis.py auto
 python rollover_analysis.py nudge --bot MyBot --layer branch --session <支线会话ID>
 python rollover_analysis.py rollover-branch --bot MyBot --session <支线会话ID> --summary-file summary.txt
 python rollover_analysis.py rebuild --bot MyBot --summary-file summary.txt
+# 两者在旧聊改名归档后默认自动 chat close 收起旧聊天标签页（完整保留历史）；加 --keep-old-open 可跳过
 
 # 8. 30m 全服预检与自动救援
 python auto_patrol_rescue.py precheck   # 全绿 exit 1 (0 Token 跳过)；有异常 exit 0
@@ -339,7 +340,8 @@ python dispatch_branch.py --bot <Bot名> --task "<任务>" --effort xhigh   # �
 | `automation_bound` | `orca automations list --json` 里 `bot.chat.sessionId` 绑定的固定子聊 | `automation_rollover`: 80 条/12 万字 · 120 条/18 万字 | **绝不自动新建换卷（防断绑）**，超硬线输出 `action: warn_automation_migrate` |
 | `branch` | 其余普通支线长聊 | `branch_rollover`: 60 条/8 万字 · 100 条/14 万字 | 超硬线且空闲时向该 Bot Home 发支线换卷 nudge |
 
-- `rollover-branch --bot <Bot> --session <id> --summary-file <file>`：摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md` → 原聊改名 `归档·<原标题>（MM-DD）` → 调 `continue_branch.py --mode new-branch` 同名新开并把摘要喂给新聊。
+- `rollover-branch --bot <Bot> --session <id> --summary-file <file>`：摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md` → 原聊改名 `归档·<原标题>（MM-DD）` → 调 `continue_branch.py --mode new-branch` 同名新开并把摘要喂给新聊 → 自动 `chat close` 从侧边栏收起旧标签页（完整保留历史，`--keep-old-open` 跳过）。
+- `rebuild` / `rollover-branch` 的旧聊自动关闭：`close_archived_chat(session_id, config)` 优先探测官方 `orca chat close`（上游合入后自动走官方），否则复用 `switch_chat.resolve_chat_model_cli` 解析的 PR #67731 旁路 CLI 执行 `chat close --session <id> --json`；CLI 不可用或执行失败一律返回 `{"ok": false, "skipped": ..., "error": ...}` 平滑降级，**绝不阻塞换卷主流程**；成功结果写入返回 JSON 的 `old_chat_close` 字段。旧聊只是从侧边栏收起，聊天历史完整保留（历史列表 / `orca bot chats open` 可找回）。
 - Home 换卷 nudge 明确要求把 `memory/handover-YYYY-MM-DD.md` 路径与核心未完事项**置顶写入 `MEMORY.md`**，新卷第一轮即可读回旧上下文。
 - 性能：bot 元数据 6 并发 + 全部会话 16 并发测量，并用 `out/rollover-levels-cache.json` 按 `lastActivityAt` 复用未变化聊天的计数（冷跑约 33s，热跑约 3s）。
 

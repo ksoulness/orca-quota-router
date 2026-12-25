@@ -375,7 +375,11 @@ class RolloverBranchTests(unittest.TestCase):
                 rollover_analysis,
                 "rename_branch_chat_archive",
                 return_value={"ok": True, "title": "归档·长支线 A（12-22）"},
-            ) as rename:
+            ) as rename, mock.patch.object(
+                rollover_analysis,
+                "close_archived_chat",
+                return_value={"ok": True, "source": "sidecar_pr67731", "result": {"ok": True}},
+            ) as close_mock:
                 res = rollover_analysis.rollover_branch(
                     "Win",
                     "branch-1",
@@ -392,11 +396,102 @@ class RolloverBranchTests(unittest.TestCase):
             self.assertIn("branch-1", content)
             self.assertIn("已定方案", content)
             rename.assert_called_once_with("branch-1", "长支线 A")
+            close_mock.assert_called_once_with("branch-1", None)
+            self.assertEqual(
+                res["old_chat_close"],
+                {"ok": True, "source": "sidecar_pr67731", "result": {"ok": True}},
+            )
             self.assertEqual(continue_calls[0][0], "Win")
             self.assertEqual(continue_calls[0][1], "branch-1")
             self.assertEqual(continue_calls[0][2], "长支线 A")
             self.assertTrue(res["branch_rollover"])
             self.assertEqual(res["archive_title"], "归档·长支线 A（12-22）")
+
+    def test_rollover_branch_keep_old_open_skips_chat_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "bots"
+            bot_dir = root / "win-bot"
+            bot_dir.mkdir(parents=True)
+            (bot_dir / "bot.json").write_text(json.dumps({"name": "Win"}), encoding="utf-8")
+
+            def fake_continue(bot, session_id, title, summary_path, *, workspace="active", config_path=None):
+                return {"launched": True, "sessionId": "new-branch-1"}
+
+            with mock.patch.object(
+                rollover_analysis,
+                "rename_branch_chat_archive",
+                return_value={"ok": True, "title": "归档·长支线 A（12-22）"},
+            ), mock.patch.object(rollover_analysis, "close_archived_chat") as close_mock:
+                res = rollover_analysis.rollover_branch(
+                    "Win",
+                    "branch-1",
+                    "- 已定方案",
+                    title="长支线 A",
+                    bot_root=root,
+                    continue_fn=fake_continue,
+                    keep_old_open=True,
+                )
+            close_mock.assert_not_called()
+            self.assertEqual(res["old_chat_close"], {"ok": False, "skipped": "keep_old_open"})
+
+    def _run_main(self, extra=()):
+        cfg = copy.deepcopy(quota_router.load_config())
+        cfg["analysis_chats"] = {}
+        events = []
+
+        def fake_continue(bot, session_id, title, summary_path, *, workspace="active", config_path=None):
+            events.append("continue")
+            return {"launched": True, "sessionId": "new-branch-1"}
+
+        def fake_close(session_id, config=None):
+            events.append("close")
+            return {"ok": True, "source": "sidecar_pr67731", "result": {"ok": True}}
+
+        with mock.patch.object(rollover_analysis, "load_config", return_value=cfg), \
+             mock.patch.object(
+                 rollover_analysis, "archive_branch_summary_to_bot_memory", return_value="memory/b.md"
+             ), \
+             mock.patch.object(
+                 rollover_analysis,
+                 "rename_branch_chat_archive",
+                 return_value={"ok": True, "title": "归档·长支线 A（12-22）"},
+             ), \
+             mock.patch.object(rollover_analysis, "continue_branch_new_chat", side_effect=fake_continue), \
+             mock.patch.object(rollover_analysis, "close_archived_chat", side_effect=fake_close) as close_mock, \
+             mock.patch(
+                 "sys.argv",
+                 [
+                     "rollover_analysis.py",
+                     "rollover-branch",
+                     "--bot",
+                     "Win",
+                     "--session",
+                     "branch-1",
+                     "--summary",
+                     "支线续接摘要",
+                     "--title",
+                     "长支线 A",
+                     *extra,
+                 ],
+             ), \
+             mock.patch("builtins.print") as m_print:
+            rc = rollover_analysis.main()
+        return rc, json.loads(m_print.call_args[0][0]), close_mock, events
+
+    def test_main_rollover_branch_closes_old_chat_after_continue(self):
+        rc, payload, close_mock, events = self._run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ["continue", "close"])
+        close_mock.assert_called_once()
+        self.assertEqual(close_mock.call_args[0][0], "branch-1")
+        self.assertEqual(payload["old_chat_close"]["ok"], True)
+
+    def test_main_rollover_branch_keep_old_open_flag_skips_close(self):
+        rc, payload, close_mock, events = self._run_main(("--keep-old-open",))
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ["continue"])
+        close_mock.assert_not_called()
+        self.assertEqual(payload["old_chat_close"], {"ok": False, "skipped": "keep_old_open"})
 
     def test_rollover_branch_requires_summary(self):
         with self.assertRaises(SystemExit):
@@ -616,7 +711,7 @@ class DshMbAgentGateTests(unittest.TestCase):
 class RebuildConserveEffortTests(unittest.TestCase):
     """Win 事项 433 方案 3：`rebuild` 换卷定档时 conserve 省流档把默认 high 自动降为 medium（绝不自动 xhigh）。"""
 
-    def _run_rebuild(self, tier):
+    def _run_rebuild(self, tier, extra=()):
         cfg = copy.deepcopy(quota_router.load_config())
         cfg["analysis_chats"] = {
             "Win": {
@@ -638,10 +733,105 @@ class RebuildConserveEffortTests(unittest.TestCase):
             "entries": [],
         }
         calls = []
+        events = []
         orca_bin = quota_router.resolve_orca_bin()
 
         def fake_run(cmd, **kwargs):
             calls.append(cmd)
+            if cmd[:3] == [orca_bin, "agent", "launch"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps({"ok": True, "result": {"outcome": {"sessionId": "new-l2"}}}),
+                    stderr="",
+                )
+            return mock.Mock(returncode=0, stdout=json.dumps({"ok": True}), stderr="")
+
+        def fake_update_record(*args, **kwargs):
+            events.append("config_written")
+
+        def fake_close(session_id, config=None):
+            events.append("close")
+            return {"ok": True, "source": "sidecar_pr67731", "result": {"ok": True}}
+
+        with mock.patch.object(rollover_analysis, "load_config", return_value=cfg), \
+             mock.patch.object(rollover_analysis, "run_collector", return_value=snap), \
+             mock.patch.object(rollover_analysis, "rename_old_analysis_chat", return_value={"ok": True}), \
+             mock.patch.object(
+                 rollover_analysis, "archive_summary_to_bot_memory", return_value="memory/x.md"
+             ), \
+             mock.patch.object(
+                 rollover_analysis, "update_analysis_chat_record", side_effect=fake_update_record
+             ), \
+             mock.patch.object(
+                 rollover_analysis, "close_archived_chat", side_effect=fake_close
+             ) as close_mock, \
+             mock.patch("subprocess.run", side_effect=fake_run), \
+             mock.patch(
+                 "sys.argv",
+                 ["rollover_analysis.py", "rebuild", "--bot", "Win", "--summary", "换卷摘要", *extra],
+             ), \
+             mock.patch("builtins.print") as m_print:
+            rc = rollover_analysis.main()
+        payload = json.loads(m_print.call_args[0][0])
+        return rc, payload, calls, close_mock, events
+
+    def test_rebuild_conserve_downgrades_high_to_medium(self):
+        rc, payload, calls, _close_mock, _events = self._run_rebuild("conserve")
+        self.assertEqual(rc, 0)
+        self.assertTrue(payload["rebuilt"])
+        launch = next(c for c in calls if c[:3] == [quota_router.resolve_orca_bin(), "agent", "launch"])
+        self.assertEqual(launch[launch.index("--effort") + 1], "medium")
+        self.assertEqual(payload["effort"], "medium")
+        self.assertTrue(payload["conserve_downgraded_effort"])
+        self.assertEqual(payload["effort_source"], "conserve_downgrade")
+
+    def test_rebuild_non_conserve_keeps_default_and_never_xhigh(self):
+        for tier in ("abundant", "normal", "sprint"):
+            rc, payload, calls, _close_mock, _events = self._run_rebuild(tier)
+            self.assertEqual(rc, 0)
+            launch = next(c for c in calls if c[:3] == [quota_router.resolve_orca_bin(), "agent", "launch"])
+            self.assertEqual(launch[launch.index("--effort") + 1], "high", f"tier={tier} 保持配置默认 high")
+            self.assertFalse(payload["conserve_downgraded_effort"])
+            self.assertNotEqual(payload["effort"], "xhigh")
+
+    def test_rebuild_auto_closes_old_chat_after_config_persisted(self):
+        rc, payload, _calls, close_mock, events = self._run_rebuild("normal")
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ["config_written", "close"], "先 rename/落盘 config.json，再关闭旧聊标签页")
+        close_mock.assert_called_once()
+        self.assertEqual(close_mock.call_args[0][0], "old-l2")
+        self.assertEqual(
+            payload["old_chat_close"],
+            {"ok": True, "source": "sidecar_pr67731", "result": {"ok": True}},
+        )
+
+    def test_rebuild_keep_old_open_flag_skips_chat_close(self):
+        rc, payload, _calls, close_mock, events = self._run_rebuild("normal", extra=("--keep-old-open",))
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ["config_written"])
+        close_mock.assert_not_called()
+        self.assertEqual(payload["old_chat_close"], {"ok": False, "skipped": "keep_old_open"})
+
+    def test_rebuild_close_failure_never_blocks_rollover(self):
+        cfg = copy.deepcopy(quota_router.load_config())
+        cfg["analysis_chats"] = {
+            "Win": {"session_id": "old-l2", "title": "0.🧭主控：分析与规划，Neon", "worktree": "current"}
+        }
+        snap = {
+            "routing": {
+                "decision": {
+                    "status": "ok",
+                    "provider": "gemini-neon",
+                    "account": "agy/neon-main",
+                    "remaining_percent": 20.0,
+                },
+                "dynamic_budget": {"gemini-neon": {"budget_tier": "normal"}},
+            },
+            "entries": [],
+        }
+        orca_bin = quota_router.resolve_orca_bin()
+
+        def fake_run(cmd, **kwargs):
             if cmd[:3] == [orca_bin, "agent", "launch"]:
                 return mock.Mock(
                     returncode=0,
@@ -657,31 +847,122 @@ class RebuildConserveEffortTests(unittest.TestCase):
                  rollover_analysis, "archive_summary_to_bot_memory", return_value="memory/x.md"
              ), \
              mock.patch.object(rollover_analysis, "update_analysis_chat_record"), \
+             mock.patch.object(
+                 rollover_analysis,
+                 "close_archived_chat",
+                 return_value={"ok": False, "skipped": None, "error": "sidecar crashed"},
+             ), \
              mock.patch("subprocess.run", side_effect=fake_run), \
              mock.patch("sys.argv", ["rollover_analysis.py", "rebuild", "--bot", "Win", "--summary", "换卷摘要"]), \
              mock.patch("builtins.print") as m_print:
             rc = rollover_analysis.main()
         payload = json.loads(m_print.call_args[0][0])
-        return rc, payload, calls
-
-    def test_rebuild_conserve_downgrades_high_to_medium(self):
-        rc, payload, calls = self._run_rebuild("conserve")
         self.assertEqual(rc, 0)
         self.assertTrue(payload["rebuilt"])
-        launch = next(c for c in calls if c[:3] == [quota_router.resolve_orca_bin(), "agent", "launch"])
-        self.assertEqual(launch[launch.index("--effort") + 1], "medium")
-        self.assertEqual(payload["effort"], "medium")
-        self.assertTrue(payload["conserve_downgraded_effort"])
-        self.assertEqual(payload["effort_source"], "conserve_downgrade")
+        self.assertEqual(payload["new_session"], "new-l2")
+        self.assertFalse(payload["old_chat_close"]["ok"])
+        self.assertIn("sidecar crashed", payload["old_chat_close"]["error"])
 
-    def test_rebuild_non_conserve_keeps_default_and_never_xhigh(self):
-        for tier in ("abundant", "normal", "sprint"):
-            rc, payload, calls = self._run_rebuild(tier)
-            self.assertEqual(rc, 0)
-            launch = next(c for c in calls if c[:3] == [quota_router.resolve_orca_bin(), "agent", "launch"])
-            self.assertEqual(launch[launch.index("--effort") + 1], "high", f"tier={tier} 保持配置默认 high")
-            self.assertFalse(payload["conserve_downgraded_effort"])
-            self.assertNotEqual(payload["effort"], "xhigh")
+
+class CloseArchivedChatTests(unittest.TestCase):
+    """旧聊改名归档后自动 `chat close`：旁路 CLI / 官方优先 / CLI 不可用平滑降级 / 报错不阻断换卷。"""
+
+    SIDECAR_INFO = {
+        "available": True,
+        "source": "sidecar_pr67731",
+        "command": ["node", "orca-pr67731.cjs"],
+        "sidecar_path": "orca-pr67731.cjs",
+    }
+
+    def _run(self, completed, *, official=False, cli_info=None):
+        ran = []
+
+        def fake_run(cmd, **kwargs):
+            ran.append(list(cmd))
+            if isinstance(completed, Exception):
+                raise completed
+            return completed
+
+        with mock.patch.object(
+            rollover_analysis, "_official_chat_close_supported", return_value=official
+        ), mock.patch.object(
+            rollover_analysis,
+            "resolve_chat_model_cli",
+            return_value=cli_info or self.SIDECAR_INFO,
+        ) as cli, mock.patch("subprocess.run", side_effect=fake_run):
+            res = rollover_analysis.close_archived_chat("old-l2", {})
+        return res, ran, cli
+
+    def test_sidecar_cli_closes_archived_chat(self):
+        res, ran, cli = self._run(mock.Mock(returncode=0, stdout=json.dumps({"ok": True}), stderr=""))
+        self.assertEqual(res, {"ok": True, "source": "sidecar_pr67731", "result": {"ok": True}})
+        self.assertEqual(
+            ran[0],
+            ["node", "orca-pr67731.cjs", "chat", "close", "--session", "old-l2", "--json"],
+        )
+        cli.assert_called_once()
+
+    def test_official_chat_close_used_first_when_supported(self):
+        res, ran, cli = self._run(
+            mock.Mock(returncode=0, stdout=json.dumps({"ok": True}), stderr=""), official=True
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["source"], "official")
+        self.assertEqual(
+            ran[0],
+            [quota_router.resolve_orca_bin(), "chat", "close", "--session", "old-l2", "--json"],
+        )
+        cli.assert_not_called()
+
+    def test_cli_unavailable_degrades_smoothly(self):
+        res, ran, _cli = self._run(
+            mock.Mock(returncode=0, stdout="{}", stderr=""),
+            cli_info={
+                "available": False,
+                "source": "unavailable",
+                "command": [],
+                "reason": "official_cli_lacks_chat_model_and_sidecar_missing",
+            },
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["skipped"], "cli_unavailable")
+        self.assertIn("sidecar_missing", res["error"])
+        self.assertEqual(ran, [])
+
+    def test_nonzero_exit_returns_error_instead_of_raising(self):
+        res, _ran, _cli = self._run(mock.Mock(returncode=2, stdout="", stderr="rpc boom"))
+        self.assertFalse(res["ok"])
+        self.assertIsNone(res["skipped"])
+        self.assertIn("rpc boom", res["error"])
+
+    def test_subprocess_exception_is_swallowed(self):
+        res, _ran, _cli = self._run(RuntimeError("node missing"))
+        self.assertFalse(res["ok"])
+        self.assertIn("node missing", res["error"])
+
+    def test_cli_reported_failure_is_not_ok(self):
+        res, _ran, _cli = self._run(
+            mock.Mock(
+                returncode=0,
+                stdout=json.dumps({"ok": False, "error": "session_not_found"}),
+                stderr="",
+            )
+        )
+        self.assertFalse(res["ok"])
+        self.assertIn("session_not_found", res["error"])
+
+    def test_missing_session_id_is_skipped(self):
+        res = rollover_analysis.close_archived_chat("")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["skipped"], "no_session")
+
+    def test_official_probe_detects_chat_close_support(self):
+        supported = mock.Mock(returncode=0, stdout="Usage: orca chat close --session <id>", stderr="")
+        with mock.patch("subprocess.run", return_value=supported):
+            self.assertTrue(rollover_analysis._official_chat_close_supported())
+        unsupported = mock.Mock(returncode=1, stdout="Unknown command: chat close", stderr="")
+        with mock.patch("subprocess.run", return_value=unsupported):
+            self.assertFalse(rollover_analysis._official_chat_close_supported())
 
 
 if __name__ == "__main__":

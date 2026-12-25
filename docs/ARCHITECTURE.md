@@ -112,8 +112,8 @@ Step 4 · 均不可用
 | 角色 | 判定 | warn / max | auto 行为 |
 | :--- | :--- | :--- | :--- |
 | `Home` | 主聊天 | `60` 条 / `8 万字` → `100` 条 / `14 万字` | 超线空闲 → 向该 Bot Home 发换卷 nudge（自落盘 `memory/handover-YYYY-MM-DD.md` 并把路径与核心未完事项置顶写入 `MEMORY.md`，再自跑 `orca bot new-chat --json`）；**仅当 Home 自身 `agent == dsh` 时才看 `5MB` 的 `dsh_mb` 触发**（`antigravity`/`codex` 永不触发，且自动排除同目录 worker 会话 jsonl） |
-| `0.🧭主控` | 固定第二层 | `30` 条 / `4.5 万字` → `40` 条 / `6 万字` | 超线空闲 → nudge 该 Bot Home 后跑 `rollover_analysis.py rebuild`（新建 `0.🧭主控` → 旧聊改名 `归档·分析与规划（MM-DD）` → 摘要归档 `memory/` 并喂入新聊 → 原子更新 `config.json`） |
-| `branch` | 非自动化普通支线 | `60` 条 / `8 万字` → `100` 条 / `14 万字` | 超线空闲 → 向该 Bot Home 发支线 nudge，由该 Bot 整理摘要后跑 `rollover-branch`（摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、原聊改名 `归档·<原标题>（MM-DD）`、`continue_branch.py --mode new-branch` 同名新开并喂摘要） |
+| `0.🧭主控` | 固定第二层 | `30` 条 / `4.5 万字` → `40` 条 / `6 万字` | 超线空闲 → nudge 该 Bot Home 后跑 `rollover_analysis.py rebuild`（新建 `0.🧭主控` → 旧聊改名 `归档·分析与规划（MM-DD）` → 摘要归档 `memory/` 并喂入新聊 → 原子更新 `config.json` → 自动 `chat close` 从侧边栏收起旧标签页、完整保留历史，`--keep-old-open` 跳过） |
+| `branch` | 非自动化普通支线 | `60` 条 / `8 万字` → `100` 条 / `14 万字` | 超线空闲 → 向该 Bot Home 发支线 nudge，由该 Bot 整理摘要后跑 `rollover-branch`（摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、原聊改名 `归档·<原标题>（MM-DD）`、`continue_branch.py --mode new-branch` 同名新开并喂摘要 → 自动 `chat close` 收起旧标签页、完整保留历史，`--keep-old-open` 跳过） |
 | `automation_bound` | `orca automations list --json` 绑定固定 chat/session 的自动化子聊 | `80` 条 / `12 万字` → `120` 条 / `18 万字` | **只输出 `action: warn_automation_migrate`，绝不自动新建换卷（防断绑）**，超硬线进 `Needs you` 提醒人工原子迁绑 |
 
 - **插件后台**：`worker.mjs` 每 2h 0-Token 跑 `rollover_analysis.py auto`（超时 180s）。无终端句柄的独立进程按候选链自动补 `--from`：`config.auto_rollover.sender_run_id`（`run:<id>`，durable 且业务 Bot 可回执）→ `orca_session_id:<Router Home chat>`（Orca 当前拒收 `session_caller_chat_not_declarable`，自动跳过）→ `bot:<sender_bot>` 兜底，有 session env 时不传。
