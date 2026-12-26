@@ -246,25 +246,49 @@
       }
       .reset-list { display: grid; gap: 6px; margin-top: 8px; }
       .reset-row {
-        padding: 7px 9px;
+        padding: 8px 10px;
         background: var(--panel-2);
         border: 1px solid #1d3139;
-        border-radius: 5px;
+        border-radius: 6px;
         display: grid;
-        gap: 4px;
+        gap: 3px;
       }
       .reset-row-head {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        gap: 6px;
+        gap: 8px;
         flex-wrap: wrap;
       }
+      .reset-time-hero {
+        font: 700 15.5px/1.25 Consolas, "Cascadia Mono", "Segoe UI", system-ui, sans-serif;
+        color: var(--cyan);
+        letter-spacing: 0.01em;
+      }
+      .reset-time-hero.upcoming { color: var(--amber); }
+      .reset-time-hero.done { color: var(--green); }
+      .reset-time-hero.past { color: #b8c9cd; }
+      .weekly-cd-badge {
+        font: 700 11.5px/1.2 Consolas, "Cascadia Mono", monospace;
+        color: var(--cyan);
+        border-color: #276473;
+        background: rgba(23, 61, 70, 0.55);
+        padding: 4px 8px;
+      }
       .reset-summary {
-        color: var(--text);
-        font-size: 11.5px;
-        line-height: 1.4;
+        color: var(--muted);
+        font-size: 11px;
+        line-height: 1.35;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
         overflow-wrap: anywhere;
+      }
+      .reset-badge-compact {
+        padding: 2px 6px;
+        font-size: 10px;
+        flex-shrink: 0;
       }
       .policy-list {
         margin: 6px 0 0;
@@ -478,23 +502,8 @@
     <div id="paneResets" class="page-pane" style="display:none;">
       <section class="card hero">
         <div class="card-head">
-          <span class="section-label">核心切换逻辑与套餐升配说明</span>
-          <span class="badge ok">0 TOKEN</span>
-        </div>
-        <div style="font-size:12px; font-weight:600; color:var(--text);">
-          主要按 <strong>实时剩余额度 × 距重置剩余时间 + Muse 是否预告/完成重置</strong> 驱动切换；常规保续航，临近重置高余量或精确直接重置冲刺，重置后自动回落常规主力。
-        </div>
-        <ul class="policy-list">
-          <li><strong>套餐三档矩阵</strong>：<code>20x</code> 豪横档（直接重置冲刺或重置前 ≤36h 且周余 ≥40% / 5h ≥20%）可全量升配 <code>Astra 6.3 / Carbon</code>；<code>5x</code> 中等档（≤24h / ≥50% / ≥25%）按时间与重活择优切换；<code>standard</code> 普通档（GPT <code>Plus/Free</code>、Gemini <code>Consumer/2x</code>）两路一律禁升顶配（只走 <code>Sol 6.2 / Neon</code>）。</li>
-          <li><strong>Muse 4 类信号处置</strong>：<code>⚡ 精确直接重置</code> → 提前重置时间并冲刺；<code>⚠ 无精确时间直接重置</code> → 推 <code>Needs you</code> 请主人拍板；<code>🎫 重置卡</code> → 忽略（靠周余突增 ≥15% 自动识别解冷却）；<code>❓ 可能重置</code> → 按原计划不冲刺。</li>
-          <li><strong>协作板闭环</strong>：收到 Muse 重置后，自动完成 <code>reset_signals.py ingest</code> → <code>collect_quota.py</code>（刷新插件实时快照）→ 按需 <code>auto_patrol_rescue.py execute</code>，并回执协作板（经 Hub 转 <code>codex-gemini-reset-forward</code>）。</li>
-        </ul>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
           <span class="section-label">GPT 最近 5 次重置记录（含预告 + 实时倒计时）</span>
-          <span id="gptWeeklyCountdown" class="badge cyan">常规周重置：—</span>
+          <span id="gptWeeklyCountdown" class="badge weekly-cd-badge">常规周重置：—</span>
         </div>
         <div id="gptResetList" class="reset-list">
           <div class="muted">暂无 GPT 重置记录</div>
@@ -504,11 +513,25 @@
       <section class="card">
         <div class="card-head">
           <span class="section-label">Gemini 最近 5 次重置记录（含预告 + 实时倒计时）</span>
-          <span id="geminiWeeklyCountdown" class="badge cyan">常规周重置：—</span>
+          <span id="geminiWeeklyCountdown" class="badge weekly-cd-badge">常规周重置：—</span>
         </div>
         <div id="geminiResetList" class="reset-list">
           <div class="muted">暂无 Gemini 重置记录</div>
         </div>
+      </section>
+
+      <section class="card">
+        <details>
+          <summary>核心切换逻辑与套餐升配说明</summary>
+          <div style="font-size:11.5px; font-weight:600; color:var(--text); margin-top:8px;">
+            主要按 <strong>实时剩余额度 × 距重置剩余时间 + Muse 是否预告/完成重置</strong> 驱动切换；常规保续航，临近重置高余量或精确直接重置冲刺，重置后自动回落常规主力。
+          </div>
+          <ul class="policy-list">
+            <li><strong>套餐三档矩阵</strong>：<code>20x</code> 豪横档（直接重置冲刺或重置前 ≤36h 且周余 ≥40% / 5h ≥20%）可全量升配 <code>Astra 6.3 / Carbon</code>；<code>5x</code> 中等档（≤24h / ≥50% / ≥25%）按时间与重活择优切换；<code>standard</code> 普通档（GPT <code>Plus/Free</code>、Gemini <code>Consumer/2x</code>）两路一律禁升顶配（只走 <code>Sol 6.2 / Neon</code>）。</li>
+            <li><strong>Muse 4 类信号处置</strong>：<code>⚡ 精确直接重置</code> → 提前重置时间并冲刺；<code>⚠ 无精确时间直接重置</code> → 推 <code>Needs you</code> 请主人拍板；<code>🎫 重置卡</code> → 忽略（靠周余突增 ≥15% 自动识别解冷却）；<code>❓ 可能重置</code> → 按原计划不冲刺。</li>
+            <li><strong>协作板闭环</strong>：收到 Muse 重置后，自动完成 <code>reset_signals.py ingest</code> → <code>collect_quota.py</code>（刷新插件实时快照）→ 按需 <code>auto_patrol_rescue.py execute</code>，并回执协作板（经 Hub 转 <code>codex-gemini-reset-forward</code>）。</li>
+          </ul>
+        </details>
       </section>
     </div>
 
@@ -584,20 +607,24 @@
         for (const rec of rows) {
           const badge = resetSignalBadge(rec)
           const isCompleted = rec.certainty === 'completed' || rec.action === 'refresh_now'
+          const hasFuture = Boolean(rec.reset_at) && Date.parse(rec.reset_at) > nowMs
+          const heroCls = isCompleted ? 'done' : (hasFuture ? 'upcoming' : 'past')
           const cdText = isCompleted
             ? '已落地'
-            : (rec.reset_at ? (Date.parse(rec.reset_at) > nowMs ? `倒计时 ${formatCountdown(rec.reset_at, nowMs).replace(/^还有\s*/, '')}` : '已过窗口') : '无精确时间')
+            : (rec.reset_at ? (hasFuture ? `倒计时 ${formatCountdown(rec.reset_at, nowMs).replace(/^还有\s*/, '')}` : '已过窗口') : '无精确时间')
           const row = document.createElement('div')
           row.className = 'reset-row'
           const head = document.createElement('div')
           head.className = 'reset-row-head'
           head.innerHTML = `
-            <span class="badge ${badge.cls}">${badge.text}</span>
-            <span class="muted" data-reset-at="${rec.reset_at || ''}" data-reset-done="${isCompleted ? '1' : '0'}">${formatBeijingTime(rec.reset_at || rec.updated_at)} · <strong class="cd-val">${cdText}</strong></span>
+            <span class="reset-time-hero ${heroCls}" data-reset-at="${rec.reset_at || ''}" data-reset-done="${isCompleted ? '1' : '0'}">${formatBeijingTime(rec.reset_at || rec.updated_at)} · <span class="cd-val">${cdText}</span></span>
+            <span class="badge reset-badge-compact ${badge.cls}">${badge.text}</span>
           `
+          const fullSummary = String(rec.summary || rec.event_id || '无摘要')
           const summary = document.createElement('div')
           summary.className = 'reset-summary'
-          summary.textContent = String(rec.summary || rec.event_id || '无摘要').slice(0, 140)
+          summary.title = fullSummary
+          summary.textContent = fullSummary
           row.appendChild(head)
           row.appendChild(summary)
           host.appendChild(row)
