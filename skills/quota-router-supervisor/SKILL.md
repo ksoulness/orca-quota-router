@@ -12,7 +12,7 @@ description: 监督所有 Orca Bot 的 v3.1 三层额度路由、二维动态底
 - **第一层（主聊天 · 由本机 `config.json -> diy.layers.router` 决定，兼容 `dsh` 与 `codex` 两类宿主）**：唯一入口与切模型/换卷控制权；极简问答直接答，明确机械小活直接派 `[工作者]`，复杂分析路由给固定第二层。
 - **第二层（每 Bot 固定 1 条 `0.🧭主控：分析与规划，Neon/Sol`）**：只分析规划与拍板派第三层 `[工作者]`，**严禁亲自干活**，不自行切模型。
 - **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；**第三层双主力 = `wb2api`（常规 DeepSeek Flash `low`） + AGY 充裕/临近重置时的 `AGY Helium`（质量优先）**；**`free` 组仅用于简单/机械工作（`complexity=low`）与双枯竭兜底，绝不拿 `free` 硬顶复杂活**（`group/lite` 已永久退役）。全服所有 Bot 默认走 `--choice auto --complexity low|medium|high`（`medium`/`high` 在 Gemini Neon 常规充裕（周余 `>=30%` 且 5h `>=10%`）或**重置前自然冲刺窗口（距周重置 `<=48h` 且周余 `>=15%` 且 5h `>=10%`）**时优先分流 AGY `helium`，`redirect_dsh_to_helium=true` 时还会拦截未加 `--strict-choice` 的 `--choice dsh` 重定向至 `helium`；所有 agent 的 `effort` 由 `normalize_effort_for_agent` 自动规范化）；**严禁绕开脚本直接裸调 `orca orchestration worker-start`**；显式 `--choice dsh|free|helium` 可用；单工人精简步数防长上下文滚雪球（超 80 步拆分阶段汇报）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
-- **多机自适应探测**：新电脑或 `codex`-only 宿主运行 `python <QUOTA_ROUTER_DIR>\configure_router.py detect-env`（默认只读；加 `--apply` 仅安全补齐 `execution_routing` 与 L3 `free`/`helium`/合法 `effort`，绝不改动已配 L1 `router` 与 `analysis_chats`）。
+- **多机自适应探测**：新电脑或 `codex`-only 宿主运行 `python <QUOTA_ROUTER_DIR>\configure_router.py detect-env`（默认只读；加 `--apply` 仅安全补齐 `execution_routing` 与 L3 `free`/`helium`/合法 `effort`，绝不改动已配 L1 `router`、`analysis_chats` 或 `sol.quota_source`）。开源默认 `sol.quota_source = "orca"`（零 SSH 直读 Orca 原生 Codex 额度）；检测到 Magpie 网关时 `detect-env` 仅通过 `magpie_suggestion` 建议是否切换为 `"magpie"`（支持本机 `local_command` 或远端 `ssh_host`）。
 - **三层豁免 Bot**（`config.json -> three_layer_exempt_bots`）：**`Router` 与 `Hub`** 不建 `0.🧭主控`，保持单主聊轻架构（Router 另挂专用巡查子聊 `1.🛡️ 全服额度与模型自动巡查救援（每30m）`）。
 - **全聊天分级作用域**：三层分流限制**仅约束各业务 Bot 的 `主聊天（Home）` 与 `0.🧭主控`**；老大在任意 Bot 下手动新建的独立特殊聊天**豁免三层干活限制**（可直接按老大要求在该聊天内干活，仍保留 Router 30m 撞限/无额度自动原地切模型兜底），但**不再豁免全服换卷**：非自动化的普通支线聊天超过 `80` 条 / `11 万字` 高安全线时纳入全服换卷提醒并续接（`rollover-branch`）防卡死；**绑定了定时自动化的固定子聊只告警不盲换**（超 `120` 条 / `18 万字` 提醒人工原子迁绑）。
 - **机械任务免费降本规范**：机械重复巡检/盘点走「确定性脚本 + 短 SKILL + Orca 原生 `--precheck`（0 Token 跳过）+ 本机 `config.json` 配置的 `free` 通道（`group/lite` 已永久退役）」；具体模型 ID 前缀以本机 `config.json -> diy.layers` 为准（按宿主自适应，不硬编码单一网关前缀）。
@@ -77,7 +77,7 @@ python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <Bot名> --summary-
   | --- | --- | --- |
   | `20x` | GPT `20x Pro` / Gemini `20x` | 精确直接重置冲刺或重置前 `<=36h` 且周余 `>=40%`（`5h >=20%`），可全量升配 `Astra 6.3` / `Carbon` |
   | `5x` | GPT `5x Pro` / Gemini `5x Ultra` | 更严门槛（`<=24h` / 周余 `>=50%` / `5h >=25%`），标 `selective_by_time`（按时间与重活择优切换，非全量常驻） |
-  | `standard` | GPT `plus`/`free`；Gemini `consumer`/`2x`/`1x`/`free`/空（如 `js` 机） | `allow_upgrade: false`，两路一律禁升 `Astra 6.3` / `Carbon`（GPT 冲刺只保持 `Sol 6.2`，Gemini 保持 `Neon`） |
+  | `standard` | GPT `plus`/`free`；Gemini `consumer`/`2x`/`1x`/`free`/空（如普通档工作机） | `allow_upgrade: false`，两路一律禁升 `Astra 6.3` / `Carbon`（GPT 冲刺只保持 `Sol 6.2`，Gemini 保持 `Neon`） |
 
 ## 5. Muse 重置通知 4 条策略（`reset_signals.py`）
 
@@ -118,7 +118,7 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 
 - **插件后台**：`worker.mjs` 每 2h 0-Token 跑 `rollover_analysis.py auto`（超时 180s）；无终端句柄的独立进程按候选链自动补 `--from`：`config.auto_rollover.sender_run_id`（`run:<id>`，durable 且业务 Bot 可回执）→ `orca_session_id:<Router Home chat>`（Orca 当前拒收 `session_caller_chat_not_declarable`，自动跳过）→ `bot:<sender_bot>` 兜底，有 session env 时不传；`out/rollover-levels-cache.json` 按 `lastActivityAt` 复用未变聊天，冷跑约 33s / 热跑约 3s。
 - **关闭 / 批量关闭聊天标签页 SOP（旁路 CLI 与验收口径）**：
-  - 官方 `orca` 无 `chat close`；一律走旁路 CLI `node F:\User\OrcaBuild\pr67731-cli\out\orca-pr67731.cjs chat close --session <orcaSessionId> --json`（或复用 `rollover_analysis.py -> close_archived_chat`）收起标签页并完整保留历史。
+  - 官方 `orca` 无 `chat close`；一律走旁路 CLI `node <SIDECAR_CLI_PATH> chat close --session <orcaSessionId> --json`（或复用 `rollover_analysis.py -> close_archived_chat`）收起标签页并完整保留历史。
   - **验收口径**：以 `orca agent list --json` 中该 session 消失为准，**不看 `orca bot chats` 的 `closed` 字段**（其仍为 `false`）。
   - **批量关闭四道过滤**：必须跳过 `home`、现役 `analysis_chats`（`0.🧭主控`）、`working`、以及绑有 `enabled: true` 自动化的聊天（会被 Orca 保活，须先停用或迁绑）；群席位/固定日巡/活跃专聊不动。
   - **群席位消息限制**：Home 不是群成员，Orca 拒绝从 Home 直接发消息到群席位会话。

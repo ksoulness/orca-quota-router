@@ -287,6 +287,75 @@ def _extract_agy_groups(payload: Any) -> list[dict[str, Any]]:
     return []
 
 
+def resolve_sol_quota_source(config: dict[str, Any] | None) -> str:
+    """解析 GPT/Codex 额度源：`orca`（默认开源零 SSH）或 `magpie`（本机/远端网关池）。"""
+    sol_cfg = (config or {}).get("sol") if isinstance((config or {}).get("sol"), dict) else {}
+    raw = str(sol_cfg.get("quota_source") or "").strip().lower()
+    if raw == "orca":
+        return "orca"
+    if raw == "magpie":
+        return "magpie"
+    # "auto" 或未显式配置：向后兼容老配置
+    local_command = sol_cfg.get("local_command")
+    has_local = isinstance(local_command, list) and bool(local_command)
+    ssh_host = str(sol_cfg.get("ssh_host") or "").strip()
+    has_ssh = bool(ssh_host) and ssh_host.lower() != "your-magpie-host"
+    return "magpie" if (has_local or has_ssh) else "orca"
+
+
+def parse_orca_codex_quota(
+    orca_payload: Any,
+    config: dict[str, Any] | None = None,
+    *,
+    read_at: str | None = None,
+) -> list[dict[str, Any]]:
+    """从 `orca account list --json` 的 `result.rateLimits.codex` 解析脱敏 GPT/Codex 额度条目。
+
+    严禁读取、打印或存储任何 email / Token / Cookie；账号标识固定为 `"orca-codex"`。
+    """
+    if not isinstance(orca_payload, dict):
+        return []
+    result = orca_payload.get("result") if isinstance(orca_payload.get("result"), dict) else orca_payload
+    rate_limits = result.get("rateLimits") if isinstance(result, dict) else None
+    codex_rl = rate_limits.get("codex") if isinstance(rate_limits, dict) else None
+    if not isinstance(codex_rl, dict):
+        return []
+    if str(codex_rl.get("status") or "").strip().lower() != "ok":
+        return []
+
+    sol_cfg = (config or {}).get("sol") if isinstance((config or {}).get("sol"), dict) else {}
+    provider = str(sol_cfg.get("provider") or "gpt-sol")
+    model = str(sol_cfg.get("model") or "GPT/Codex Sol")
+    plan = str(codex_rl.get("planType") or "").strip().lower() or "unknown"
+    ts = read_at or utc_now_iso()
+
+    out: list[dict[str, Any]] = []
+    for raw_key, window_name in (("weekly", WINDOW_WEEKLY), ("session", WINDOW_5H)):
+        bucket = codex_rl.get(raw_key)
+        if not isinstance(bucket, dict):
+            continue
+        reading = _bucket_reading(bucket.get("usedPercent"), bucket.get("resetsAt"), bucket.get("windowMinutes"))
+        if reading is None:
+            continue
+        out.append(
+            make_entry(
+                provider=provider,
+                account="orca-codex",
+                model=model,
+                window=window_name,
+                remaining_percent=reading["remaining_percent"],
+                reset_at=reading["reset_at"],
+                status="ok",
+                read_at=ts,
+                source="orca account list --json",
+                plan=plan,
+                active=True,
+                window_minutes=reading.get("window_minutes"),
+            )
+        )
+    return out
+
+
 def parse_agy_usage(payload: Any) -> list[dict[str, Any]]:
     """只取 "Gemini Models" 组的 gemini-5h / gemini-weekly 两个桶。
 

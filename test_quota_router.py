@@ -83,6 +83,42 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(both_bad["decision"]["status"], "owner_decision_required")
         self.assertEqual(both_bad["owner_recommendations"]["schedule_recommendation"]["run_at"], "2026-12-21T06:00:00Z")
 
+    def test_parse_orca_codex_quota_sanitized_no_email(self):
+        payload = {
+            "ok": True,
+            "result": {
+                "accounts": [{"email": "sample-owner@example.com"}],
+                "rateLimits": {
+                    "codex": {
+                        "provider": "codex",
+                        "session": {"usedPercent": 10, "windowMinutes": 300, "resetsAt": 1798264786000},
+                        "weekly": {"usedPercent": 1, "windowMinutes": 10080, "resetsAt": 1798851586000},
+                        "planType": "plus",
+                        "status": "ok",
+                    }
+                },
+            },
+        }
+        cfg = {"sol": {"provider": "gpt-sol", "model": "GPT/Codex Sol"}}
+        entries = quota_router.parse_orca_codex_quota(payload, cfg, read_at="2026-12-26T05:00:00Z")
+        self.assertEqual(len(entries), 2)
+        by_w = {e["window"]: e for e in entries}
+        self.assertEqual(by_w["weekly"]["remaining_percent"], 99.0)
+        self.assertEqual(by_w["5h"]["remaining_percent"], 90.0)
+        self.assertEqual(by_w["weekly"]["plan"], "plus")
+        self.assertEqual(by_w["weekly"]["account"], "orca-codex")
+        self.assertTrue(by_w["weekly"]["reset_at"].endswith("Z"))
+        self.assertNotIn("sample-owner", json.dumps(entries))
+        self.assertNotIn("example.com", json.dumps(entries))
+
+    def test_resolve_sol_quota_source_modes(self):
+        self.assertEqual(quota_router.resolve_sol_quota_source({"sol": {"quota_source": "orca", "ssh_host": "host"}}), "orca")
+        self.assertEqual(quota_router.resolve_sol_quota_source({"sol": {"quota_source": "magpie", "ssh_host": ""}}), "magpie")
+        self.assertEqual(quota_router.resolve_sol_quota_source({"sol": {"quota_source": "auto", "ssh_host": ""}}), "orca")
+        self.assertEqual(quota_router.resolve_sol_quota_source({"sol": {"quota_source": "auto", "ssh_host": "your-magpie-host"}}), "orca")
+        self.assertEqual(quota_router.resolve_sol_quota_source({"sol": {"quota_source": "auto", "ssh_host": "gateway"}}), "magpie")
+        self.assertEqual(quota_router.resolve_sol_quota_source({"sol": {"quota_source": "auto", "local_command": ["magpie", "quota", "--json"]}}), "magpie")
+
     def test_main_at_ten_switches_to_sol_even_if_retired_account_has_quota(self):
         result = self.decide([neon("main", "weekly", 10), neon("sub", "weekly", 100), neon("sub", "5h", 100), sol(remaining=46)])
         self.assertEqual(result["decision"]["account"], "codex/pro")
@@ -105,7 +141,14 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(result["decision"]["status"], "owner_decision_required")
 
     def test_plus_is_never_selected(self):
-        result = self.decide([neon("main", "weekly", 9), sol("plus", "weekly", 100, account="codex/plus")])
+        pro_cfg = json.loads(json.dumps(CONFIG))
+        pro_cfg["routing_policy"]["sol_allowed_plans"] = ["pro"]
+        pro_cfg["routing_policy"]["plus_disabled"] = True
+        result = quota_router.decide_route(
+            [neon("main", "weekly", 9), sol("plus", "weekly", 100, account="codex/plus")],
+            pro_cfg,
+            now="2026-12-21T04:50:00Z",
+        )
         self.assertEqual(result["decision"]["status"], "owner_decision_required")
         self.assertEqual(result["sol_candidates"][0]["reason"], "plan_disabled")
 
@@ -452,12 +495,16 @@ class QuotaSurgeTests(unittest.TestCase):
             (Path(tmp) / "last-quota-snapshot.json").write_text(
                 json.dumps(snapshot, ensure_ascii=False), encoding="utf-8"
             )
-            first = collect_quota.collect(CONFIG, offline_dir=str(FIXTURES), state_dir=tmp)
+            pro_cfg = json.loads(json.dumps(CONFIG))
+            pro_cfg["routing_policy"]["sol_allowed_plans"] = ["pro"]
+            pro_cfg["routing_policy"]["plus_disabled"] = True
+            pro_cfg["sol"]["enabled_plans"] = ["pro"]
+            first = collect_quota.collect(pro_cfg, offline_dir=str(FIXTURES), state_dir=tmp)
             surges = {s["provider"]: s for s in first["quota_surges"]}
             self.assertIn("gpt-sol", surges)  # fixture 51% - 10% = 41%
             self.assertAlmostEqual(surges["gpt-sol"]["delta_percent"], 41.0, places=1)
             # 快照已更新 -> 第二次采集不再报突增
-            second = collect_quota.collect(CONFIG, offline_dir=str(FIXTURES), state_dir=tmp)
+            second = collect_quota.collect(pro_cfg, offline_dir=str(FIXTURES), state_dir=tmp)
             self.assertEqual(second["quota_surges"], [])
 
     def test_collect_reads_reset_signals_store_for_routing(self):
@@ -723,7 +770,7 @@ class Wb2apiSummaryTests(unittest.TestCase):
                 "ssh_host": "linux",
                 "ssh_connect_timeout_seconds": 8,
                 "config_path": "/opt/x/conf/config.json",
-                "overview_url": "http://127.0.0.1:17863/panel/api/overview",
+                "overview_url": "http://127.0.0.1:7863/panel/api/overview",
             },
         )
         self.assertEqual(argv[0], "ssh.exe")
@@ -744,7 +791,10 @@ class DynamicBudgetGptHoursTests(unittest.TestCase):
             neon("main", "5h", 50, reset_at="2026-12-27T01:00:00Z"),
             sol("pro", "weekly", 7, reset_at="2026-12-27T01:00:00Z"),
         ]
-        result = quota_router.decide_route(entries, CONFIG, now="2026-12-22T17:00:00Z")
+        pro_cfg = json.loads(json.dumps(CONFIG))
+        pro_cfg["routing_policy"]["sol_allowed_plans"] = ["pro"]
+        pro_cfg["routing_policy"]["plus_disabled"] = True
+        result = quota_router.decide_route(entries, pro_cfg, now="2026-12-22T17:00:00Z")
         self.assertEqual(result["decision"]["provider"], "gemini-neon")
         gpt = result["dynamic_budget"]["gpt-sol"]
         self.assertIsNotNone(gpt["hours_to_reset"], "GPT 距重置不能再是空（面板显示 —）")
@@ -760,7 +810,10 @@ class DynamicBudgetGptHoursTests(unittest.TestCase):
             sol("plus", "weekly", 35, account="codex/plus-disabled", reset_at="2026-12-23T01:00:00Z"),
             sol("free", "weekly", 100, account="codex/free-disabled", reset_at="2026-12-23T01:00:00Z"),
         ]
-        result = quota_router.decide_route(entries, CONFIG, now="2026-12-22T17:00:00Z")
+        pro_cfg = json.loads(json.dumps(CONFIG))
+        pro_cfg["routing_policy"]["sol_allowed_plans"] = ["pro"]
+        pro_cfg["routing_policy"]["plus_disabled"] = True
+        result = quota_router.decide_route(entries, pro_cfg, now="2026-12-22T17:00:00Z")
         self.assertEqual(result["decision"]["provider"], "gemini-neon")
         gpt = result["dynamic_budget"]["gpt-sol"]
         self.assertEqual(gpt["account"], "codex/pro-a", "只能选 allowed_plans 里的 pro 账号")
@@ -911,6 +964,8 @@ class SshResilienceTests(unittest.TestCase):
 
     def test_magpie_ssh_failure_surfaces_sanitized_error_without_breaking_collect(self):
         cfg = json.loads(json.dumps(CONFIG))
+        cfg.setdefault("sol", {})["quota_source"] = "magpie"
+        cfg["sol"]["ssh_host"] = "gateway"
         cfg["wb2api"] = {"enabled": False}
         calls = []
 
@@ -1122,6 +1177,11 @@ class LastKnownCacheTests(unittest.TestCase):
 
     def _cfg(self, wb2api_enabled=False):
         cfg = json.loads(json.dumps(CONFIG))
+        cfg["routing_policy"]["sol_allowed_plans"] = ["pro"]
+        cfg["routing_policy"]["plus_disabled"] = True
+        cfg.setdefault("sol", {})["quota_source"] = "magpie"
+        cfg["sol"]["enabled_plans"] = ["pro"]
+        cfg["sol"]["ssh_host"] = "gateway"
         if wb2api_enabled:
             cfg["wb2api"] = {
                 "enabled": True,

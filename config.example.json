@@ -6,9 +6,10 @@
     "sol_weekly_min_remaining_percent": 10.0,
     "short_window_min_remaining_percent": 2.0,
     "sol_allowed_plans": [
-      "pro"
+      "pro",
+      "plus"
     ],
-    "plus_disabled": true,
+    "plus_disabled": false,
     "all_unavailable_action": "ask_owner_force_or_schedule"
   },
   "dynamic_budget": {
@@ -232,11 +233,14 @@
   "sol": {
     "provider": "gpt-sol",
     "model": "GPT/Codex Sol",
-    "ssh_host": "your-magpie-host",
+    "quota_source": "orca",
+    "quota_source_note": "默认 \"orca\"：零 SSH/零 Magpie 依赖，直读 orca account list --json 的 result.rateLimits.codex。若走 Magpie 池，可改为 \"magpie\" 并配置 ssh_host 或 local_command（或设为 \"auto\" 自动选择）。",
+    "ssh_host": "",
     "ssh_connect_timeout_seconds": 8,
     "quota_command": "docker exec magpie magpie quota --json",
     "enabled_plans": [
-      "pro"
+      "pro",
+      "plus"
     ],
     "window_aliases": {
       "5 hours": "5h",

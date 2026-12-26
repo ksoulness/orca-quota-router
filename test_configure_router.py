@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 
@@ -65,6 +66,55 @@ class ConfigureRouterTests(unittest.TestCase):
             saved = json.loads(cfg_path.read_text(encoding="utf-8"))
             self.assertEqual(saved["diy"]["layers"]["execution"]["default_choice"], "auto")
             self.assertEqual(saved["diy"]["layers"]["execution"]["choices"]["lite"]["effort"], "low")
+
+    def test_detect_env_magpie_suggestion_logic(self):
+        import configure_router
+
+        with mock.patch("shutil.which", return_value=None):
+            # Pure Orca host -> no magpie detected
+            pure_cfg = {
+                "diy": {"layers": {"execution": {"choices": {"dsh": {"agent": "codex", "model": "gpt-6.2-sol", "effort": "low"}}}}},
+                "sol": {"quota_source": "orca", "ssh_host": ""},
+            }
+            rep_pure = configure_router.detect_environment(
+                pure_cfg,
+                installed_payload={"result": {"agents": [{"id": "codex"}]}},
+                models_payload={"result": {"models": ["gpt-6.2-sol", "gemini-helium"]}},
+                bots_payload={"result": {"bots": []}},
+            )
+            self.assertEqual(rep_pure["sol_quota_source"], "orca")
+            self.assertFalse(rep_pure["magpie_detected"])
+            self.assertIn("无需配置 Magpie/SSH", rep_pure["magpie_suggestion"])
+
+            # Magpie prefix detected while quota_source is still orca -> suggest switching (do NOT force!)
+            mag_orca_cfg = {
+                "diy": {"layers": {"execution": {"choices": {"dsh": {"agent": "dsh", "model": "nas/group/deepseek-v4-1-flash", "effort": "low"}}}}},
+                "sol": {"quota_source": "orca", "ssh_host": ""},
+            }
+            rep_suggest = configure_router.detect_environment(
+                mag_orca_cfg,
+                installed_payload={"result": {"agents": [{"id": "dsh"}]}},
+                models_payload={"result": {"models": ["nas/group/deepseek-v4-1-flash", "gemini-helium"]}},
+                bots_payload={"result": {"bots": []}},
+            )
+            self.assertTrue(rep_suggest["magpie_detected"])
+            self.assertIn('sol.quota_source 改为 "magpie"', rep_suggest["magpie_suggestion"])
+            applied, _ = configure_router.apply_detected_env(mag_orca_cfg, rep_suggest)
+            self.assertEqual(applied["sol"]["quota_source"], "orca", "--apply 绝不强改 sol.quota_source")
+
+            # Already on magpie -> no redundant suggestion
+            mag_cfg = {
+                "diy": {"layers": {"execution": {"choices": {"dsh": {"agent": "dsh", "model": "nas/group/deepseek-v4-1-flash", "effort": "low"}}}}},
+                "sol": {"quota_source": "magpie", "ssh_host": "gateway"},
+            }
+            rep_mag = configure_router.detect_environment(
+                mag_cfg,
+                installed_payload={"result": {"agents": [{"id": "dsh"}]}},
+                models_payload={"result": {"models": ["nas/group/deepseek-v4-1-flash", "gemini-helium"]}},
+                bots_payload={"result": {"bots": []}},
+            )
+            self.assertTrue(rep_mag["magpie_detected"])
+            self.assertIsNone(rep_mag["magpie_suggestion"])
 
     def test_redirect_dsh_to_helium_flag_toggles_config(self):
         with tempfile.TemporaryDirectory() as tmp:

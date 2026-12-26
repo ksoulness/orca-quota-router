@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -252,7 +253,7 @@ class SwitchChatAndV3Tests(unittest.TestCase):
                 target_effort="medium",
                 text="切换 Sol",
                 config=cfg,
-                config_path=r"E:\Code\Ops\tools\quota-router\nonexistent-test.json",
+                config_path=str(Path(__file__).resolve().parent / "nonexistent-test.json"),
                 cli_info=cli_info,
             )
 

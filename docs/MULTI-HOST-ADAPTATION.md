@@ -13,6 +13,7 @@
 | L3 Helium（`diy.layers.execution.choices.helium`） | `antigravity` / `gemini-helium` | `antigravity` / `gemini-helium` |
 | `effort` 合法值 | `dsh`: `default/low/high/max` | `codex`/`antigravity`: `low/medium/high/xhigh` |
 | `wb2api` 监控 | 按 `config.json -> wb2api.enabled` 开启 | 未启用时不占面板行 |
+| GPT 额度源（`sol.quota_source`） | 开源默认 `orca`（直读 Orca 原生 Codex，零 SSH）；走 Magpie 池时显式设 `magpie` + `ssh_host`/`local_command` | 同左；`detect-env` 探测到 Magpie 网关但仍读 `orca` 时会给出 `magpie_suggestion` 建议（`--apply` 不强改） |
 | Home `dsh_mb` 体积水位 | 启用（`2.0MB/3.5MB`） | 自动省略，只看条数/字符数 |
 
 > 关键原则：所有模型 ID、网关前缀（`nas/group/` vs `nas-magpie/group/`）、Agent 类型与 `effort` 全部从本机 `config.json -> diy.layers` 读取；`dispatch_execution.py` 内置 `normalize_effort_for_agent()` 自动规范化跨 Agent 的 `effort`。
@@ -64,4 +65,4 @@ orca plugin restart local.quota-router --json
 | :--- | :--- | :--- |
 | **`20x`** | GPT `pro`/`20x` · Gemini `20x` | 精确直接重置冲刺或距自然重置 `<=36h` 且周余 `>=40%`（`5h>=20%`），可全量升配 `Astra 6.3` / `Carbon` |
 | **`5x`** | GPT `5x-pro` · Gemini `5x`/`ultra` | 更严门槛（距重置 `<=24h` / 周余 `>=50%` / `5h>=25%`），标 `selective_by_time`（按时间与重活择优切换，非全量常驻） |
-| **`standard`** | GPT `plus`/`free` · Gemini `consumer`/`2x`/`1x`/`free`/空（如 `js` 机） | `allow_upgrade: false`，两路一律禁升 `Astra 6.3` / `Carbon`（GPT 冲刺只保持 `Sol 6.2`，Gemini 保持 `Neon`） |
+| **`standard`** | GPT `plus`/`free` · Gemini `consumer`/`2x`/`1x`/`free`/空（如 Host B 普通档） | `allow_upgrade: false`，两路一律禁升 `Astra 6.3` / `Carbon`（GPT 冲刺只保持 `Sol 6.2`，Gemini 保持 `Neon`） |

@@ -17,3 +17,6 @@ dist/
 build/
 *.egg-info/
 out/patrol-prompt.rendered.txt
+*.bak*
+*.log
+out/*.json

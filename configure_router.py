@@ -6,12 +6,13 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from dispatch_execution import AGENT_ALLOWED_EFFORTS, normalize_effort_for_agent
-from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
+from quota_router import CONFIG_PATH, load_config, resolve_orca_bin, resolve_sol_quota_source
 
 
 def save_config(config: dict[str, Any], path: Path) -> None:
@@ -211,6 +212,26 @@ def detect_environment(
                         f"宿主未安装 dsh，但 router.choices.{rkey} 仍为 dsh（detect-env --apply 不会改动 L1 router，请人工确认）"
                     )
 
+    sol_quota_source = resolve_sol_quota_source(config)
+    sol_cfg = config.get("sol") if isinstance(config.get("sol"), dict) else {}
+    has_magpie_bin = bool(shutil.which("magpie"))
+    has_magpie_model_prefix = bool(detected_prefix) or any("magpie" in m.lower() for m in model_ids)
+    sol_local_cmd = sol_cfg.get("local_command")
+    sol_ssh_host = str(sol_cfg.get("ssh_host") or "").strip()
+    has_magpie_sol_cfg = (isinstance(sol_local_cmd, list) and bool(sol_local_cmd)) or (
+        bool(sol_ssh_host) and sol_ssh_host.lower() != "your-magpie-host"
+    )
+    magpie_detected = bool(has_magpie_bin or has_magpie_model_prefix or has_magpie_sol_cfg)
+    if magpie_detected and sol_quota_source == "orca":
+        magpie_suggestion: str | None = (
+            '检测到本机使用 Magpie 网关，当前 GPT 额度仍读 Orca 原生账号；如需读取并切换 Magpie 池中的 GPT 额度，'
+            '可将 config.json -> sol.quota_source 改为 "magpie" 并配置 local_command 或 ssh_host。'
+        )
+    elif sol_quota_source == "magpie":
+        magpie_suggestion = None
+    else:
+        magpie_suggestion = "默认直读 Orca 原生 Codex 额度，无需配置 Magpie/SSH"
+
     return {
         "host_type": host_type,
         "installed_agents": installed_agents,
@@ -218,6 +239,9 @@ def detect_environment(
         "has_helium": has_helium,
         "has_free_model": has_free_model,
         "bot_count": bot_count,
+        "sol_quota_source": sol_quota_source,
+        "magpie_detected": magpie_detected,
+        "magpie_suggestion": magpie_suggestion,
         "recommended_execution_routing": recommended_execution_routing,
         "recommended_execution_choices": recommended_execution_choices,
         "warnings": warnings,

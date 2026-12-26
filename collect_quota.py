@@ -35,8 +35,10 @@ from quota_router import (  # noqa: E402
     decide_route,
     load_config,
     neon_mapping_check,
+    parse_orca_codex_quota,
     resolve_agy_bin,
     resolve_orca_bin,
+    resolve_sol_quota_source,
     summarize_wb2api_overview,
     utc_now_iso,
     sol_plan_allowed,
@@ -585,12 +587,16 @@ def collect(
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_orca = pool.submit(_fetch_orca)
         f_agy = pool.submit(_fetch_agy)
-        f_magpie = pool.submit(_fetch_magpie)
+        sol_source = resolve_sol_quota_source(config)
+        use_magpie = bool(magpie_path) or sol_source == "magpie"
+        f_magpie = pool.submit(_fetch_magpie) if use_magpie else None
         f_wb2api = pool.submit(_fetch_wb2api) if (wb2api_fixture or wb2api_live) else None
         orca_payload, orca_src = f_orca.result()
         agy_payload, agy_src = f_agy.result()
-        magpie_payload, magpie_src = f_magpie.result()
-    sources.extend([orca_src, agy_src, magpie_src])
+        magpie_payload, magpie_src = f_magpie.result() if f_magpie is not None else (None, None)
+    sources.extend([orca_src, agy_src])
+    if magpie_src is not None:
+        sources.append(magpie_src)
 
     # wb2api 积分总览（只读、脱敏；未启用 / 失败绝不影响 Gemini·GPT 路由决策）
     wb2api_summary: dict[str, Any] = {"enabled": False, "status": "disabled"}
@@ -634,12 +640,23 @@ def collect(
             warnings.append("agy usage available but account attribution needs orca account list; not used")
 
     sol_entries: list[dict[str, Any]] = []
-    if isinstance(magpie_payload, list):
-        sol_entries = collect_sol_entries(magpie_payload, config, read_at=read_at)
-        if not sol_entries:
-            warnings.append("magpie quota returned no codex entries")
+    if use_magpie:
+        if isinstance(magpie_payload, list):
+            sol_entries = collect_sol_entries(magpie_payload, config, read_at=read_at)
+            if not sol_entries:
+                warnings.append("magpie quota returned no codex entries")
+        else:
+            warnings.append("magpie quota unavailable -> sol entries missing")
     else:
-        warnings.append("magpie quota unavailable -> sol entries missing")
+        sol_entries = parse_orca_codex_quota(orca_payload, config, read_at=read_at)
+        sources.append({
+            "name": "orca.codex.quota",
+            "ok": bool(sol_entries),
+            "mode": "orca_native",
+            "command": "orca account list --json (rateLimits.codex)",
+        })
+        if not sol_entries:
+            warnings.append("orca native codex quota unavailable -> sol entries missing")
 
     entries = neon_entries + sol_entries
     schema_errors = [{"index": i, "missing": missing} for i, e in enumerate(entries) if (missing := validate_entry(e))]

@@ -51,6 +51,8 @@
 
 ### 采集链路（3 源并行 + 可选 wb2api）
 
+开源默认 `sol.quota_source = "orca"`（零 SSH/零 Magpie 依赖，直读 `orca account list --json` 的 `result.rateLimits.codex`）；走 Magpie 池时设 `sol.quota_source = "magpie"`（支持 `local_command` 或远端 `ssh_host`），`detect-env` 探测到 Magpie 网关但仍读 `orca` 时仅提示 `magpie_suggestion` 不强改。
+
 `collect_quota.py` 使用 `ThreadPoolExecutor` 并发采集只读数据源（耗时从 ~14s 降到 ~6–8s）：
 
 1. `orca account list --json`：识别当前选中的主账号 UUID 与缓存窗口；
