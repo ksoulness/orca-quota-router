@@ -29,7 +29,17 @@ def main() -> int:
 
     set_layer = subparsers.add_parser("set-layer")
     set_layer.add_argument("layer", choices=("router", "analysis", "execution"))
-    set_layer.add_argument("--choice", choices=("auto", "sol", "neon", "dsh", "helium"))
+    set_layer.add_argument("--choice", choices=("auto", "sol", "neon", "dsh", "lite", "free", "helium"))
+    set_layer.add_argument(
+        "--set-default-choice",
+        choices=("auto", "sol", "neon", "dsh", "lite", "free", "helium"),
+        help="Explicitly set diy.layers.<layer>.default_choice without tying it to --choice.",
+    )
+    set_layer.add_argument(
+        "--redirect-dsh-to-helium",
+        choices=("true", "false"),
+        help="Set execution_routing.redirect_dsh_to_helium.",
+    )
     set_layer.add_argument("--agent")
     set_layer.add_argument("--model")
     set_layer.add_argument("--display")
@@ -67,8 +77,14 @@ def main() -> int:
     else:
         layers = diy.setdefault("layers", {})
         layer = layers.setdefault(args.layer, {})
+        if args.set_default_choice is not None:
+            layer["default_choice"] = args.set_default_choice
+        if args.redirect_dsh_to_helium is not None:
+            exec_routing = config.setdefault("execution_routing", {})
+            exec_routing["redirect_dsh_to_helium"] = args.redirect_dsh_to_helium == "true"
         if args.choice is not None:
-            layer["default_choice"] = args.choice
+            if args.set_default_choice is None:
+                layer["default_choice"] = args.choice
             choices = layer.get("choices")
             if isinstance(choices, dict) and args.choice in choices:
                 layer = choices[args.choice]

@@ -502,6 +502,10 @@ export default function activate(orca) {
     for (const item of layers) {
       const args = ['set-layer', String(item.layer)]
       if (item.choice) args.push('--choice', String(item.choice))
+      if (item.defaultChoice) args.push('--set-default-choice', String(item.defaultChoice))
+      if (typeof item.redirectDshToHelium === 'boolean') {
+        args.push('--redirect-dsh-to-helium', item.redirectDshToHelium ? 'true' : 'false')
+      }
       if (item.agent) args.push('--agent', String(item.agent))
       if (item.model) args.push('--model', String(item.model))
       if (item.effort) args.push('--effort', String(item.effort))

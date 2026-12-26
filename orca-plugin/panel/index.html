@@ -377,6 +377,23 @@
               </select>
             </div>
           </div>
+          <div class="model-row">
+            <strong>L3 策略</strong>
+            <div class="model-fields" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+              <select id="execDefaultChoice" aria-label="L3 Default Choice">
+                <option value="auto">auto · 智能分流（Neon充裕→Helium）</option>
+                <option value="helium">helium · 固定 AGY Helium</option>
+                <option value="dsh">dsh · DeepSeek</option>
+                <option value="lite">lite · 免费池</option>
+                <option value="free">free · 免费轮询</option>
+              </select>
+              <label style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; cursor:pointer; color:inherit;">
+                <input id="execRedirectHelium" type="checkbox" style="width:auto; margin:0;" />
+                拦截全服 --choice dsh → AGY Helium
+              </label>
+              <span id="execEffectiveBadge" class="badge ok">当前生效：—</span>
+            </div>
+          </div>
         </div>
         <div style="margin-top:8px; display:flex; gap:7px; align-items:center;">
           <button id="btnSaveLayers" class="secondary small">保存模型映射</button>
@@ -392,6 +409,8 @@
       let activeModelTab = 'gpt'
       const selectedSessions = new Set()
       let switchingBusy = false
+      let execChoiceTouched = false
+      let execDefaultTouched = false
 
       function familyBadgeInfo(family) {
         if (family === 'gpt') return { text: 'GPT', cls: 'warn' }
@@ -712,6 +731,35 @@
         return `${e.model} · ${e.window}`
       }
 
+      function computeEffectiveExecChoice(cfg, quota) {
+        const execCfg = cfg?.diy?.layers?.execution || {}
+        const choices = execCfg.choices || {}
+        const defaultChoice = execCfg.default_choice || 'auto'
+        const execRouting = cfg?.execution_routing || {}
+        const redirect = execRouting.redirect_dsh_to_helium === true
+        if (defaultChoice === 'helium' || redirect) return 'helium'
+        if (defaultChoice === 'auto') {
+          const decision = quota?.routing?.decision || {}
+          const neonWeeklyMin = Number(execRouting.prefer_helium_when_neon_weekly_min_percent ?? 30)
+          const neon5hMin = Number(execRouting.prefer_helium_when_neon_5h_min_percent ?? 10)
+          const neonDb = quota?.routing?.dynamic_budget?.['gemini-neon']
+          const neonWeekly = neonDb?.remaining_percent ?? decision?.weekly_remaining_percent
+          const neon5h = decision?.short_window?.window === '5h' ? decision.short_window.remaining_percent : null
+          const neonEligible = decision.provider === 'gemini-neon'
+          const weeklyOk = neonWeekly == null || Number(neonWeekly) >= neonWeeklyMin
+          const h5Ok = neon5h == null || Number(neon5h) >= neon5hMin
+          return (neonEligible && weeklyOk && h5Ok) ? 'helium' : 'dsh'
+        }
+        return choices[defaultChoice] ? defaultChoice : 'dsh'
+      }
+
+      function effectiveExecBadgeLabel(choice) {
+        if (choice === 'helium') return { text: '当前生效：AGY Helium', cls: 'badge ok' }
+        if (choice === 'lite') return { text: '当前生效：Lite 免费池', cls: 'badge ok' }
+        if (choice === 'free') return { text: '当前生效：Free 轮询池', cls: 'badge ok' }
+        return { text: '当前生效：DSH DeepSeek', cls: 'badge cyan' }
+      }
+
       function renderExecFields(choice) {
         const exec = currentState?.config?.diy?.layers?.execution?.choices?.[choice]
         if (!exec) return
@@ -979,7 +1027,22 @@
           $('solAgent').value = s.agent || 'codex'
           $('solModel').value = s.model || 'nas/group/gpt-6-2-sol'
           $('solEffort').value = s.effort || 'medium'
+          const effectiveExec = computeEffectiveExecChoice(cfg, quota)
+          if (!execChoiceTouched && $('execChoice').querySelector(`option[value="${effectiveExec}"]`)) {
+            $('execChoice').value = effectiveExec
+          }
           renderExecFields($('execChoice').value)
+          if (!execDefaultTouched) {
+            const dc = layers.execution?.default_choice || 'auto'
+            if ($('execDefaultChoice').querySelector(`option[value="${dc}"]`)) {
+              $('execDefaultChoice').value = dc
+            }
+            $('execRedirectHelium').checked = cfg.execution_routing?.redirect_dsh_to_helium === true
+          }
+          const badgeInfo = effectiveExecBadgeLabel(effectiveExec)
+          const badgeEl = $('execEffectiveBadge')
+          badgeEl.textContent = badgeInfo.text
+          badgeEl.className = badgeInfo.cls
         }
 
         // Fixed Layer 2 chats & L1/L2 watermarks (strictly 0-token actions only)
@@ -1084,7 +1147,12 @@
         }
       }
 
-      $('execChoice').addEventListener('change', () => renderExecFields($('execChoice').value))
+      $('execChoice').addEventListener('change', () => {
+        execChoiceTouched = true
+        renderExecFields($('execChoice').value)
+      })
+      $('execDefaultChoice').addEventListener('change', () => { execDefaultTouched = true })
+      $('execRedirectHelium').addEventListener('change', () => { execDefaultTouched = true })
 
       $('btnRefresh').addEventListener('click', async () => {
         const btn = $('btnRefresh')
@@ -1318,9 +1386,19 @@
               { layer: 'router', choice: 'dsh', agent: $('routerAgent').value.trim(), model: $('routerModel').value.trim() },
               { layer: 'analysis', choice: 'neon', agent: $('neonAgent').value.trim(), model: $('neonModel').value.trim(), effort: $('neonEffort').value },
               { layer: 'analysis', choice: 'sol', agent: $('solAgent').value.trim(), model: $('solModel').value.trim(), effort: $('solEffort').value },
-              { layer: 'execution', choice: $('execChoice').value, agent: $('execAgent').value.trim(), model: $('execModel').value.trim(), effort: $('execEffort').value }
+              {
+                layer: 'execution',
+                choice: $('execChoice').value,
+                defaultChoice: $('execDefaultChoice').value,
+                redirectDshToHelium: $('execRedirectHelium').checked,
+                agent: $('execAgent').value.trim(),
+                model: $('execModel').value.trim(),
+                effort: $('execEffort').value
+              }
             ]
           })
+          execChoiceTouched = false
+          execDefaultTouched = false
           render(state)
           setToast('layerSaveToast', '已保存')
         } catch (err) {
