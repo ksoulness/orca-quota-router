@@ -1563,8 +1563,8 @@ class PremiumUpgradePolicyTests(unittest.TestCase):
             },
             "entries": [
                 {"provider": "gpt-sol", "window": "weekly", "plan": "plus", "remaining_percent": 50.0, "status": "ok"},
-                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 55.0, "reset_at": "2026-12-27T14:00:00Z", "status": "ok"},
-                {"provider": "gemini-neon", "window": "5h", "remaining_percent": 40.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "weekly", "tier": "20x", "remaining_percent": 55.0, "reset_at": "2026-12-27T14:00:00Z", "status": "ok"},
+                {"provider": "gemini-neon", "window": "5h", "tier": "20x", "remaining_percent": 40.0, "status": "ok"},
             ],
         }
         res = auto_patrol_rescue.evaluate_premium_upgrade(quota, cfg, self._model_chats(), {"rescued": {}})
@@ -1643,6 +1643,90 @@ class PremiumUpgradePolicyTests(unittest.TestCase):
         self.assertTrue(restored["l2-win"]["restore_sprint"])
         self.assertEqual(restored["l2-alpha"]["to_preset"], "neon")
         self.assertTrue(restored["l2-alpha"]["restore_sprint"])
+
+    def test_infer_plan_tier_matrix_and_overrides(self):
+        cfg = self._base_cfg(mode="suggest")
+        # Gemini tiers
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gemini-neon", {"tier": "20x"}, cfg), "20x")
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gemini-neon", {"tier": "ultra-20x"}, cfg), "20x")
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gemini-neon", {"tier": "5x"}, cfg), "5x")
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gemini-neon", {"tier": "ultra"}, cfg), "5x")
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gemini-neon", {"tier": "consumer"}, cfg), "standard")
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gemini-neon", {"tier": "2x"}, cfg), "standard")
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gemini-neon", {}, cfg), "standard")
+        # GPT tiers
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gpt-sol", {"plan": "pro"}, cfg), "20x")
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gpt-sol", {"plan": "5x-pro"}, cfg), "5x")
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gpt-sol", {"plan": "plus"}, cfg), "standard")
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gpt-sol", {"plan": "free"}, cfg), "standard")
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gpt-sol", {}, cfg), "standard")
+        # Explicit override wins
+        cfg["premium_upgrade_policy"]["account_tier_overrides"] = {"gemini-neon": "5x", "gpt-sol": "standard"}
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gemini-neon", {"tier": "20x"}, cfg), "5x")
+        self.assertEqual(auto_patrol_rescue.infer_plan_tier("gpt-sol", {"plan": "pro"}, cfg), "standard")
+
+    def test_5x_tier_stricter_gate_and_selective_scope(self):
+        cfg = self._base_cfg(mode="suggest")
+        # 30h / 45% -> blocked for 5x (needs <=24h and >=50% and 5h >=25%)
+        blocked_quota = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gemini-neon"},
+                "dynamic_budget": {
+                    "sprint_active": False,
+                    "gemini-neon": {"hours_to_reset": 30.0, "remaining_percent": 45.0, "effective_reset_at": "2026-12-27T20:00:00Z"},
+                },
+            },
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "tier": "5x", "remaining_percent": 45.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "5h", "tier": "5x", "remaining_percent": 30.0, "status": "ok"},
+            ],
+        }
+        blocked = auto_patrol_rescue.evaluate_premium_upgrade(blocked_quota, cfg, self._model_chats(), {"rescued": {}})
+        self.assertEqual(blocked["needs_owner_items"], [])
+
+        # 20h / 55% / 5h 30% -> allowed with scope=selective_by_time
+        ok_quota = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gemini-neon"},
+                "dynamic_budget": {
+                    "sprint_active": False,
+                    "gemini-neon": {"hours_to_reset": 20.0, "remaining_percent": 55.0, "effective_reset_at": "2026-12-27T10:00:00Z"},
+                },
+            },
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "tier": "5x", "remaining_percent": 55.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "5h", "tier": "5x", "remaining_percent": 30.0, "status": "ok"},
+            ],
+        }
+        ok = auto_patrol_rescue.evaluate_premium_upgrade(ok_quota, cfg, self._model_chats(), {"rescued": {}})
+        self.assertEqual(len(ok["needs_owner_items"]), 1)
+        self.assertEqual(ok["needs_owner_items"][0]["plan_tier"], "5x")
+        self.assertEqual(ok["needs_owner_items"][0]["scope"], "selective_by_time")
+        self.assertIn("选择性切用", ok["needs_owner_items"][0]["reason"])
+
+    def test_standard_tier_blocks_both_gemini_consumer_and_gpt_plus(self):
+        cfg = self._base_cfg(mode="auto")
+        cfg["routing_policy"]["sol_allowed_plans"] = ["pro", "plus"]
+        cfg["routing_policy"]["plus_disabled"] = False
+        quota = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gemini-neon"},
+                "dynamic_budget": {
+                    "sprint_active": False,
+                    "gemini-neon": {"hours_to_reset": 10.0, "remaining_percent": 90.0, "effective_reset_at": "2026-12-27T01:00:00Z"},
+                    "gpt-sol": {"hours_to_reset": 10.0, "remaining_percent": 90.0, "effective_reset_at": "2026-12-27T01:00:00Z"},
+                },
+            },
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "tier": "consumer", "remaining_percent": 90.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "5h", "tier": "consumer", "remaining_percent": 90.0, "status": "ok"},
+                {"provider": "gpt-sol", "window": "weekly", "plan": "plus", "remaining_percent": 90.0, "status": "ok"},
+                {"provider": "gpt-sol", "window": "5h", "plan": "plus", "remaining_percent": 90.0, "status": "ok"},
+            ],
+        }
+        res = auto_patrol_rescue.evaluate_premium_upgrade(quota, cfg, self._model_chats(), {"rescued": {}})
+        self.assertEqual(res["auto_switchable"], [])
+        self.assertEqual(res["needs_owner_items"], [])
 
 
 if __name__ == "__main__":

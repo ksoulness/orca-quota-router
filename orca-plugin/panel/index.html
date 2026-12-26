@@ -1115,12 +1115,29 @@
           const premHint = $('premiumPolicyHint')
           if (premHint) {
             const modeLabel = premMode === 'auto' ? '自动模式' : (premMode === 'suggest' ? '建议模式' : '已关闭')
-            const gptPlans = Array.isArray(prem.gpt_upgrade_allowed_plans) ? prem.gpt_upgrade_allowed_plans.join('/') : 'pro'
-            const gptHours = prem.gpt_before_reset_hours ?? 36
-            const gptMin = prem.gpt_before_reset_min_weekly_percent ?? 40
-            const gemHours = prem.gemini_before_reset_hours ?? 36
-            const gemMin = prem.gemini_before_reset_min_weekly_percent ?? 40
-            premHint.textContent = `顶配升档：${modeLabel}（GPT[${gptPlans}] 冲刺/重置前${gptHours}h≥${gptMin}%→Astra / Gemini 重置前${gemHours}h≥${gemMin}%→Carbon）`
+            const overrides = prem.account_tier_overrides || {}
+            const entries = Array.isArray(quota?.entries) ? quota.entries : []
+            const detectTier = (prov) => {
+              const ov = String(overrides[prov] || '').toLowerCase()
+              if (['20x', '5x', 'standard'].includes(ov)) return ov
+              const e = entries.find((x) => x && x.provider === prov && x.window === 'weekly' && x.status === 'ok')
+                || entries.find((x) => x && x.provider === prov && x.status === 'ok')
+              const raw = String(e?.tier || e?.plan || '').toLowerCase()
+              if (prov === 'gemini-neon') {
+                if (['20x', 'ultra-20x'].includes(raw)) return '20x'
+                if (['5x', 'ultra-5x', 'ultra'].includes(raw)) return '5x'
+                return 'standard'
+              }
+              if (['pro', 'pro-20x', '20x'].includes(raw)) return '20x'
+              if (['5x', '5x-pro', 'pro-5x'].includes(raw)) return '5x'
+              return 'standard'
+            }
+            const tierDesc = (t, target) => (
+              t === '20x' ? `20x 档可升 ${target}` : (t === '5x' ? `5x 档按时间择优` : `普通档禁升顶配`)
+            )
+            const gptTier = detectTier('gpt-sol')
+            const gemTier = detectTier('gemini-neon')
+            premHint.textContent = `顶配升档：${modeLabel}（GPT ${tierDesc(gptTier, 'Astra')} / Gemini ${tierDesc(gemTier, 'Carbon')}）`
           }
         }
 

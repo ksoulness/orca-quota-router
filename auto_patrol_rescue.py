@@ -349,6 +349,58 @@ def _orca_agent_send(session_id: str, text: str) -> dict[str, Any]:
     return _run_json([resolve_orca_bin(), "agent", "send", session_id, text, "--json"], timeout=60)
 
 
+DEFAULT_PLAN_TIERS: dict[str, dict[str, Any]] = {
+    "20x": {
+        "allow_upgrade": True,
+        "scope": "all",
+        "before_reset_hours": 36.0,
+        "min_weekly_percent": 40.0,
+        "min_5h_percent": 20.0,
+        "allow_direct_reset_sprint": True,
+    },
+    "5x": {
+        "allow_upgrade": True,
+        "scope": "selective_by_time",
+        "before_reset_hours": 24.0,
+        "min_weekly_percent": 50.0,
+        "min_5h_percent": 25.0,
+        "allow_direct_reset_sprint": False,
+    },
+    "standard": {
+        "allow_upgrade": False,
+        "scope": "disabled",
+    },
+}
+
+
+def infer_plan_tier(provider: str, entry: dict[str, Any] | None, config: dict[str, Any] | None = None) -> str:
+    """将账号套餐归一化为三档：`20x` / `5x` / `standard`（默认保守禁升顶配）。"""
+    prov = str(provider or "").strip().lower()
+    policy = (config or {}).get("premium_upgrade_policy") if isinstance((config or {}).get("premium_upgrade_policy"), dict) else {}
+    overrides = policy.get("account_tier_overrides") if isinstance(policy.get("account_tier_overrides"), dict) else {}
+    ov = str(overrides.get(prov) or overrides.get(provider) or "").strip().lower()
+    if ov in ("20x", "5x", "standard"):
+        return ov
+
+    raw = ""
+    if isinstance(entry, dict):
+        raw = str(entry.get("tier") or entry.get("plan") or "").strip().lower()
+
+    if prov == "gemini-neon":
+        if raw in ("20x", "ultra-20x"):
+            return "20x"
+        if raw in ("5x", "ultra-5x", "ultra"):
+            return "5x"
+        return "standard"
+    if prov == "gpt-sol":
+        if raw in ("pro", "pro-20x", "20x"):
+            return "20x"
+        if raw in ("5x", "5x-pro", "pro-5x"):
+            return "5x"
+        return "standard"
+    return "standard"
+
+
 def evaluate_premium_upgrade(
     quota: dict[str, Any],
     config: dict[str, Any],
@@ -357,19 +409,25 @@ def evaluate_premium_upgrade(
     *,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """0-Token 判定第二层 `0.🧭主控` 是否满足「临近重置高余量 / 直接重置冲刺」升顶配条件。
+    """0-Token 判定第二层 `0.🧭主控` 是否满足「按套餐三档（20x / 5x / standard）」升顶配条件。
 
-    - mode == "suggest"（默认）：每个重置周期最多推送 1 次合并的 `needs_owner_items`
-      （`category = "premium_upgrade_suggestion"`），去重键 `f"{provider}:{effective_reset_at}:{upgrade_model}"`
-      写入 `state["premium_upgrade_notified"]`。
-    - mode == "auto"：为符合条件的空闲 `0.🧭主控` 生成 `auto_switchable`
-      （带 `owner_approved: True` 与 `sprint: True` 标记，执行时透传 `--owner-approved`）。
-    - 其他 mode（如 `"off"`）：静默跳过。
+    - `20x`（GPT 20x Pro / Gemini 20x）：精确直接重置冲刺或重置前 `<=36h` 且周余 `>=40%`（5h `>=20%`），可全量升配 `astra`/`carbon`；
+    - `5x`（GPT 5x Pro / Gemini 5x Ultra）：更严门槛（`<=24h` / 周余 `>=50%` / 5h `>=25%`），`scope = selective_by_time`；
+    - `standard`（GPT `plus`/`free`；Gemini `consumer`/`2x`/`1x`/`free`/空）：`allow_upgrade = False`，一律禁升顶配。
     """
     policy = config.get("premium_upgrade_policy") if isinstance(config.get("premium_upgrade_policy"), dict) else {}
     mode = str(policy.get("mode") or "off").strip().lower()
     if mode not in ("suggest", "auto"):
         return {"mode": mode, "auto_switchable": [], "needs_owner_items": [], "notified_keys": []}
+
+    configured_tiers = policy.get("plan_tiers") if isinstance(policy.get("plan_tiers"), dict) else {}
+
+    def _tier_cfg(tier_name: str) -> dict[str, Any]:
+        base = dict(DEFAULT_PLAN_TIERS.get(tier_name, DEFAULT_PLAN_TIERS["standard"]))
+        override = configured_tiers.get(tier_name)
+        if isinstance(override, dict):
+            base.update(override)
+        return base
 
     ref = now or utc_now()
     ref_iso = ref.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -420,7 +478,7 @@ def evaluate_premium_upgrade(
         except Exception:
             return None
 
-    # ---- GPT 侧：直接重置冲刺 OR 距重置 <= gpt_before_reset_hours 且周余 >= min 且 5h 健康 ----
+    # ---- GPT 侧：按 infer_plan_tier("gpt-sol") 匹配 plan_tiers（standard/plus 一律禁升 astra） ----
     gpt_weekly = next(
         (e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "weekly" and sol_plan_allowed(e.get("plan"), config)),
         None,
@@ -442,10 +500,18 @@ def evaluate_premium_upgrade(
         if gpt_weekly is not None and gpt_weekly.get("remaining_percent") is not None
         else (float(gpt_dyn["remaining_percent"]) if gpt_dyn.get("remaining_percent") is not None else None)
     )
-    gpt_5h_ok = gpt_5h is None or gpt_5h.get("remaining_percent") is None or float(gpt_5h["remaining_percent"]) > h5_min
-    gpt_before_hours = float(policy.get("gpt_before_reset_hours", 36.0))
-    gpt_min_weekly = float(policy.get("gpt_before_reset_min_weekly_percent", 40.0))
+    gpt_5h_rem = float(gpt_5h["remaining_percent"]) if gpt_5h is not None and gpt_5h.get("remaining_percent") is not None else None
     gpt_target = str(policy.get("gpt_direct_reset_upgrade_model") or "astra").strip().lower()
+
+    gpt_tier = infer_plan_tier("gpt-sol", gpt_weekly or gpt_5h, config)
+    gpt_tcfg = _tier_cfg(gpt_tier)
+    gpt_scope = str(gpt_tcfg.get("scope") or "all")
+    gpt_before_hours = float(gpt_tcfg.get("before_reset_hours", policy.get("gpt_before_reset_hours", 36.0)))
+    gpt_min_weekly = float(gpt_tcfg.get("min_weekly_percent", policy.get("gpt_before_reset_min_weekly_percent", 40.0)))
+    gpt_min_5h = float(gpt_tcfg.get("min_5h_percent", h5_min))
+    gpt_5h_ok = gpt_5h_rem is None or (gpt_5h_rem > h5_min and gpt_5h_rem >= gpt_min_5h)
+
+    # 向后兼容 gpt_upgrade_allowed_plans
     raw_allowed_plans = policy.get("gpt_upgrade_allowed_plans")
     allowed_gpt_plans = (
         {str(p).strip().lower() for p in raw_allowed_plans if str(p).strip()}
@@ -453,8 +519,10 @@ def evaluate_premium_upgrade(
         else {"pro"}
     )
     gpt_plan = str((gpt_weekly or {}).get("plan") or (gpt_5h or {}).get("plan") or "").strip().lower()
-    gpt_plan_allowed = (not allowed_gpt_plans) or (bool(gpt_plan) and gpt_plan in allowed_gpt_plans)
+    gpt_plan_allowed = (not allowed_gpt_plans) or (bool(gpt_plan) and gpt_plan in allowed_gpt_plans) or (gpt_tier == "5x" and bool(gpt_tcfg.get("allow_upgrade")))
+
     gpt_sprint_hit = sprint_active and sprint_provider == "gpt-sol"
+    gpt_sprint_allowed = gpt_sprint_hit and bool(gpt_tcfg.get("allow_direct_reset_sprint", False))
     gpt_window_hit = (
         gpt_hours is not None
         and gpt_hours <= gpt_before_hours
@@ -462,7 +530,12 @@ def evaluate_premium_upgrade(
         and gpt_weekly_rem >= gpt_min_weekly
         and gpt_5h_ok
     )
-    if (gpt_sprint_hit or gpt_window_hit) and gpt_target and gpt_plan_allowed:
+    if (
+        bool(gpt_tcfg.get("allow_upgrade", False))
+        and gpt_plan_allowed
+        and (gpt_sprint_allowed or gpt_window_hit)
+        and gpt_target
+    ):
         eligible_gpt = [
             (b, sid, chat)
             for b, sid, chat in analysis_entries
@@ -470,6 +543,7 @@ def evaluate_premium_upgrade(
             and gpt_target not in str(chat.get("model_short") or "").lower()
         ]
         dedup_key = f"gpt-sol:{gpt_reset_at}:{gpt_target}"
+        selective_note = "（5x 档：按时间与重活选择性切用，不要全量常驻）" if gpt_scope == "selective_by_time" else ""
         if eligible_gpt:
             if mode == "auto":
                 for b, sid, chat in eligible_gpt:
@@ -483,19 +557,21 @@ def evaluate_premium_upgrade(
                         "sprint": True,
                         "premium_upgrade": True,
                         "owner_approved": True,
+                        "plan_tier": gpt_tier,
+                        "scope": gpt_scope,
                         "sprint_provider": "gpt-sol",
                         "sprint_event_id": dynamic_budget.get("sprint_event_id"),
                         "from_family": chat.get("family"),
                         "reason": (
-                            f"顶配升档（mode=auto）：GPT {'直接重置冲刺' if gpt_sprint_hit else f'距重置 {gpt_hours:.1f}h 周余 {gpt_weekly_rem:.1f}%'}，"
-                            f"空闲 0.🧭主控自动升配至 {gpt_target}（重置后自动回落常规主力）"
+                            f"顶配升档[{gpt_tier}/{gpt_scope}]（mode=auto）：GPT {'直接重置冲刺' if gpt_sprint_allowed else f'距重置 {gpt_hours:.1f}h 周余 {gpt_weekly_rem:.1f}%'}，"
+                            f"空闲 0.🧭主控自动升配至 {gpt_target}{selective_note}（重置后自动回落常规主力）"
                         ),
                     })
             elif dedup_key not in notified:
                 bots_label = "、".join(b for b, _, _ in eligible_gpt)
                 trigger_desc = (
                     "GPT 直接重置冲刺"
-                    if gpt_sprint_hit
+                    if gpt_sprint_allowed
                     else f"GPT 距周重置 {gpt_hours:.1f}h（<= {gpt_before_hours:g}h）且周余 {gpt_weekly_rem:.1f}%（>= {gpt_min_weekly:g}%）"
                 )
                 rem_desc = f"周余 {gpt_weekly_rem:.1f}%" if gpt_weekly_rem is not None else "周余未知"
@@ -504,23 +580,25 @@ def evaluate_premium_upgrade(
                     "category": "premium_upgrade_suggestion",
                     "provider": "gpt-sol",
                     "upgrade_model": gpt_target,
+                    "plan_tier": gpt_tier,
+                    "scope": gpt_scope,
                     "dedup_key": dedup_key,
                     "bot": "全服",
                     "session_id": "",
                     "affected_bots": [b for b, _, _ in eligible_gpt],
                     "affected_count": len(eligible_gpt),
-                    "title": f"顶配升档建议：{len(eligible_gpt)} 条 0.🧭主控可升 {gpt_target}（{trigger_desc}）",
-                    "options": [f"全部升配至 {gpt_target}", "保持常规主力不动"],
+                    "title": f"顶配升档建议[{gpt_tier}]：{len(eligible_gpt)} 条 0.🧭主控可升 {gpt_target}（{trigger_desc}）",
+                    "options": [f"全部升配至 {gpt_target}", "按重活选择性升配" if gpt_scope == "selective_by_time" else "保持常规主力不动"],
                     "reason": (
-                        f"{trigger_desc}（实时 {rem_desc}，{hrs_desc}），"
+                        f"{trigger_desc}（套餐档位 {gpt_tier}，实时 {rem_desc}，{hrs_desc}），"
                         f"当前有 {len(eligible_gpt)} 条空闲 0.🧭主控（{bots_label}）尚未在 {gpt_target}。"
-                        f"建议升顶配吃满智力红利，重置后将自动回落常规主力（Neon/Sol）；本周期仅提醒 1 次。"
+                        f"{selective_note}建议升顶配吃满智力红利，重置后将自动回落常规主力（Neon/Sol）；本周期仅提醒 1 次。"
                     ),
                 })
-                notified[dedup_key] = {"at": ref_iso, "provider": "gpt-sol", "upgrade_model": gpt_target, "count": len(eligible_gpt)}
+                notified[dedup_key] = {"at": ref_iso, "provider": "gpt-sol", "upgrade_model": gpt_target, "plan_tier": gpt_tier, "scope": gpt_scope, "count": len(eligible_gpt)}
                 notified_keys.append(dedup_key)
 
-    # ---- Gemini 侧：非 GPT 冲刺期，且距重置 <= hours 且周余 >= min 且 5h >= min_5h ----
+    # ---- Gemini 侧：非 GPT 冲刺期，且按 infer_plan_tier("gemini-neon") 匹配 plan_tiers ----
     if not gpt_sprint_hit:
         neon_weekly = next(
             (e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "weekly"),
@@ -547,12 +625,16 @@ def evaluate_premium_upgrade(
             if neon_5h is not None and neon_5h.get("remaining_percent") is not None
             else None
         )
-        gem_before_hours = float(policy.get("gemini_before_reset_hours", 36.0))
-        gem_min_weekly = float(policy.get("gemini_before_reset_min_weekly_percent", 40.0))
-        gem_min_5h = float(policy.get("gemini_before_reset_min_5h_percent", 20.0))
+        gem_tier = infer_plan_tier("gemini-neon", neon_weekly or neon_5h, config)
+        gem_tcfg = _tier_cfg(gem_tier)
+        gem_scope = str(gem_tcfg.get("scope") or "all")
+        gem_before_hours = float(gem_tcfg.get("before_reset_hours", policy.get("gemini_before_reset_hours", 36.0)))
+        gem_min_weekly = float(gem_tcfg.get("min_weekly_percent", policy.get("gemini_before_reset_min_weekly_percent", 40.0)))
+        gem_min_5h = float(gem_tcfg.get("min_5h_percent", policy.get("gemini_before_reset_min_5h_percent", 20.0)))
         gem_target = str(policy.get("gemini_upgrade_model") or "carbon").strip().lower()
         gem_hit = (
-            neon_hours is not None
+            bool(gem_tcfg.get("allow_upgrade", False))
+            and neon_hours is not None
             and neon_hours <= gem_before_hours
             and neon_weekly_rem is not None
             and neon_weekly_rem >= gem_min_weekly
@@ -568,6 +650,7 @@ def evaluate_premium_upgrade(
                 and gem_target not in str(chat.get("model_short") or "").lower()
             ]
             dedup_key = f"gemini-neon:{neon_reset_at}:{gem_target}"
+            selective_note = "（5x 档：按时间与重活选择性切用，不要全量常驻）" if gem_scope == "selective_by_time" else ""
             if eligible_gem:
                 if mode == "auto":
                     for b, sid, chat in eligible_gem:
@@ -581,12 +664,14 @@ def evaluate_premium_upgrade(
                             "sprint": True,
                             "premium_upgrade": True,
                             "owner_approved": True,
+                            "plan_tier": gem_tier,
+                            "scope": gem_scope,
                             "sprint_provider": "gemini-neon",
                             "sprint_event_id": dynamic_budget.get("sprint_event_id"),
                             "from_family": chat.get("family"),
                             "reason": (
-                                f"顶配升档（mode=auto）：Gemini 距重置 {neon_hours:.1f}h、周余 {neon_weekly_rem:.1f}%、5h {neon_5h_rem:.1f}%，"
-                                f"空闲 0.🧭主控自动升配至 {gem_target}（重置后自动回落常规主力）"
+                                f"顶配升档[{gem_tier}/{gem_scope}]（mode=auto）：Gemini 距重置 {neon_hours:.1f}h、周余 {neon_weekly_rem:.1f}%、5h {neon_5h_rem:.1f}%，"
+                                f"空闲 0.🧭主控自动升配至 {gem_target}{selective_note}（重置后自动回落常规主力）"
                             ),
                         })
                 elif dedup_key not in notified:
@@ -595,20 +680,22 @@ def evaluate_premium_upgrade(
                         "category": "premium_upgrade_suggestion",
                         "provider": "gemini-neon",
                         "upgrade_model": gem_target,
+                        "plan_tier": gem_tier,
+                        "scope": gem_scope,
                         "dedup_key": dedup_key,
                         "bot": "全服",
                         "session_id": "",
                         "affected_bots": [b for b, _, _ in eligible_gem],
                         "affected_count": len(eligible_gem),
-                        "title": f"顶配升档建议：{len(eligible_gem)} 条 0.🧭主控可升 {gem_target}（Gemini 距重置 {neon_hours:.1f}h 周余 {neon_weekly_rem:.1f}%）",
-                        "options": [f"全部升配至 {gem_target}", "保持 Neon 不动"],
+                        "title": f"顶配升档建议[{gem_tier}]：{len(eligible_gem)} 条 0.🧭主控可升 {gem_target}（Gemini 距重置 {neon_hours:.1f}h 周余 {neon_weekly_rem:.1f}%）",
+                        "options": [f"全部升配至 {gem_target}", "按重活选择性升配" if gem_scope == "selective_by_time" else "保持 Neon 不动"],
                         "reason": (
                             f"Gemini 距周重置 {neon_hours:.1f}h（<= {gem_before_hours:g}h）、周余 {neon_weekly_rem:.1f}%（>= {gem_min_weekly:g}%）、"
-                            f"5h {neon_5h_rem:.1f}%（>= {gem_min_5h:g}%），当前有 {len(eligible_gem)} 条空闲 0.🧭主控（{bots_label}）在 Neon。"
-                            f"建议升配至 {gem_target} 吃满智力红利，重置后将自动回落常规主力（Neon/Sol）；本周期仅提醒 1 次。"
+                            f"5h {neon_5h_rem:.1f}%（>= {gem_min_5h:g}%）（套餐档位 {gem_tier}），当前有 {len(eligible_gem)} 条空闲 0.🧭主控（{bots_label}）在 Neon。"
+                            f"{selective_note}建议升配至 {gem_target} 吃满智力红利，重置后将自动回落常规主力（Neon/Sol）；本周期仅提醒 1 次。"
                         ),
                     })
-                    notified[dedup_key] = {"at": ref_iso, "provider": "gemini-neon", "upgrade_model": gem_target, "count": len(eligible_gem)}
+                    notified[dedup_key] = {"at": ref_iso, "provider": "gemini-neon", "upgrade_model": gem_target, "plan_tier": gem_tier, "scope": gem_scope, "count": len(eligible_gem)}
                     notified_keys.append(dedup_key)
 
     return {

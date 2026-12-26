@@ -49,7 +49,33 @@
     "gemini_before_reset_min_5h_percent": 20.0,
     "gemini_upgrade_model": "carbon",
     "auto_restore_after_reset": true,
-    "note": "常规期第二层走 Neon/Sol 保续航；临近周重置且周余充裕（或精确直接重置冲刺）时可升顶配（GPT→Astra 6.3 medium，Gemini→Carbon high）吃满智力红利，重置后自动回落常规主力。mode=suggest（默认安全）由 30m 巡查每重置周期推 1 次 Needs you 请主人一键确认；mode=auto 自动升配。"
+    "account_tier_overrides": {},
+    "plan_tiers": {
+      "20x": {
+        "allow_upgrade": true,
+        "scope": "all",
+        "before_reset_hours": 36.0,
+        "min_weekly_percent": 40.0,
+        "min_5h_percent": 20.0,
+        "allow_direct_reset_sprint": true,
+        "note": "20x 档（GPT 20x Pro / Gemini 20x）：额度豪横，精确直接重置冲刺或重置前 <=36h 且周余 >=40%（5h >=20%）可全量升配 Astra 6.3 / Carbon。"
+      },
+      "5x": {
+        "allow_upgrade": true,
+        "scope": "selective_by_time",
+        "before_reset_hours": 24.0,
+        "min_weekly_percent": 50.0,
+        "min_5h_percent": 25.0,
+        "allow_direct_reset_sprint": false,
+        "note": "5x 档（GPT 5x Pro / Gemini 5x Ultra）：额度中等，仅在重置前 <=24h 且周余 >=50%（5h >=25%）时建议按时间与重活选择性切用 Astra/Carbon，不要全量常驻。"
+      },
+      "standard": {
+        "allow_upgrade": false,
+        "scope": "disabled",
+        "note": "普通基础档（GPT Plus/Free；Gemini consumer/2x/1x/free）：额度低，两路一律禁升 Astra 6.3 / Carbon（GPT 冲刺只保持 Sol 6.2，Gemini 保持 Neon）。"
+      }
+    },
+    "note": "常规期第二层走 Neon/Sol 保续航；按套餐三档（20x/5x/standard）自适应升顶配（GPT→Astra 6.3 medium，Gemini→Carbon high），重置后自动回落常规主力。可选 account_tier_overrides 例如 {\"gemini-neon\": \"20x\", \"gpt-sol\": \"standard\"}。mode=suggest（默认安全）每重置周期推 1 次 Needs you；mode=auto 自动升配。"
   },
   "diy": {
     "quota_fields": {

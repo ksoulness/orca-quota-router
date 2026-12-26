@@ -58,4 +58,10 @@ orca plugin restart local.quota-router --json
 - **常规充裕**：Gemini Neon 周余 `>= 30%` 且 5h `>= 10%` → `medium`/`high` 自动优先走 `helium`（省积分）。
 - **重置前自然冲刺窗口**：距周重置 `<= 48h` 且周余 `>= 15%` 且 5h `>= 10%` → 无论 `wb2api` 是否启用，自动优先走 `helium` 把即将清零的额度吃满；面板 L3 徽标显示 `距重置 X.Xh · 重置前自动冲刺`。
 - **回落兜底**：超出上述两个窗口时，自动回落本机 `diy.layers.execution.choices.dsh`（WIN 为 `dsh`，`codex`-only 宿主为 `codex`），`low` 与双枯竭兜底一律走本机 `free` 组。
-- **第二层顶配升档（`premium_upgrade_policy`）**：常规期第二层走 `Neon`/`Sol` 保续航；临近周重置且周余充裕（`<=36h` 且 `>=40%`，Gemini 另需 `5h>=20%`）或精确直接重置冲刺时可升顶配（GPT→`Astra 6.3 medium`、Gemini→`Carbon high`），重置后自动回落常规主力。默认 `mode=suggest` 每重置周期只推 1 次 `Needs you`。**套餐自适应门控**：`gpt_upgrade_allowed_plans: ["pro"]`——Pro 机冲刺可升 `Astra 6.3`，Plus 机（如 `js`）自动保持 `Sol 6.2` 不升 `Astra`（Gemini 侧升 `Carbon` 不受 GPT 套餐影响）。
+- **第二层顶配升档三档矩阵（`premium_upgrade_policy.plan_tiers`）**：常规期第二层走 `Neon`/`Sol` 保续航；按 `infer_plan_tier()` 自动识别套餐档位（可选 `account_tier_overrides` 显式覆盖），重置后自动回落常规主力：
+
+| 套餐档位 | 适用账号 | 升配规则 |
+| :--- | :--- | :--- |
+| **`20x`** | GPT `pro`/`20x` · Gemini `20x` | 精确直接重置冲刺或距自然重置 `<=36h` 且周余 `>=40%`（`5h>=20%`），可全量升配 `Astra 6.3` / `Carbon` |
+| **`5x`** | GPT `5x-pro` · Gemini `5x`/`ultra` | 更严门槛（距重置 `<=24h` / 周余 `>=50%` / `5h>=25%`），标 `selective_by_time`（按时间与重活择优切换，非全量常驻） |
+| **`standard`** | GPT `plus`/`free` · Gemini `consumer`/`2x`/`1x`/`free`/空（如 `js` 机） | `allow_upgrade: false`，两路一律禁升 `Astra 6.3` / `Carbon`（GPT 冲刺只保持 `Sol 6.2`，Gemini 保持 `Neon`） |

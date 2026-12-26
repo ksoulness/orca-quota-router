@@ -71,7 +71,12 @@ python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <Bot名> --summary-
 - **冲刺底线**：精确时间直接重置（`<= 48h`，`direct_reset_sprint_max_hours`）或临近自然重置（`<= 18h`，`natural_sprint_hours`）时底线降到 `sprint_floor_percent = 1.0%`；无 `reset_at` 时回退静态 `10.0%`。
 - **档位**：`sprint / abundant / normal / conserve / exhausted`；`decide_route(..., reset_signals=None)` 返回 `dynamic_budget` 摘要（两通道各自 `hours_to_reset` / `dynamic_floor` / `budget_tier` / `effective_reset_at` / `sprint_active`）。
 - **精确时间直接重置冲刺**：Codex/GPT 重置 → 自动优先切 `Sol` 冲刺（`reason = sol_direct_reset_sprint`）；Gemini 重置 → 锁定 `Neon` 冲刺（`neon_direct_reset_sprint`）；超过 `48h` 只提前预期重置时间，待进入 48h 窗自动转冲刺；冲刺结束/已重置后回落常规优先级（Neon → GPT Pro Sol）。
-- **第二层顶配升档策略（`config.json -> premium_upgrade_policy`）**：常规期第二层走 `Neon`/`Sol` 保续航；临近周重置且周余充裕（默认 `<=36h` 且周余 `>=40%`，Gemini 另需 `5h>=20%`）或精确直接重置冲刺时，可升顶配（GPT→`Astra 6.3 medium`，仅对 `gpt_upgrade_allowed_plans` 默认 `["pro"]` 生效——Plus 机如 `js` 自动保持 `Sol 6.2` 不升 `Astra`；Gemini→`Carbon high`，不受 GPT 套餐影响）吃满智力红利，重置后自动回落常规主力（`auto_restore_after_reset: true`）。默认 `mode = "suggest"` 由 30m 巡查每重置周期只推 1 次合并 `Needs you`（`premium_upgrade_suggestion`）；`mode = "auto"` 自动升配并透传 `owner_approved: true`。
+- **第二层顶配升档三档矩阵（`config.json -> premium_upgrade_policy.plan_tiers`）**：常规期第二层走 `Neon`/`Sol` 保续航；由 `infer_plan_tier()` 按套餐三档自适应（支持 `account_tier_overrides` 显式覆盖），重置后自动回落常规主力（`auto_restore_after_reset: true`）。默认 `mode = "suggest"` 每重置周期只推 1 次合并 `Needs you`（`premium_upgrade_suggestion`）；`mode = "auto"` 自动升配并透传 `owner_approved: true`：
+  | 档位 | 适用套餐 | 门槛与行为 |
+  | --- | --- | --- |
+  | `20x` | GPT `20x Pro` / Gemini `20x` | 精确直接重置冲刺或重置前 `<=36h` 且周余 `>=40%`（`5h >=20%`），可全量升配 `Astra 6.3` / `Carbon` |
+  | `5x` | GPT `5x Pro` / Gemini `5x Ultra` | 更严门槛（`<=24h` / 周余 `>=50%` / `5h >=25%`），标 `selective_by_time`（按时间与重活择优切换，非全量常驻） |
+  | `standard` | GPT `plus`/`free`；Gemini `consumer`/`2x`/`1x`/`free`/空（如 `js` 机） | `allow_upgrade: false`，两路一律禁升 `Astra 6.3` / `Carbon`（GPT 冲刺只保持 `Sol 6.2`，Gemini 保持 `Neon`） |
 
 ## 5. Muse 重置通知 4 条策略（`reset_signals.py`）
 
