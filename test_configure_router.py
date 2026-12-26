@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -16,12 +17,14 @@ HERE = Path(__file__).resolve().parent
 
 class ConfigureRouterTests(unittest.TestCase):
     def _run(self, cfg_path: Path, *args: str) -> dict:
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
         proc = subprocess.run(
             [sys.executable, str(HERE / "configure_router.py"), "--config", str(cfg_path), *args],
             check=True,
             capture_output=True,
             text=True,
             encoding="utf-8",
+            env=env,
             timeout=30,
         )
         return json.loads(proc.stdout)
@@ -159,6 +162,68 @@ class ConfigureRouterTests(unittest.TestCase):
             "defaultChoice",
         ):
             self.assertIn(needle, panel_html)
+
+    def test_exec_default_choice_excludes_free_in_panel_and_cli(self):
+        import re
+
+        panel_html = (HERE / "orca-plugin" / "panel" / "index.html").read_text(encoding="utf-8")
+        m = re.search(r'<select[^>]*id="execDefaultChoice"[^>]*>(.*?)</select>', panel_html, re.S)
+        self.assertIsNotNone(m, "missing #execDefaultChoice select in panel/index.html")
+        values = re.findall(r'<option[^>]*value="([^"]+)"', m.group(1))
+        self.assertNotIn("free", values)
+        self.assertEqual(values, ["auto", "helium", "dsh"])
+        # Legacy default_choice="free" must safely fall back to 'auto' in renderer
+        self.assertIn("execDefSel.querySelector(`option[value=\"${dc}\"]`) ? dc : 'auto'", panel_html)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_data = self._base_config()
+            cfg_data["diy"]["layers"]["execution"]["choices"]["free"] = {
+                "agent": "dsh",
+                "model": "nas/group/free",
+                "effort": "default",
+                "display": "dsh-free（仅简单任务）",
+            }
+            cfg_path.write_text(json.dumps(cfg_data), encoding="utf-8")
+
+            rejected = subprocess.run(
+                [
+                    sys.executable,
+                    str(HERE / "configure_router.py"),
+                    "--config",
+                    str(cfg_path),
+                    "set-layer",
+                    "execution",
+                    "--set-default-choice",
+                    "free",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertNotEqual(rejected.returncode, 0)
+
+            for allowed in ("auto", "helium", "dsh"):
+                self._run(cfg_path, "set-layer", "execution", "--set-default-choice", allowed)
+                saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["diy"]["layers"]["execution"]["default_choice"], allowed)
+
+            # Editing choices.free mapping via --choice free with explicit valid --set-default-choice still works
+            self._run(
+                cfg_path,
+                "set-layer",
+                "execution",
+                "--choice",
+                "free",
+                "--set-default-choice",
+                "auto",
+                "--effort",
+                "low",
+            )
+            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["diy"]["layers"]["execution"]["default_choice"], "auto")
+            self.assertEqual(saved["diy"]["layers"]["execution"]["choices"]["free"]["effort"], "low")
 
     def test_detect_env_codex_only_host_and_apply_preserves_l1_and_analysis_chats(self):
         import configure_router

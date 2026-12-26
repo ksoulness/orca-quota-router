@@ -174,7 +174,7 @@ def detect_environment(
             "agent": primary_agent,
             "model": free_model,
             "effort": free_effort,
-            "display": f"{primary_agent}-free（免费轮询池）",
+            "display": f"{primary_agent}-free（仅简单任务）",
         },
         "helium": {
             "agent": "antigravity",
@@ -316,7 +316,7 @@ def main() -> int:
     set_layer.add_argument("--choice", choices=("auto", "sol", "neon", "dsh", "lite", "free", "helium"))
     set_layer.add_argument(
         "--set-default-choice",
-        choices=("auto", "sol", "neon", "dsh", "lite", "free", "helium"),
+        choices=("auto", "helium", "dsh"),
         help="Explicitly set diy.layers.<layer>.default_choice without tying it to --choice.",
     )
     set_layer.add_argument(

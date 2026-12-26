@@ -128,7 +128,7 @@
             "agent": "dsh",
             "model": "nas/group/free",
             "effort": "default",
-            "display": "dsh-free（免费轮询池）"
+            "display": "dsh-free（仅简单任务）"
           },
           "helium": {
             "agent": "antigravity",
