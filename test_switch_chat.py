@@ -166,7 +166,7 @@ class SwitchChatAndV3Tests(unittest.TestCase):
 
         fake_proc = mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"dispatchId": "d-1"}}))
         with mock.patch("subprocess.run", return_value=fake_proc) as m_run, \
-             mock.patch("sys.argv", ["dispatch_execution.py", "--task", "写脚本", "--handoff", "按步骤实现"]), \
+             mock.patch("sys.argv", ["dispatch_execution.py", "--choice", "dsh", "--strict-choice", "--task", "写脚本", "--handoff", "按步骤实现"]), \
              mock.patch("builtins.print") as m_print:
             rc = dispatch_execution.main()
         self.assertEqual(rc, 0)

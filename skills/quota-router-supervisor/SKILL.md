@@ -11,9 +11,9 @@ description: 监督所有 Orca Bot 的 v3.1 三层额度路由、二维动态底
 
 - **第一层（主聊天 · `dsh / nas/group/deepseek-v4-1-flash`）**：唯一入口与切模型/换卷控制权；极简问答直接答，明确机械小活直接派 `[工作者]`，复杂分析路由给固定第二层。
 - **第二层（每 Bot 固定 1 条 `0.🧭主控：分析与规划，Neon/Sol`）**：只分析规划与拍板派第三层 `[工作者]`，**严禁亲自干活**，不自行切模型。
-- **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；默认 `dsh` Flash（可选免费 `lite`/`free`、`helium`，或 `--choice auto --complexity low|medium|high`）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
+- **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；全服所有 Bot 默认走 `--choice auto --complexity low|medium|high`（`low` 优先免费 `lite`，`medium`/`high` 在 Gemini Neon 周余 `>=30%` 且 5h `>=10%` 时优先分流 AGY `helium` 省 wb2api 积分，`redirect_dsh_to_helium=true` 时还会拦截未加 `--strict-choice` 的 `--choice dsh` 重定向至 `helium`）；**严禁绕开脚本直接裸调 `orca orchestration worker-start --agent dsh`**；显式 `--choice dsh|lite|free|helium` 可用（`dsh`/`lite` 默认 `low`）；单工人精简步数防长上下文滚雪球（超 80 步拆分阶段汇报）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
 - **三层豁免 Bot**（`config.json -> three_layer_exempt_bots`）：**`Router` 与 `Hub`** 不建 `0.🧭主控`，保持单主聊轻架构（Router 另挂专用巡查子聊 `1.🛡️ 全服额度与模型自动巡查救援（每30m）`）。
-- **全聊天分级作用域**：三层分流限制**仅约束各业务 Bot 的 `主聊天（Home）` 与 `0.🧭主控`**；主人在任意 Bot 下手动新建的独立特殊聊天**豁免三层干活限制**（可直接按主人要求在该聊天内干活，仍保留 Router 30m 撞限/无额度自动原地切模型兜底），但**不再豁免全服换卷**：非自动化的普通支线聊天超过 `100` 条 / `14 万字` 高安全线时纳入全服换卷提醒并续接（`rollover-branch`）防卡死；**绑定了定时自动化的固定子聊只告警不盲换**（超 `120` 条 / `18 万字` 提醒人工原子迁绑）。
+- **全聊天分级作用域**：三层分流限制**仅约束各业务 Bot 的 `主聊天（Home）` 与 `0.🧭主控`**；主人在任意 Bot 下手动新建的独立特殊聊天**豁免三层干活限制**（可直接按主人要求在该聊天内干活，仍保留 Router 30m 撞限/无额度自动原地切模型兜底），但**不再豁免全服换卷**：非自动化的普通支线聊天超过 `80` 条 / `11 万字` 高安全线时纳入全服换卷提醒并续接（`rollover-branch`）防卡死；**绑定了定时自动化的固定子聊只告警不盲换**（超 `120` 条 / `18 万字` 提醒人工原子迁绑）。
 - **机械任务免费降本规范**：机械重复巡检/盘点走「确定性脚本 + 短 SKILL + Orca 原生 `--precheck`（0 Token 跳过）+ `dsh / nas/group/lite`（4 免费 NIM + 第 5 顺位 Flash 自动兜底）」；DSH 模型 ID 必须带 `nas/group/` 前缀。
 
 ## 2. 实采、30m 巡查与模型/队列管理
@@ -103,9 +103,9 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 
 | 角色 | 判定 | warn / max | auto 行为 |
 | --- | --- | --- | --- |
-| `Home` | 主聊天 | `60` 条/`8 万字` → `100` 条/`14 万字` | 超线空闲 → 向该 Bot Home 发换卷 nudge（自落盘 `memory/handover-YYYY-MM-DD.md` 并把路径与核心未完事项置顶写入 `MEMORY.md`，再自跑 `orca bot new-chat --json`）；**仅当 Home 自身 `agent == dsh` 时才看 `5MB` 的 `dsh_mb` 触发**（`antigravity`/`codex` 永不触发，且自动排除同目录 worker 会话 jsonl） |
+| `Home` | 主聊天 | `60` 条/`8 万字` → `100` 条/`14 万字` | 超线空闲 → 向该 Bot Home 发换卷 nudge（自落盘 `memory/handover-YYYY-MM-DD.md` 并把路径与核心未完事项置顶写入 `MEMORY.md`，再自跑 `orca bot new-chat --json`）；**仅当 Home 自身 `agent == dsh` 时才看 `2.0MB` 预警 / `3.5MB` 换卷的 `dsh_mb` 触发**（`antigravity`/`codex` 永不触发，且自动排除同目录 worker 会话 jsonl） |
 | `0.🧭主控` | 固定第二层 | `30` 条/`4.5 万字` → `40` 条/`6 万字` | 超线空闲 → nudge 该 Bot Home 后 `rollover_analysis.py rebuild`（旧聊改名 `归档·分析与规划（MM-DD）` 后自动 `chat close` 从侧边栏收起旧标签页、完整保留历史；`--keep-old-open` 跳过） |
-| `branch` | 非自动化普通支线 | `60` 条/`8 万字` → `100` 条/`14 万字` | 超线空闲 → 向该 Bot Home 发支线 nudge，由该 Bot 整理摘要后跑 `rollover-branch`（摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、原聊改名 `归档·<原标题>（MM-DD）`、`continue_branch.py --mode new-branch` 同名新开并喂摘要、随后自动 `chat close` 从侧边栏收起旧标签页并完整保留历史，`--keep-old-open` 跳过） |
+| `branch` | 非自动化普通支线 | `45` 条/`6 万字` → `80` 条/`11 万字` | 超线空闲 → 向该 Bot Home 发支线 nudge，由该 Bot 整理摘要后跑 `rollover-branch`（摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、原聊改名 `归档·<原标题>（MM-DD）`、`continue_branch.py --mode new-branch` 同名新开并喂摘要、随后自动 `chat close` 从侧边栏收起旧标签页并完整保留历史，`--keep-old-open` 跳过） |
 | `automation_bound` | `orca automations list --json` 绑定固定 chat/session 的自动化子聊 | `80` 条/`12 万字` → `120` 条/`18 万字` | **只输出 `action: warn_automation_migrate`，绝不自动新建换卷（防断绑）**，超硬线进 `Needs you` 提醒人工原子迁绑 |
 
 - **插件后台**：`worker.mjs` 每 2h 0-Token 跑 `rollover_analysis.py auto`（超时 180s）；无终端句柄的独立进程按候选链自动补 `--from`：`config.auto_rollover.sender_run_id`（`run:<id>`，durable 且业务 Bot 可回执）→ `orca_session_id:<Router Home chat>`（Orca 当前拒收 `session_caller_chat_not_declarable`，自动跳过）→ `bot:<sender_bot>` 兜底，有 session env 时不传；`out/rollover-levels-cache.json` 按 `lastActivityAt` 复用未变聊天，冷跑约 33s / 热跑约 3s。

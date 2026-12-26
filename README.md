@@ -35,7 +35,7 @@ flowchart TD
     Owner["用户 / 定时任务 / 跨 Bot Handoff"] --> L1["第一层：业务 Bot 主聊天<br/>dsh / DeepSeek V4.1 Flash (low)<br/>⛔ 严禁亲自敲业务命令，只做分流/换卷/回执"]
 
     L1 -->|"极简纯文字问答"| L1Ans["主聊天直接回答"]
-    L1 -->|"明确机械小活 / 跨 Bot 只读取证"| L3["第三层：[工作者] 子聊天<br/>orca orchestration worker-start<br/>默认 dsh Flash / 免费 lite / helium<br/>完成后 2 分钟自动关闭归档"]
+    L1 -->|"明确机械小活 / 跨 Bot 只读取证"| L3["第三层：[工作者] 子聊天<br/>orca orchestration worker-start<br/>默认 auto (low→lite / medium·high→helium 优先，回退 dsh low/high)<br/>完成后 2 分钟自动关闭归档"]
     L1 -->|"故障排查 / 数据分析 / 策略规划<br/>dispatch_branch.py"| L2["第二层：每 Bot 固定 1 条<br/>0.🧭主控：分析与规划，Neon / Sol<br/>只分析与拍板，严禁亲自干活"]
     L2 -->|"拍板派发执行<br/>dispatch_execution.py"| L3
 
@@ -89,7 +89,7 @@ orca-quota-router/
 ├── collect_quota.py                       # 3 源并行只读额度采集器（Orca + AGY + SSH Magpie）+ 周余量突增感知
 ├── switch_chat.py                         # 单聊探测、原地跨 Agent 切换、撞限救援与主控联动改名
 ├── dispatch_branch.py                     # 第一层入口：复用/新建 0.🧭主控、按额度切模型并下发（优先原生 orchestration handoff，失败回退 agent send）；`--steer` 急刹车 + `--effort` 显式覆盖 + conserve 仅新建/换卷降 medium
-├── dispatch_execution.py                  # 第三层 [工作者] 派发器（dsh / lite / free / helium / auto / self-* + --complexity）
+├── dispatch_execution.py                  # 第三层 [工作者] 派发器（默认 auto：读 20m 缓存快照，low→lite / medium·high 充裕时优先 AGY helium 省 wb2api，回退 dsh low/high）
 ├── dispatch_review.py                     # 主人指定双/三方会审派发器（Carbon / Astra / Opus）+ 按需轻量只读盲审 `--reviewer dsh|lite`（`@verifier`，默认绝不自动触发）
 ├── dispatch_worker.py                     # 主人指定特殊 Worker 派发器（pjdsh / pjpi）
 ├── continue_branch.py                     # 撞限续接（原地优先，被拒才兜底新分支）

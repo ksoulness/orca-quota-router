@@ -137,7 +137,7 @@ def blind_reviewer(key: str, config: dict[str, Any] | None = None) -> dict[str, 
         "name": f"Blind-{normalized.upper()}",
         "agent": selected.get("agent") or agent,
         "model": selected.get("model") or model,
-        "effort": selected.get("effort") or effort,
+        "effort": effort,
     }
 
 

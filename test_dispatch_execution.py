@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Unit tests for dispatch_execution.py P1 wb2api credit-saving routing & snapshot cache."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import dispatch_execution
+
+
+def _make_snapshot(
+    *,
+    provider: str = "gemini-neon",
+    neon_weekly: float = 66.5,
+    neon_5h: float = 90.0,
+    neon_tier: str = "abundant",
+    wb2api_pct: float | None = 14.6,
+    sol_tier: str = "abundant",
+) -> dict:
+    entries = [
+        {
+            "provider": "gemini-neon",
+            "window": "weekly",
+            "remaining_percent": neon_weekly,
+            "status": "ok",
+            "active": True,
+        },
+        {
+            "provider": "gemini-neon",
+            "window": "5h",
+            "remaining_percent": neon_5h,
+            "status": "ok",
+            "active": True,
+        },
+    ]
+    return {
+        "entries": entries,
+        "wb2api": {"status": "ok", "remaining_percent": wb2api_pct} if wb2api_pct is not None else {},
+        "routing": {
+            "decision": {
+                "provider": provider,
+                "weekly_remaining_percent": neon_weekly if provider == "gemini-neon" else 100.0,
+                "short_window": {"window": "5h", "remaining_percent": neon_5h},
+            },
+            "dynamic_budget": {
+                "gemini-neon": {"budget_tier": neon_tier, "remaining_percent": neon_weekly},
+                "gpt-sol": {"budget_tier": sol_tier, "remaining_percent": 100.0},
+            },
+        },
+    }
+
+
+class DispatchExecutionP1Tests(unittest.TestCase):
+    def test_defaults_use_low_effort_for_dsh_and_lite(self):
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["dsh"][2], "low")
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["lite"][2], "low")
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["helium"], ("antigravity", "gemini-helium", "medium"))
+
+    def test_auto_routes_low_to_free_lite(self):
+        choice, info = dispatch_execution.resolve_auto_choice(_make_snapshot(), complexity="low")
+        self.assertEqual(choice, "lite")
+        self.assertEqual(info["reason"], "complexity_low_free_lite")
+
+    def test_auto_routes_medium_and_high_to_helium_when_neon_abundant(self):
+        snap = _make_snapshot(neon_weekly=66.5, neon_5h=90.0, wb2api_pct=14.6)
+        choice_m, info_m = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
+        self.assertEqual(choice_m, "helium")
+        self.assertEqual(info_m["reason"], "wb2api_save_prefer_helium")
+        self.assertTrue(info_m["helium_abundant"])
+        self.assertEqual(info_m["wb2api_remaining_percent"], 14.6)
+
+        choice_h, info_h = dispatch_execution.resolve_auto_choice(snap, complexity="high")
+        self.assertEqual(choice_h, "helium")
+        self.assertEqual(info_h["reason"], "complexity_high_prefer_helium")
+        self.assertIsNone(info_h["recommended_effort"])
+
+    def test_auto_falls_back_to_dsh_when_neon_below_thresholds(self):
+        low_weekly = _make_snapshot(neon_weekly=20.0, neon_5h=80.0, wb2api_pct=14.6)
+        c_m, i_m = dispatch_execution.resolve_auto_choice(low_weekly, complexity="medium")
+        self.assertEqual(c_m, "dsh")
+        self.assertFalse(i_m["helium_abundant"])
+        self.assertIsNone(i_m["recommended_effort"])
+
+        c_h, i_h = dispatch_execution.resolve_auto_choice(low_weekly, complexity="high")
+        self.assertEqual(c_h, "dsh")
+        self.assertEqual(i_h["recommended_effort"], "high")
+        self.assertIn("helium", i_h["hint"])
+
+        low_5h = _make_snapshot(neon_weekly=80.0, neon_5h=5.0, wb2api_pct=14.6)
+        c_m2, _ = dispatch_execution.resolve_auto_choice(low_5h, complexity="medium")
+        self.assertEqual(c_m2, "dsh")
+
+    def test_auto_medium_respects_wb2api_threshold_when_prefer_flag_false(self):
+        cfg = {"execution_routing": {"prefer_helium_for_medium": False, "prefer_helium_when_wb2api_below_percent": 30.0}}
+        wb_low = _make_snapshot(wb2api_pct=15.0)
+        self.assertEqual(
+            dispatch_execution.resolve_auto_choice(wb_low, complexity="medium", config=cfg)[0],
+            "helium",
+        )
+        wb_high = _make_snapshot(wb2api_pct=55.0)
+        self.assertEqual(
+            dispatch_execution.resolve_auto_choice(wb_high, complexity="medium", config=cfg)[0],
+            "dsh",
+        )
+
+    def test_auto_medium_falls_back_to_lite_when_budget_exhausted(self):
+        snap = _make_snapshot(provider="gpt-sol", sol_tier="exhausted")
+        choice, info = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
+        self.assertEqual(choice, "lite")
+        self.assertEqual(info["reason"], "budget_exhausted_fallback_free_lite")
+
+    def test_load_quota_snapshot_cached_fresh_vs_expired_vs_corrupt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config.json"
+            out_dir = root / "out"
+            out_dir.mkdir(parents=True)
+            snap_file = out_dir / "unified-quota-live.json"
+            cached_data = {"source": "cached", "routing": {"decision": {"provider": "gemini-neon"}}}
+            snap_file.write_text(json.dumps(cached_data), encoding="utf-8")
+            cfg = {"execution_routing": {"snapshot_cache_max_age_minutes": 20}}
+
+            with mock.patch.object(dispatch_execution, "read_quota_snapshot") as mock_read:
+                got = dispatch_execution.load_quota_snapshot_cached(str(cfg_path), cfg)
+                self.assertEqual(got["source"], "cached")
+                mock_read.assert_not_called()
+
+            # Expire mtime by 30 minutes
+            old_ts = time.time() - 1800
+            os.utime(snap_file, (old_ts, old_ts))
+            with mock.patch.object(dispatch_execution, "read_quota_snapshot", return_value={"source": "fresh"}) as mock_read:
+                got = dispatch_execution.load_quota_snapshot_cached(str(cfg_path), cfg)
+                self.assertEqual(got["source"], "fresh")
+                mock_read.assert_called_once_with(str(cfg_path))
+
+            # Fresh but corrupted JSON -> fallback
+            snap_file.write_text("{broken json", encoding="utf-8")
+            now_ts = time.time()
+            os.utime(snap_file, (now_ts, now_ts))
+            with mock.patch.object(dispatch_execution, "read_quota_snapshot", return_value={"source": "recovered"}) as mock_read:
+                got = dispatch_execution.load_quota_snapshot_cached(str(cfg_path), cfg)
+                self.assertEqual(got["source"], "recovered")
+                mock_read.assert_called_once_with(str(cfg_path))
+
+    def test_build_worker_spec_includes_step_budget_guard(self):
+        spec = dispatch_execution.build_worker_spec("t", "task", "handoff", "helium")
+        self.assertIn("超 80 步", spec)
+
+    def test_main_uses_recommended_effort_and_emits_auto_routing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config.json"
+            out_dir = root / "out"
+            out_dir.mkdir(parents=True)
+            cfg = {
+                "diy": {
+                    "layers": {
+                        "execution": {
+                            "default_choice": "auto",
+                            "choices": {
+                                "dsh": {"agent": "dsh", "model": "nas/group/deepseek-v4-1-flash", "effort": "low"},
+                                "helium": {"agent": "antigravity", "model": "gemini-helium", "effort": "medium"},
+                            },
+                        }
+                    }
+                },
+                "execution_routing": {"snapshot_cache_max_age_minutes": 20},
+            }
+            cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+            # Neon weekly below 30% -> high falls back to dsh with recommended_effort=high
+            (out_dir / "unified-quota-live.json").write_text(
+                json.dumps(_make_snapshot(neon_weekly=18.0, neon_5h=80.0)),
+                encoding="utf-8",
+            )
+            fake_proc = mock.Mock(stdout=json.dumps({"dispatchId": "ctx_1"}))
+            argv = [
+                "dispatch_execution.py",
+                "--config",
+                str(cfg_path),
+                "--complexity",
+                "high",
+                "--task",
+                "demo",
+                "--handoff",
+                "do it",
+            ]
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(dispatch_execution, "resolve_orca_bin", return_value="orca"),
+                mock.patch.object(dispatch_execution.subprocess, "run", return_value=fake_proc) as mock_run,
+            ):
+                from io import StringIO
+                buf = StringIO()
+                with mock.patch.object(sys, "stdout", buf):
+                    rc = dispatch_execution.main()
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["choice"], "dsh")
+            self.assertEqual(payload["effort"], "high")
+            self.assertEqual(payload["auto_routing"]["recommended_effort"], "high")
+            called_cmd = mock_run.call_args.args[0]
+            self.assertIn("--effort", called_cmd)
+            self.assertEqual(called_cmd[called_cmd.index("--effort") + 1], "high")
+
+    def _run_main_with_config(self, cfg: dict, snapshot: dict, extra_args: list[str]) -> tuple[dict, list[str]]:
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config.json"
+            out_dir = root / "out"
+            out_dir.mkdir(parents=True)
+            cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+            (out_dir / "unified-quota-live.json").write_text(json.dumps(snapshot), encoding="utf-8")
+            fake_proc = mock.Mock(stdout=json.dumps({"dispatchId": "ctx_redir"}))
+            argv = [
+                "dispatch_execution.py",
+                "--config",
+                str(cfg_path),
+                "--task",
+                "demo",
+                "--handoff",
+                "do it",
+                *extra_args,
+            ]
+            buf = StringIO()
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(dispatch_execution, "resolve_orca_bin", return_value="orca"),
+                mock.patch.object(dispatch_execution.subprocess, "run", return_value=fake_proc) as mock_run,
+                mock.patch.object(sys, "stdout", buf),
+            ):
+                rc = dispatch_execution.main()
+            self.assertEqual(rc, 0)
+            return json.loads(buf.getvalue()), mock_run.call_args.args[0]
+
+    def test_redirect_dsh_to_helium_intercepts_and_normalizes_effort(self):
+        cfg = {
+            "diy": {
+                "layers": {
+                    "execution": {
+                        "default_choice": "auto",
+                        "choices": {
+                            "dsh": {"agent": "dsh", "model": "nas/group/deepseek-v4-1-flash", "effort": "low"},
+                            "helium": {"agent": "antigravity", "model": "gemini-helium", "effort": "medium"},
+                        },
+                    }
+                }
+            },
+            "execution_routing": {
+                "redirect_dsh_to_helium": True,
+                "prefer_helium_when_neon_weekly_min_percent": 30.0,
+                "prefer_helium_when_neon_5h_min_percent": 10.0,
+                "snapshot_cache_max_age_minutes": 20,
+            },
+        }
+        abundant = _make_snapshot(neon_weekly=66.5, neon_5h=90.0, wb2api_pct=14.6)
+
+        payload, cmd = self._run_main_with_config(cfg, abundant, ["--choice", "dsh"])
+        self.assertEqual(payload["choice"], "helium")
+        self.assertEqual(payload["agent"], "antigravity")
+        self.assertEqual(payload["model"], "gemini-helium")
+        self.assertEqual(payload["effort"], "medium")
+        self.assertEqual(payload["redirected_from"], "dsh")
+        self.assertEqual(payload["redirect_reason"], "redirect_dsh_to_helium")
+        self.assertEqual(cmd[cmd.index("--agent") + 1], "antigravity")
+
+        payload_max, cmd_max = self._run_main_with_config(cfg, abundant, ["--choice", "dsh", "--effort", "max"])
+        self.assertEqual(payload_max["choice"], "helium")
+        self.assertEqual(payload_max["effort"], "medium")
+        self.assertEqual(cmd_max[cmd_max.index("--effort") + 1], "medium")
+
+    def test_redirect_dsh_skipped_with_strict_choice_or_low_neon(self):
+        cfg = {
+            "diy": {
+                "layers": {
+                    "execution": {
+                        "default_choice": "auto",
+                        "choices": {
+                            "dsh": {"agent": "dsh", "model": "nas/group/deepseek-v4-1-flash", "effort": "low"},
+                            "helium": {"agent": "antigravity", "model": "gemini-helium", "effort": "medium"},
+                        },
+                    }
+                }
+            },
+            "execution_routing": {
+                "redirect_dsh_to_helium": True,
+                "prefer_helium_when_neon_weekly_min_percent": 30.0,
+                "prefer_helium_when_neon_5h_min_percent": 10.0,
+                "snapshot_cache_max_age_minutes": 20,
+            },
+        }
+        abundant = _make_snapshot(neon_weekly=66.5, neon_5h=90.0, wb2api_pct=14.6)
+        payload_strict, _ = self._run_main_with_config(cfg, abundant, ["--choice", "dsh", "--strict-choice"])
+        self.assertEqual(payload_strict["choice"], "dsh")
+        self.assertIsNone(payload_strict["redirected_from"])
+        self.assertIsNone(payload_strict["redirect_reason"])
+
+        low_neon = _make_snapshot(neon_weekly=20.0, neon_5h=80.0, wb2api_pct=14.6)
+        payload_low, _ = self._run_main_with_config(cfg, low_neon, ["--choice", "dsh"])
+        self.assertEqual(payload_low["choice"], "dsh")
+        self.assertIsNone(payload_low["redirected_from"])
+        self.assertIsNone(payload_low["redirect_reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()

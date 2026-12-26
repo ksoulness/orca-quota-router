@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """v3 Layer 3 Execution Launcher: spawn supervised Orca `[工作者]` child workers (`orca orchestration worker-start`).
 
-- Default choice is `dsh` (DeepSeek V4.1 Flash, high).
+- Default choice is `auto` (intelligently routes low->lite, medium/high->helium when Neon is abundant to save wb2api credits, fallback dsh low/high).
 - `helium` checks Neon AGY quota eligibility before launch.
 - `self-neon` / `self-sol` require `--owner-approved` (when owner explicitly authorizes the expensive
   model to execute work itself, it STILL runs as an isolated Layer 3 `[工作者]` child worker that
@@ -14,6 +14,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -24,24 +25,130 @@ OWNER_APPROVED_CHOICES = frozenset({"self-neon", "self-sol"})
 COMPLEXITY_LEVELS = ("low", "medium", "high")
 EXECUTION_CHOICES = ("dsh", "lite", "free", "helium", "auto", "self-neon", "self-sol")
 EXECUTION_DEFAULTS = {
-    "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "high"),
-    "lite": ("dsh", "nas/group/lite", "high"),
+    "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "low"),
+    "lite": ("dsh", "nas/group/lite", "low"),
     "free": ("dsh", "nas/group/free", "default"),
     "helium": ("antigravity", "gemini-helium", "medium"),
     "self-neon": ("antigravity", "gemini-4-neon", "high"),
     "self-sol": ("codex", "nas/group/gpt-6-2-sol", "medium"),
 }
 
+DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
+    "prefer_helium_for_medium": True,
+    "redirect_dsh_to_helium": False,
+    "prefer_helium_when_neon_weekly_min_percent": 30.0,
+    "prefer_helium_when_neon_5h_min_percent": 10.0,
+    "prefer_helium_when_wb2api_below_percent": 30.0,
+    "snapshot_cache_max_age_minutes": 20,
+}
+
+DSH_ONLY_EFFORTS = frozenset({"max", "default"})
+
+
+def _get_execution_routing_policy(config: dict[str, Any] | None) -> dict[str, Any]:
+    policy_cfg = dict(DEFAULT_EXECUTION_ROUTING)
+    raw_cfg = (config or {}).get("execution_routing")
+    if isinstance(raw_cfg, dict):
+        policy_cfg.update(raw_cfg)
+    return policy_cfg
+
+
+def _evaluate_helium_abundant(
+    snapshot: dict[str, Any] | None,
+    policy_cfg: dict[str, Any],
+) -> tuple[bool, bool, float | None, float | None]:
+    """Return (helium_ok, helium_abundant, neon_weekly, neon_5h)."""
+    neon_weekly_min = _to_float(policy_cfg.get("prefer_helium_when_neon_weekly_min_percent"))
+    if neon_weekly_min is None:
+        neon_weekly_min = 30.0
+    neon_5h_min = _to_float(policy_cfg.get("prefer_helium_when_neon_5h_min_percent"))
+    if neon_5h_min is None:
+        neon_5h_min = 10.0
+
+    routing = (snapshot or {}).get("routing") or {}
+    dynamic_budget = routing.get("dynamic_budget") or {}
+    neon_row = dynamic_budget.get("gemini-neon") if isinstance(dynamic_budget, dict) else None
+    neon_tier = neon_row.get("budget_tier") if isinstance(neon_row, dict) else None
+
+    helium_ok, _ = execution_choice_allowed("helium", snapshot)
+    neon_weekly, neon_5h = _extract_neon_remaining(snapshot)
+
+    if not helium_ok:
+        helium_abundant = False
+    elif neon_weekly is None and neon_5h is None:
+        helium_abundant = neon_tier not in ("conserve", "exhausted")
+    else:
+        weekly_ok = neon_weekly is None or neon_weekly >= neon_weekly_min
+        h5_ok = neon_5h is None or neon_5h >= neon_5h_min
+        helium_abundant = weekly_ok and h5_ok
+    return helium_ok, helium_abundant, neon_weekly, neon_5h
+
+
+def _to_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_neon_remaining(snapshot: dict[str, Any] | None) -> tuple[float | None, float | None]:
+    """Return (weekly_remaining_percent, h5_remaining_percent) for Gemini Neon."""
+    if not isinstance(snapshot, dict):
+        return None, None
+    routing = snapshot.get("routing") or {}
+    decision = routing.get("decision") or {}
+    dynamic_budget = routing.get("dynamic_budget") or {}
+    neon_db = dynamic_budget.get("gemini-neon") if isinstance(dynamic_budget, dict) else None
+    weekly = _to_float(neon_db.get("remaining_percent")) if isinstance(neon_db, dict) else None
+    h5: float | None = None
+
+    entries = snapshot.get("entries")
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("provider") != "gemini-neon" or entry.get("status") != "ok":
+                continue
+            win = str(entry.get("window") or "").strip().lower()
+            pct = _to_float(entry.get("remaining_percent"))
+            if pct is None:
+                continue
+            if win == "weekly" and weekly is None:
+                weekly = pct
+            elif win == "5h" and h5 is None:
+                h5 = pct
+
+    if decision.get("provider") == "gemini-neon":
+        if weekly is None:
+            weekly = _to_float(decision.get("weekly_remaining_percent"))
+            if weekly is None and str(decision.get("window") or "").lower() == "weekly":
+                weekly = _to_float(decision.get("remaining_percent"))
+        if h5 is None:
+            short = decision.get("short_window")
+            if isinstance(short, dict) and str(short.get("window") or "").lower() == "5h":
+                h5 = _to_float(short.get("remaining_percent"))
+    return weekly, h5
+
 
 def resolve_auto_choice(
     snapshot: dict[str, Any] | None,
     *,
     complexity: str = "medium",
+    config: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """``--choice auto``：按实时 budget_tier 与 complexity 选执行档位（low->lite / medium->dsh / high->dsh+helium 提示）。"""
+    """``--choice auto``：按实时额度与 complexity 智能分流（low->lite / medium|high 充裕时优先 helium 省 wb2api 积分）。"""
     level = str(complexity or "medium").strip().lower()
     if level not in COMPLEXITY_LEVELS:
         level = "medium"
+
+    policy_cfg = _get_execution_routing_policy(config)
+    prefer_helium_for_medium = bool(policy_cfg.get("prefer_helium_for_medium", True))
+    wb2api_below_pct = _to_float(policy_cfg.get("prefer_helium_when_wb2api_below_percent"))
+    if wb2api_below_pct is None:
+        wb2api_below_pct = 30.0
+
     routing = (snapshot or {}).get("routing") or {}
     decision = routing.get("decision") or {}
     dynamic_budget = routing.get("dynamic_budget") or {}
@@ -52,27 +159,41 @@ def resolve_auto_choice(
         if isinstance(row, dict):
             tiers[key] = row.get("budget_tier")
     provider_tier = tiers.get(provider) if provider else None
+
+    helium_ok, helium_abundant, neon_weekly, neon_5h = _evaluate_helium_abundant(snapshot, policy_cfg)
+    wb2api_pct = _to_float(((snapshot or {}).get("wb2api") or {}).get("remaining_percent"))
+
     info: dict[str, Any] = {
         "complexity": level,
         "provider": provider,
         "provider_budget_tier": provider_tier,
         "budget_tiers": tiers,
-        "helium_available": False,
+        "neon_weekly_remaining_percent": neon_weekly,
+        "neon_5h_remaining_percent": neon_5h,
+        "wb2api_remaining_percent": wb2api_pct,
+        "helium_available": helium_ok,
+        "helium_abundant": helium_abundant,
+        "recommended_effort": None,
         "hint": None,
     }
 
     if level == "low":
         choice, reason = "lite", "complexity_low_free_lite"
     elif level == "high":
-        choice, reason = "dsh", "complexity_high_default_dsh"
-        helium_ok, _ = execution_choice_allowed("helium", snapshot)
-        if helium_ok:
-            info["helium_available"] = True
-            info["hint"] = "helium 可用：如需更高质量，可显式 --choice helium（共享 Neon 可用 AGY 额度）"
+        if helium_abundant:
+            choice, reason = "helium", "complexity_high_prefer_helium"
+        else:
+            choice, reason = "dsh", "complexity_high_default_dsh"
+            info["recommended_effort"] = "high"
+            if helium_ok:
+                info["hint"] = "helium 可用但低于充裕门槛：如需更高质量，可显式 --choice helium"
     else:
         budget_exhausted = provider in (None, "none") or provider_tier == "exhausted"
+        wb2api_low = wb2api_pct is not None and wb2api_pct < wb2api_below_pct
         if budget_exhausted:
             choice, reason = "lite", "budget_exhausted_fallback_free_lite"
+        elif helium_abundant and (prefer_helium_for_medium or wb2api_low):
+            choice, reason = "helium", "wb2api_save_prefer_helium"
         else:
             choice, reason = "dsh", "complexity_medium_default_dsh"
 
@@ -115,6 +236,28 @@ def read_quota_snapshot(config_path: str) -> dict[str, Any]:
     return json.loads(result.stdout)
 
 
+def load_quota_snapshot_cached(
+    config_path: str,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read `out/unified-quota-live.json` if fresh and valid; otherwise fall back to `read_quota_snapshot`."""
+    routing_cfg = (config or {}).get("execution_routing") or {}
+    max_age_min = _to_float(routing_cfg.get("snapshot_cache_max_age_minutes"))
+    if max_age_min is None:
+        max_age_min = 20.0
+    snapshot_path = Path(config_path).resolve().parent / "out" / "unified-quota-live.json"
+    if max_age_min > 0 and snapshot_path.is_file():
+        try:
+            age_seconds = time.time() - snapshot_path.stat().st_mtime
+            if age_seconds <= max_age_min * 60.0:
+                data = json.loads(snapshot_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except (OSError, ValueError, TypeError):
+            pass
+    return read_quota_snapshot(config_path)
+
+
 def build_worker_spec(title: str, task: str, handoff: str, choice: str) -> str:
     role_note = (
         f"你是主人明确授权的第三层自干 `[工作者]`（{choice}），负责在隔离工作会话里完成以下已批准工作。"
@@ -134,6 +277,7 @@ def build_worker_spec(title: str, task: str, handoff: str, choice: str) -> str:
 执行要求：
 - 先核对工作区和执行前状态。
 - 只完成交接中明确的具体工作，不偏题重做上层分析。
+- 单工人尽量精简工具调用与上下文，避免无意义长轮询；超 80 步的大任务应拆分为阶段性子任务汇报。
 - 实测验证改动，记录修改文件、命令结果、验证结果和未完成项。
 - 遇到权限、额度或环境阻塞时停止当前动作并回报，不自行改路由。
 - 完成后把结构化结果回报派发方（第二层分析聊天或第一层主聊天）。
@@ -154,15 +298,20 @@ def main() -> int:
     parser.add_argument(
         "--choice",
         choices=EXECUTION_CHOICES,
-        help="Execution model choice (defaults to config.json -> dsh).",
+        help="Execution model choice (defaults to config.json -> auto).",
     )
     parser.add_argument(
         "--complexity",
         choices=COMPLEXITY_LEVELS,
         default="medium",
-        help="Task complexity for --choice auto: low->lite / medium->dsh / high->dsh(+helium hint).",
+        help="Task complexity for --choice auto: low->lite / medium|high->helium when Neon abundant, else dsh(low/high).",
     )
     parser.add_argument("--owner-approved", action="store_true", help="Required for self-neon / self-sol.")
+    parser.add_argument(
+        "--strict-choice",
+        action="store_true",
+        help="Disable execution_routing.redirect_dsh_to_helium interception for explicit --choice dsh.",
+    )
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--title")
@@ -172,12 +321,30 @@ def main() -> int:
 
     config = load_config(args.config)
     execution = config.get("diy", {}).get("layers", {}).get("execution", {})
-    choice = args.choice or execution.get("default_choice") or "dsh"
+    policy_cfg = _get_execution_routing_policy(config)
+    choice = args.choice or execution.get("default_choice") or "auto"
 
-    snapshot = read_quota_snapshot(args.config) if choice in ("helium", "auto") else None
+    redirected_from: str | None = None
+    redirect_reason: str | None = None
+    snapshot: dict[str, Any] | None = None
     auto_info: dict[str, Any] | None = None
+
+    should_redirect_dsh = (
+        choice == "dsh"
+        and not args.strict_choice
+        and bool(policy_cfg.get("redirect_dsh_to_helium", False))
+    )
+    if choice in ("helium", "auto") or should_redirect_dsh:
+        snapshot = load_quota_snapshot_cached(args.config, config)
+
     if choice == "auto":
-        choice, auto_info = resolve_auto_choice(snapshot, complexity=args.complexity)
+        choice, auto_info = resolve_auto_choice(snapshot, complexity=args.complexity, config=config)
+    elif should_redirect_dsh:
+        _, helium_abundant, _, _ = _evaluate_helium_abundant(snapshot, policy_cfg)
+        if helium_abundant:
+            redirected_from = "dsh"
+            redirect_reason = "redirect_dsh_to_helium"
+            choice = "helium"
 
     allowed, reason = execution_choice_allowed(
         choice,
@@ -191,7 +358,11 @@ def main() -> int:
     defaults = EXECUTION_DEFAULTS[choice]
     agent = selected.get("agent", defaults[0])
     model = args.model or selected.get("model", defaults[1])
-    effort = args.effort or selected.get("effort", defaults[2])
+    recommended_effort = (auto_info or {}).get("recommended_effort")
+    effective_effort_arg = args.effort
+    if redirected_from == "dsh" and effective_effort_arg in DSH_ONLY_EFFORTS:
+        effective_effort_arg = None
+    effort = effective_effort_arg or recommended_effort or selected.get("effort", defaults[2])
     title = args.title or args.task.splitlines()[0][:100]
     spec = build_worker_spec(title, args.task, args.handoff, choice)
 
@@ -237,6 +408,9 @@ def main() -> int:
                 "choice": choice,
                 "complexity": args.complexity,
                 "auto_resolution": auto_info,
+                "auto_routing": auto_info,
+                "redirected_from": redirected_from,
+                "redirect_reason": redirect_reason,
                 "agent": agent,
                 "model": model,
                 "effort": effort,

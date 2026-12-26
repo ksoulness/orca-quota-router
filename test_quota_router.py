@@ -172,8 +172,10 @@ class RouterTests(unittest.TestCase):
 
     def test_execution_layer_has_deepseek_default_and_helium_option(self):
         execution = CONFIG["diy"]["layers"]["execution"]
-        self.assertEqual(execution["default_choice"], "dsh")
+        self.assertEqual(execution["default_choice"], "auto")
         self.assertEqual(execution["choices"]["dsh"]["agent"], "dsh")
+        self.assertEqual(execution["choices"]["dsh"]["effort"], "low")
+        self.assertEqual(execution["choices"]["lite"]["effort"], "low")
         self.assertEqual(execution["choices"]["helium"]["agent"], "antigravity")
         self.assertEqual(execution["choices"]["helium"]["model"], "gemini-helium")
         self.assertEqual(execution["choices"]["helium"]["effort"], "medium")
@@ -501,9 +503,10 @@ class DispatchExecutionChoiceTests(unittest.TestCase):
         self.assertEqual(dispatch_execution.resolve_auto_choice(self.SNAPSHOT, complexity="medium")[0], "dsh")
         choice, info = dispatch_execution.resolve_auto_choice(self.SNAPSHOT, complexity="high")
         self.assertEqual(choice, "dsh")
+        self.assertEqual(info["recommended_effort"], "high")
         self.assertFalse(info["helium_available"])
 
-    def test_auto_high_hints_helium_when_neon_is_eligible(self):
+    def test_auto_high_prefers_helium_when_neon_is_eligible(self):
         snapshot = {
             "routing": {
                 "decision": {"provider": "gemini-neon"},
@@ -511,9 +514,10 @@ class DispatchExecutionChoiceTests(unittest.TestCase):
             }
         }
         choice, info = dispatch_execution.resolve_auto_choice(snapshot, complexity="high")
-        self.assertEqual(choice, "dsh")
+        self.assertEqual(choice, "helium")
         self.assertTrue(info["helium_available"])
-        self.assertIn("helium", info["hint"])
+        self.assertTrue(info["helium_abundant"])
+        self.assertEqual(info["reason"], "complexity_high_prefer_helium")
 
     def test_auto_medium_falls_back_to_free_lite_when_budget_exhausted(self):
         snapshot = {

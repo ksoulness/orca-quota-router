@@ -74,18 +74,18 @@
       },
       "execution": {
         "label": "第三层执行（[工作者]子聊天）",
-        "default_choice": "dsh",
+        "default_choice": "auto",
         "choices": {
           "dsh": {
             "agent": "dsh",
             "model": "nas/group/deepseek-v4-1-flash",
-            "effort": "high",
+            "effort": "low",
             "display": "dsh-DeepSeekv4.1flash"
           },
           "lite": {
             "agent": "dsh",
             "model": "nas/group/lite",
-            "effort": "high",
+            "effort": "low",
             "display": "dsh-lite（免费NVIDIA NIM顺序池 + Flash兜底）"
           },
           "free": {
@@ -253,8 +253,8 @@
     "warn_chars": 80000,
     "max_messages": 100,
     "max_chars": 140000,
-    "warn_dsh_mb": 3.0,
-    "max_dsh_mb": 5.0
+    "warn_dsh_mb": 2.0,
+    "max_dsh_mb": 3.5
   },
   "analysis_rollover": {
     "default_title": "0.🧭主控：分析与规划",
@@ -264,11 +264,20 @@
     "max_chars": 60000
   },
   "branch_rollover": {
-    "warn_messages": 60,
-    "warn_chars": 80000,
-    "max_messages": 100,
-    "max_chars": 140000,
+    "warn_messages": 45,
+    "warn_chars": 60000,
+    "max_messages": 80,
+    "max_chars": 110000,
     "note": "普通支线长聊（非固定 0.🧭主控、非自动化绑定）：超 max 后 auto 只向该 Bot Home 发支线换卷 nudge，由该 Bot 整理摘要后执行 rollover-branch 续接。"
+  },
+  "execution_routing": {
+    "prefer_helium_for_medium": true,
+    "redirect_dsh_to_helium": false,
+    "prefer_helium_when_neon_weekly_min_percent": 30.0,
+    "prefer_helium_when_neon_5h_min_percent": 10.0,
+    "prefer_helium_when_wb2api_below_percent": 30.0,
+    "snapshot_cache_max_age_minutes": 20,
+    "note": "第三层 --choice auto 智能分流：low 优先免费 lite；medium/high 在 Gemini Neon 周余>=30% 且 5h>=10% 时优先分流 AGY helium（省 wb2api 积分）；redirect_dsh_to_helium=true 时拦截全服未加 --strict-choice 的 --choice dsh 重定向至 helium。"
   },
   "automation_rollover": {
     "warn_messages": 80,

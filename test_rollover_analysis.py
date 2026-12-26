@@ -155,14 +155,14 @@ class CollectContextLevelsTests(unittest.TestCase):
         self.assertNotIn("s-win", win_branches, "固定 0.🧭主控 分析聊不重复算支线")
         self.assertNotIn("closed-1", win_branches, "已关闭聊天排除")
 
-        # 阈值：自动化 80/120000/120/180000；普通支线 60/80000/100/140000
+        # 阈值：自动化 80/120000/120/180000；普通支线 45/60000/80/110000
         by_sid = {sid: kw for sid, kw in calls}
         self.assertEqual(by_sid["l2-router"]["warn_messages"], 80)
         self.assertEqual(by_sid["l2-router"]["max_messages"], 120)
         self.assertEqual(by_sid["l2-router"]["max_chars"], 180000)
-        self.assertEqual(by_sid["branch-1"]["warn_messages"], 60)
-        self.assertEqual(by_sid["branch-1"]["max_messages"], 100)
-        self.assertEqual(by_sid["branch-1"]["max_chars"], 140000)
+        self.assertEqual(by_sid["branch-1"]["warn_messages"], 45)
+        self.assertEqual(by_sid["branch-1"]["max_messages"], 80)
+        self.assertEqual(by_sid["branch-1"]["max_chars"], 110000)
 
     def test_branch_and_automation_rollover_actions(self):
         levels = {"branch-1": "rollover", "l2-router": "rollover"}
