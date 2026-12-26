@@ -166,8 +166,17 @@ class SwitchChatAndV3Tests(unittest.TestCase):
         self.assertTrue(allowed_ok)
 
         fake_proc = mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"dispatchId": "d-1"}}))
+        example_cfg = Path(__file__).resolve().parent / "config.example.json"
+        argv = [
+            "dispatch_execution.py",
+            "--config", str(example_cfg if example_cfg.is_file() else quota_router.CONFIG_PATH),
+            "--choice", "dsh",
+            "--strict-choice",
+            "--task", "写脚本",
+            "--handoff", "按步骤实现",
+        ]
         with mock.patch("subprocess.run", return_value=fake_proc) as m_run, \
-             mock.patch("sys.argv", ["dispatch_execution.py", "--choice", "dsh", "--strict-choice", "--task", "写脚本", "--handoff", "按步骤实现"]), \
+             mock.patch("sys.argv", argv), \
              mock.patch("builtins.print") as m_print:
             rc = dispatch_execution.main()
         self.assertEqual(rc, 0)
