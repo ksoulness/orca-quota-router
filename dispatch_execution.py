@@ -333,11 +333,35 @@ def execution_choice_allowed(
         if decision.get("provider") == "gemini-neon":
             return True, "helium_shares_neon_eligible_agy_quota"
         steps = routing.get("steps")
-        if isinstance(steps, list) and any(
-            isinstance(step, dict) and step.get("stage") == "neon_main" and step.get("eligible") is True
-            for step in steps
-        ):
-            return True, "helium_shares_neon_eligible_agy_quota"
+        neon_step_found = False
+        if isinstance(steps, list):
+            for step in steps:
+                if isinstance(step, dict) and step.get("stage") == "neon_main":
+                    neon_step_found = True
+                    if step.get("eligible") is True:
+                        return True, "helium_shares_neon_eligible_agy_quota"
+                    if step.get("eligible") is False:
+                        return False, "helium_requires_neon_eligible_agy_quota"
+        if not neon_step_found:
+            dynamic_budget = routing.get("dynamic_budget") or {}
+            neon_db = dynamic_budget.get("gemini-neon") if isinstance(dynamic_budget, dict) else None
+            if isinstance(neon_db, dict) and neon_db.get("budget_tier") == "exhausted":
+                return False, "helium_requires_neon_eligible_agy_quota"
+            weekly, h5 = _extract_neon_remaining(snapshot)
+            floor = _to_float(neon_db.get("dynamic_floor")) if isinstance(neon_db, dict) else None
+            if floor is None:
+                raw_thr = _to_float(routing.get("threshold_percent"))
+                sprint_flag = bool(
+                    decision.get("sprint_active")
+                    or (isinstance(dynamic_budget, dict) and dynamic_budget.get("sprint_active"))
+                )
+                if raw_thr is not None and not (sprint_flag and raw_thr == 1.0):
+                    floor = raw_thr
+                else:
+                    floor = 10.0
+            short_floor = 2.0
+            if weekly is not None and weekly > floor and (h5 is None or h5 > short_floor):
+                return True, "helium_shares_neon_eligible_agy_quota"
         return False, "helium_requires_neon_eligible_agy_quota"
     if choice == "self-neon":
         return True, "owner_approved_self_neon_worker"

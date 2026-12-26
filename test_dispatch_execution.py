@@ -453,6 +453,77 @@ class DispatchExecutionP1Tests(unittest.TestCase):
         self.assertFalse(allowed_bad)
         self.assertEqual(reason_bad, "helium_requires_neon_eligible_agy_quota")
 
+    def test_helium_allowed_during_gpt_sol_sprint_short_circuit_without_neon_step(self):
+        # Exact reproduction of real sol_direct_reset_sprint snapshot where routing.steps
+        # only contains sol_pro (no neon_main step).
+        def _make_sprint_short_circuit_snap(*, neon_weekly: float, neon_5h: float, neon_tier: str, floor: float = 10.0):
+            snap = _make_snapshot(
+                provider="gpt-sol",
+                neon_weekly=neon_weekly,
+                neon_5h=neon_5h,
+                neon_tier=neon_tier,
+                sol_tier="sprint",
+            )
+            snap["routing"]["decision"]["reason"] = "sol_direct_reset_sprint"
+            snap["routing"]["decision"]["sprint_active"] = True
+            snap["routing"]["threshold_percent"] = 1.0
+            snap["routing"]["dynamic_budget"]["sprint_active"] = True
+            snap["routing"]["dynamic_budget"]["gemini-neon"]["dynamic_floor"] = floor
+            snap["routing"]["steps"] = [
+                {
+                    "stage": "sol_pro",
+                    "sprint": True,
+                    "eligible": ["codex/example-account"],
+                    "chosen": "codex/example-account",
+                    "dynamic_floor": 1.0,
+                    "hours_to_reset": 17.97,
+                }
+            ]
+            return snap
+
+        # 1) Healthy AGY Neon quota -> helium allowed & auto(medium|high) picks helium
+        snap_ok = _make_sprint_short_circuit_snap(neon_weekly=58.47, neon_5h=91.23, neon_tier="abundant")
+        allowed, reason = dispatch_execution.execution_choice_allowed("helium", snap_ok)
+        self.assertTrue(allowed)
+        self.assertEqual(reason, "helium_shares_neon_eligible_agy_quota")
+
+        choice_med, info_med = dispatch_execution.resolve_auto_choice(snap_ok, complexity="medium")
+        self.assertEqual(choice_med, "helium")
+        self.assertTrue(info_med["helium_available"])
+
+        choice_high, info_high = dispatch_execution.resolve_auto_choice(snap_ok, complexity="high")
+        self.assertEqual(choice_high, "helium")
+        self.assertTrue(info_high["helium_available"])
+
+        # 2) Neon weekly exhausted (<= floor or budget_tier == "exhausted") -> False
+        snap_weekly_low = _make_sprint_short_circuit_snap(neon_weekly=5.0, neon_5h=91.23, neon_tier="conserve")
+        self.assertEqual(
+            dispatch_execution.execution_choice_allowed("helium", snap_weekly_low),
+            (False, "helium_requires_neon_eligible_agy_quota"),
+        )
+        snap_tier_exhausted = _make_sprint_short_circuit_snap(neon_weekly=58.47, neon_5h=91.23, neon_tier="exhausted")
+        self.assertEqual(
+            dispatch_execution.execution_choice_allowed("helium", snap_tier_exhausted),
+            (False, "helium_requires_neon_eligible_agy_quota"),
+        )
+
+        # 3) Neon 5h exhausted (<= 2.0%) -> False
+        snap_5h_low = _make_sprint_short_circuit_snap(neon_weekly=58.47, neon_5h=1.5, neon_tier="abundant")
+        self.assertEqual(
+            dispatch_execution.execution_choice_allowed("helium", snap_5h_low),
+            (False, "helium_requires_neon_eligible_agy_quota"),
+        )
+
+        # 4) Explicit neon_main eligible=False MUST be respected even if dynamic_budget looks healthy
+        snap_explicit_reject = _make_sprint_short_circuit_snap(neon_weekly=58.47, neon_5h=91.23, neon_tier="abundant")
+        snap_explicit_reject["routing"]["steps"].append(
+            {"stage": "neon_main", "eligible": False, "reason": "explicit_block"}
+        )
+        self.assertEqual(
+            dispatch_execution.execution_choice_allowed("helium", snap_explicit_reject),
+            (False, "helium_requires_neon_eligible_agy_quota"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
