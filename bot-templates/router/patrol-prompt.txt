@@ -2,7 +2,7 @@
 
 按序执行：
 1. 先检查 `<QUOTA_ROUTER_DIR>/out/patrol-precheck-error.json`（若刚刚更新，说明 precheck 自身崩溃，立即纳入 `needs_owner_items` 汇报）。
-2. 运行：`python <QUOTA_ROUTER_DIR>/auto_patrol_rescue.py execute`（内部已自动同步检查 Muse `codex-gemini-reset-forward` 是否有新的 GPT/Gemini 重置反馈并写入 `muse_reset_status`）。
+2. 运行：`python <QUOTA_ROUTER_DIR>/auto_patrol_rescue.py execute`（内部已自动同步检查 Muse `codex-gemini-reset-forward` 是否有新的 GPT/Gemini 重置反馈并写入 `muse_reset_status`）。切换决策首要看 **实时剩余额度 + 距重置剩余时间 + 是否触发 Muse 直接重置**，再叠加套餐三档门控（`20x`/`5x`/`standard`）。**若本轮收到并处理了新的 Muse 重置信号，执行完 `reset_signals.py ingest` + `collect_quota.py`（刷新插件实时快照）+ 按需 `auto_patrol_rescue.py execute` 后，务必同步回执协作板（经 Hub 转 `codex-gemini-reset-forward`）。**
 3. 根据返回的 JSON 分两类处理：
    - **已按明确规则自动完成的动作**（`switched` 原地切换 Neon↔Sol / 精确时间直接重置自动冲刺切 Sol 或恢复常规主力、`cleared_queues` 清理过期失败排队、周余量突增 >=15% 自动清冷却）：在本聊天输出精炼战报（必须包含 `Muse 重置反馈` 状态行），并在 Router 主聊天给主人发一条汇总（Bot、聊天、原/新模型、实时额度与动态档位、Muse 重置状态、清理条数）。
    - **规则未覆盖 / 无替代通道 / 需主人拍板或异常兜底**（`needs_owner_items` 非空，包括：双额度同时低于动态底线、其他未约定模型用完且无替代、受保护模型出错、ENOENT 会话损坏、同通道未知报错、群会话跨 agent 切换（`group_session_cross_agent_needs_owner`）、**第二层顶配升档建议（`premium_upgrade_suggestion`，每重置周期仅 1 次：GPT 冲刺/临近重置→Astra 6.3、Gemini 临近重置高余量→Carbon，重置后自动回落）**、24h 内连续救援仍失败、`runsIn=new` 定时任务停在耗尽通道、**已确认直接重置但未给具体精确时间**、**插件自动换卷停摆超 6h**、**自动化固定子聊超 120 条/18 万字需原子迁绑**、以及 precheck 自检崩溃）：

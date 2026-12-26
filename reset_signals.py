@@ -396,17 +396,42 @@ def ack_notify(store: dict[str, Any], event_id: str, *, now: str | None = None) 
     return {"ok": True, "event_id": event_id, "notify_acked": True, "notify_acked_at": now_iso}
 
 
-def prune_store(store: dict[str, Any], *, now: str | None = None, keep_days: float = 7.0) -> dict[str, Any]:
-    """清理过期 / 已完成的旧信号（保留最近 keep_days 内的记录）。"""
+def prune_store(
+    store: dict[str, Any],
+    *,
+    now: str | None = None,
+    keep_days: float = 7.0,
+    keep_recent_per_provider: int = 0,
+) -> dict[str, Any]:
+    """清理过期 / 已完成的旧信号（保留最近 keep_days 内的记录，且可选每通道至少保留最近 N 条用于面板展示）。"""
     now_iso = _norm_iso(now) or utc_now_iso()
     now_epoch = _iso_to_epoch(now_iso) or 0.0
     signals = store.get("signals") or {}
     removed: list[dict[str, Any]] = []
     kept = 0
+
+    protected_ids: set[str] = set()
+    if keep_recent_per_provider > 0:
+        by_provider: dict[str, list[tuple[str, str]]] = {}
+        for eid, rec in signals.items():
+            if not isinstance(rec, dict):
+                continue
+            prov = str(rec.get("provider") or "").strip()
+            if not prov:
+                continue
+            by_provider.setdefault(prov, []).append((str(rec.get("updated_at") or ""), eid))
+        for _prov, rows in by_provider.items():
+            rows.sort(key=lambda x: x[0], reverse=True)
+            for _ts, eid in rows[:keep_recent_per_provider]:
+                protected_ids.add(eid)
+
     for eid, rec in list(signals.items()):
         if not isinstance(rec, dict):
             removed.append({"event_id": eid, "reason": "malformed"})
             signals.pop(eid, None)
+            continue
+        if eid in protected_ids:
+            kept += 1
             continue
         updated_epoch = _iso_to_epoch(rec.get("updated_at")) or 0.0
         age_days = (now_epoch - updated_epoch) / 86400.0 if updated_epoch else float("inf")
@@ -421,7 +446,12 @@ def prune_store(store: dict[str, Any], *, now: str | None = None, keep_days: flo
         else:
             kept += 1
     store["updated_at"] = now_iso
-    return {"removed": removed, "removed_count": len(removed), "kept": kept}
+    return {
+        "removed": removed,
+        "removed_count": len(removed),
+        "kept": kept,
+        "protected_recent_count": len(protected_ids),
+    }
 
 
 def summarize(store: dict[str, Any], *, now: str | None = None, limit: int = 10) -> dict[str, Any]:
@@ -935,8 +965,9 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("status", help="输出活跃冲刺、待推送 notify_owner 与最近信号")
 
-    p_prune = sub.add_parser("prune", help="清理过期/已完成旧信号")
+    p_prune = sub.add_parser("prune", help="清理过期/已完成旧信号（默认每通道至少保留最近 5 条）")
     p_prune.add_argument("--keep-days", type=float, default=7.0)
+    p_prune.add_argument("--keep-recent-per-provider", type=int, default=5)
 
     p_ack = sub.add_parser("ack-notify", help="标记某个 notify_owner 信号已推送（防止重复推）")
     p_ack.add_argument("--event-id", required=True)
@@ -984,7 +1015,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "prune":
-        result = prune_store(store, now=now, keep_days=args.keep_days)
+        result = prune_store(
+            store,
+            now=now,
+            keep_days=args.keep_days,
+            keep_recent_per_provider=max(0, args.keep_recent_per_provider),
+        )
         save_store(store, args.store)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0

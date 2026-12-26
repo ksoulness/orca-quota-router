@@ -23,6 +23,7 @@ function resolveOrcaBinDir() {
   const candidates = [
     join(dirname(process.execPath), 'resources', 'bin'),
     join(dirname(process.execPath), '..', 'bin'),
+    'D:\\Agent-Trials\\Orca\\resources\\bin',
     process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Orca', 'resources', 'bin') : ''
   ].filter(Boolean)
   for (const dir of candidates) {
@@ -159,6 +160,33 @@ export function resolveQuota({ live, memory, snapshot }) {
   return { quota: null, origin: 'none' }
 }
 
+export function summarizeResetHistory(resetSignals, limitPerProvider = 5) {
+  const rawSignals = resetSignals && typeof resetSignals === 'object' ? resetSignals.signals : null
+  const list = Array.isArray(rawSignals)
+    ? rawSignals
+    : (rawSignals && typeof rawSignals === 'object' ? Object.values(rawSignals) : [])
+  const normalized = list
+    .filter((rec) => rec && typeof rec === 'object')
+    .map((rec) => ({
+      event_id: rec.event_id || '',
+      provider: rec.provider || '',
+      kind: rec.kind || '',
+      certainty: rec.certainty || '',
+      action: rec.action || '',
+      status: rec.status || '',
+      reset_at: rec.reset_at || null,
+      updated_at: rec.updated_at || rec.first_seen_at || null,
+      summary: rec.summary || '',
+      source: rec.source || ''
+    }))
+    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+  return {
+    gpt: normalized.filter((r) => r.provider === 'gpt-sol').slice(0, limitPerProvider),
+    gemini: normalized.filter((r) => r.provider === 'gemini-neon').slice(0, limitPerProvider),
+    all: normalized.slice(0, limitPerProvider * 2)
+  }
+}
+
 export async function loadState() {
   const [config, quotaLive, quotaSnapshot, supervise, modelChats, failedQueues, patrol, autoRollover, resetSignals] = await Promise.all([
     readJsonSafe(CONFIG_FILE),
@@ -182,6 +210,7 @@ export async function loadState() {
   const quota = picked.quota
   const dynamicBudget = quota?.routing?.dynamic_budget || null
   const quotaSurges = Array.isArray(quota?.quota_surges) ? quota.quota_surges : []
+  const resetHistory = summarizeResetHistory(resetSignals, 5)
   return {
     root: ROOT,
     config,
@@ -190,6 +219,7 @@ export async function loadState() {
     dynamicBudget,
     quotaSurges,
     resetSignals,
+    resetHistory,
     supervise,
     modelChats,
     failedQueues,

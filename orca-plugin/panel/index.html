@@ -222,6 +222,59 @@
 
       details summary { cursor: pointer; color: var(--cyan); font-weight: 700; }
 
+      .page-tabs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+      .page-tab {
+        color: var(--muted);
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 7px 10px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        text-align: center;
+      }
+      .page-tab.active {
+        color: var(--ink);
+        background: var(--cyan);
+        border-color: var(--cyan);
+      }
+      .reset-list { display: grid; gap: 6px; margin-top: 8px; }
+      .reset-row {
+        padding: 7px 9px;
+        background: var(--panel-2);
+        border: 1px solid #1d3139;
+        border-radius: 5px;
+        display: grid;
+        gap: 4px;
+      }
+      .reset-row-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .reset-summary {
+        color: var(--text);
+        font-size: 11.5px;
+        line-height: 1.4;
+        overflow-wrap: anywhere;
+      }
+      .policy-list {
+        margin: 6px 0 0;
+        padding-left: 16px;
+        color: var(--text);
+        font-size: 11.5px;
+        line-height: 1.5;
+      }
+      .policy-list li { margin-bottom: 4px; }
+
       .toast { margin-top: 6px; font-size: 11px; color: var(--green); min-height: 16px; }
       .toast.err { color: var(--red); }
 
@@ -242,6 +295,12 @@
       </div>
     </header>
 
+    <nav class="page-tabs" aria-label="视图切换">
+      <button id="pageTabLive" class="page-tab active" type="button">⚡ 实时额度</button>
+      <button id="pageTabResets" class="page-tab" type="button">🔄 重置说明</button>
+    </nav>
+
+    <div id="paneLive" class="page-pane">
     <div class="actions-bar">
       <button id="btnRefresh">刷新额度</button>
       <button id="btnScanModels" class="secondary">核查 GPT/Gemini</button>
@@ -414,6 +473,44 @@
         </div>
       </details>
     </section>
+    </div>
+
+    <div id="paneResets" class="page-pane" style="display:none;">
+      <section class="card hero">
+        <div class="card-head">
+          <span class="section-label">核心切换逻辑与套餐升配说明</span>
+          <span class="badge ok">0 TOKEN</span>
+        </div>
+        <div style="font-size:12px; font-weight:600; color:var(--text);">
+          主要按 <strong>实时剩余额度 × 距重置剩余时间 + Muse 是否预告/完成重置</strong> 驱动切换；常规保续航，临近重置高余量或精确直接重置冲刺，重置后自动回落常规主力。
+        </div>
+        <ul class="policy-list">
+          <li><strong>套餐三档矩阵</strong>：<code>20x</code> 豪横档（直接重置冲刺或重置前 ≤36h 且周余 ≥40% / 5h ≥20%）可全量升配 <code>Astra 6.3 / Carbon</code>；<code>5x</code> 中等档（≤24h / ≥50% / ≥25%）按时间与重活择优切换；<code>standard</code> 普通档（GPT <code>Plus/Free</code>、Gemini <code>Consumer/2x</code>）两路一律禁升顶配（只走 <code>Sol 6.2 / Neon</code>）。</li>
+          <li><strong>Muse 4 类信号处置</strong>：<code>⚡ 精确直接重置</code> → 提前重置时间并冲刺；<code>⚠ 无精确时间直接重置</code> → 推 <code>Needs you</code> 请主人拍板；<code>🎫 重置卡</code> → 忽略（靠周余突增 ≥15% 自动识别解冷却）；<code>❓ 可能重置</code> → 按原计划不冲刺。</li>
+          <li><strong>协作板闭环</strong>：收到 Muse 重置后，自动完成 <code>reset_signals.py ingest</code> → <code>collect_quota.py</code>（刷新插件实时快照）→ 按需 <code>auto_patrol_rescue.py execute</code>，并回执协作板（经 Hub 转 <code>codex-gemini-reset-forward</code>）。</li>
+        </ul>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="section-label">GPT 最近 5 次重置记录（含预告 + 实时倒计时）</span>
+          <span id="gptWeeklyCountdown" class="badge cyan">常规周重置：—</span>
+        </div>
+        <div id="gptResetList" class="reset-list">
+          <div class="muted">暂无 GPT 重置记录</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="section-label">Gemini 最近 5 次重置记录（含预告 + 实时倒计时）</span>
+          <span id="geminiWeeklyCountdown" class="badge cyan">常规周重置：—</span>
+        </div>
+        <div id="geminiResetList" class="reset-list">
+          <div class="muted">暂无 Gemini 重置记录</div>
+        </div>
+      </section>
+    </div>
 
     <script>
       const $ = (id) => document.getElementById(id)
@@ -424,6 +521,125 @@
       let switchingBusy = false
       let execChoiceTouched = false
       let execDefaultTouched = false
+      let activePage = 'live'
+
+      function switchPage(page) {
+        activePage = page === 'resets' ? 'resets' : 'live'
+        const isLive = activePage === 'live'
+        const livePane = $('paneLive')
+        const resetPane = $('paneResets')
+        if (livePane) livePane.style.display = isLive ? '' : 'none'
+        if (resetPane) resetPane.style.display = isLive ? 'none' : ''
+        $('pageTabLive')?.classList.toggle('active', isLive)
+        $('pageTabResets')?.classList.toggle('active', !isLive)
+        if (!isLive && currentState) renderResetInfo(currentState)
+      }
+
+      function formatBeijingTime(iso) {
+        if (!iso) return '—'
+        const ms = Date.parse(iso)
+        if (!Number.isFinite(ms)) return String(iso).slice(0, 16)
+        const bj = new Date(ms + 8 * 3600 * 1000)
+        const mm = String(bj.getUTCMonth() + 1).padStart(2, '0')
+        const dd = String(bj.getUTCDate()).padStart(2, '0')
+        const hh = String(bj.getUTCHours()).padStart(2, '0')
+        const mi = String(bj.getUTCMinutes()).padStart(2, '0')
+        return `${mm}-${dd} ${hh}:${mi}`
+      }
+
+      function formatCountdown(iso, nowMs = Date.now()) {
+        if (!iso) return '无目标时间'
+        const targetMs = Date.parse(iso)
+        if (!Number.isFinite(targetMs)) return '时间待定'
+        const diffMs = targetMs - nowMs
+        if (diffMs <= 0) return '已过窗口'
+        const totalMin = Math.floor(diffMs / 60000)
+        const d = Math.floor(totalMin / 1440)
+        const h = Math.floor((totalMin % 1440) / 60)
+        const m = totalMin % 60
+        if (d > 0) return `还有 ${d}d ${h}h`
+        if (h > 0) return `还有 ${h}h ${m}m`
+        return `还有 ${Math.max(1, m)}m`
+      }
+
+      function resetSignalBadge(rec) {
+        if (rec.kind === 'reset_card') return { text: '🎫 重置卡', cls: '' }
+        if (rec.certainty === 'completed' || rec.action === 'refresh_now') return { text: '✅ 已重置', cls: 'ok' }
+        if (rec.action === 'sprint') return { text: '⚡ 预告冲刺', cls: 'warn' }
+        if (rec.action === 'notify_owner') return { text: '⚠ 待拍板预告', cls: 'warn' }
+        if (rec.certainty === 'possible' || rec.kind === 'unknown') return { text: '❓ 可能重置', cls: '' }
+        return { text: '🔄 重置记录', cls: 'cyan' }
+      }
+
+      function renderResetList(containerId, records) {
+        const host = $(containerId)
+        if (!host) return
+        const rows = Array.isArray(records) ? records.slice(0, 5) : []
+        if (rows.length === 0) {
+          host.innerHTML = '<div class="muted">暂无重置记录</div>'
+          return
+        }
+        const nowMs = Date.now()
+        host.innerHTML = ''
+        for (const rec of rows) {
+          const badge = resetSignalBadge(rec)
+          const isCompleted = rec.certainty === 'completed' || rec.action === 'refresh_now'
+          const cdText = isCompleted
+            ? '已落地'
+            : (rec.reset_at ? (Date.parse(rec.reset_at) > nowMs ? `倒计时 ${formatCountdown(rec.reset_at, nowMs).replace(/^还有\s*/, '')}` : '已过窗口') : '无精确时间')
+          const row = document.createElement('div')
+          row.className = 'reset-row'
+          const head = document.createElement('div')
+          head.className = 'reset-row-head'
+          head.innerHTML = `
+            <span class="badge ${badge.cls}">${badge.text}</span>
+            <span class="muted" data-reset-at="${rec.reset_at || ''}" data-reset-done="${isCompleted ? '1' : '0'}">${formatBeijingTime(rec.reset_at || rec.updated_at)} · <strong class="cd-val">${cdText}</strong></span>
+          `
+          const summary = document.createElement('div')
+          summary.className = 'reset-summary'
+          summary.textContent = String(rec.summary || rec.event_id || '无摘要').slice(0, 140)
+          row.appendChild(head)
+          row.appendChild(summary)
+          host.appendChild(row)
+        }
+      }
+
+      function updateResetCountdownsOnly() {
+        const nowMs = Date.now()
+        const quota = currentState?.quota
+        const entries = Array.isArray(quota?.entries) ? quota.entries : []
+        const gptWeekly = entries.find((e) => e && e.provider === 'gpt-sol' && e.window === 'weekly' && e.plan === 'pro' && e.status === 'ok')
+          || entries.find((e) => e && e.provider === 'gpt-sol' && e.window === 'weekly' && e.status === 'ok')
+        const gemWeekly = entries.find((e) => e && e.provider === 'gemini-neon' && e.window === 'weekly' && e.status === 'ok')
+        const gptEl = $('gptWeeklyCountdown')
+        if (gptEl) {
+          gptEl.textContent = gptWeekly?.reset_at
+            ? `常规周重置：${formatBeijingTime(gptWeekly.reset_at)} · ${formatCountdown(gptWeekly.reset_at, nowMs)}`
+            : '常规周重置：—'
+        }
+        const gemEl = $('geminiWeeklyCountdown')
+        if (gemEl) {
+          gemEl.textContent = gemWeekly?.reset_at
+            ? `常规周重置：${formatBeijingTime(gemWeekly.reset_at)} · ${formatCountdown(gemWeekly.reset_at, nowMs)}`
+            : '常规周重置：—'
+        }
+        for (const el of document.querySelectorAll('[data-reset-at]')) {
+          const isDone = el.getAttribute('data-reset-done') === '1'
+          const iso = el.getAttribute('data-reset-at')
+          const cdNode = el.querySelector('.cd-val')
+          if (!cdNode) continue
+          if (isDone) cdNode.textContent = '已落地'
+          else if (!iso) cdNode.textContent = '无精确时间'
+          else cdNode.textContent = Date.parse(iso) > nowMs ? `倒计时 ${formatCountdown(iso, nowMs).replace(/^还有\s*/, '')}` : '已过窗口'
+        }
+      }
+
+      function renderResetInfo(state) {
+        const hist = state?.resetHistory || { gpt: [], gemini: [], all: [] }
+        renderResetList('gptResetList', hist.gpt)
+        renderResetList('geminiResetList', hist.gemini)
+        updateResetCountdownsOnly()
+      }
 
       function familyBadgeInfo(family) {
         if (family === 'gpt') return { text: 'GPT', cls: 'warn' }
@@ -979,6 +1195,7 @@
 
         // 二维动态额度预算 / 冲刺 / 重置卡突增
         renderDynamicBudget(state)
+        renderResetInfo(state)
 
         // Quota entries: Gemini (5h / weekly) + GPT (weekly)
         const list = $('quotaList')
@@ -1504,6 +1721,14 @@
           setToast('layerSaveToast', err.message || String(err), true)
         }
       })
+
+      $('pageTabLive')?.addEventListener('click', () => switchPage('live'))
+      $('pageTabResets')?.addEventListener('click', () => switchPage('resets'))
+
+      // 每 30 秒纯本地刷新倒计时文本（0 RPC / 0 Token）
+      setInterval(() => {
+        if (activePage === 'resets') updateResetCountdownsOnly()
+      }, 30000)
 
       orca.plugin.on('qr.updated', (state) => render(state))
 

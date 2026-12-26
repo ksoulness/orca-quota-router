@@ -5,7 +5,7 @@
 一套面向本地 **Orca 多 Bot 协作集群** 的生产级额度治理与成本优化体系，包含四个完整组件：
 
 1. **核心路由与运维引擎（Python）**：只读并行额度采集、5h/周双窗口门控、原地跨 Agent 切模型、上下文双水位防膨胀换卷、0-Token 失败队列清理、全服 30m 自动巡查救援。
-2. **Orca 实时控制台插件（`orca-plugin/` · `trusted-worker` v0.4.0）**：闪电图标独立入口、右下角实时显示 Magpie GPT 额度与冲刺态（每 15 分钟 0-Token 自动刷新，点击直开面板）、可选 `wb2api · 积分` 只读聚合行、全服聊天模型扫描与勾选/批量切换（`Gemini / GPT / Lite免 / Free免 / DSH`）、失败排队一键清理、全聊天水位监测、后台每 2h 0-Token 自动换卷与 DIY 配置直改。
+2. **Orca 实时控制台插件（`orca-plugin/` · `trusted-worker` v0.4.0）**：闪电图标独立入口、右下角实时显示 Magpie GPT 额度与冲刺态（每 15 分钟 0-Token 自动刷新，点击直开面板）、**双页 Tab（`⚡ 实时额度` / `🔄 重置说明`，第 2 页展示核心切换口径 + 套餐三档矩阵 + GPT/Gemini 最近 5 次重置记录与 30s 本地实时倒计时）**、可选 `wb2api · 积分` 只读聚合行、全服聊天模型扫描与勾选/批量切换（`Gemini / GPT / Lite免 / Free免 / DSH`）、失败排队一键清理、全聊天水位监测、后台每 2h 0-Token 自动换卷与 DIY 配置直改。
 3. **双角色技能包（`skills/`）**：
    - `quota-router`：注入全部三层业务 Bot，自带**顶置第一层工具硬禁令**与 `handoff` 防吞单规则。
    - `quota-router-supervisor`：Router 监督 Bot 专用技能。

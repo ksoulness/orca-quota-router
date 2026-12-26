@@ -58,7 +58,8 @@ python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <Bot名> --summary-
 
 ## 4. 二维动态底线与冲刺路由（v3.1）
 
-- **`5h > 2%` 硬门控不变**：冲刺与动态底线都绕不过它。
+- **二维动态底线与核心切换逻辑**：首要依据 **实时剩余额度 × 距重置剩余时间 + 是否触发 Muse 直接重置**，再叠加套餐三档门控（`20x` / `5x` / `standard`）；**`5h > 2%` 硬门控不变**，冲刺与动态底线都绕不过它。
+- **收到 Muse 重置通知后的闭环铁律**：执行 `reset_signals.py ingest` + `collect_quota.py`（刷新插件实时快照）+ 按需 `auto_patrol_rescue.py execute` 后，**务必同步回执协作板（经 Hub 转 `codex-gemini-reset-forward`）**。
 - **周底线随「距有效周重置剩余小时」动态放低**（`config.json -> dynamic_budget -> floor_schedule`）：
 
 | 距周重置 | 动态底线 |

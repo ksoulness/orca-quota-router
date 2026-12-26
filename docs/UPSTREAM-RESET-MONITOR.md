@@ -46,7 +46,9 @@ flowchart TD
 1. `parse_muse_text(text)`：从中文原文里抽出 `event_id`（`reset-watch-<ID>`）、`provider`、`kind`、`certainty`、`time_precision`、`reset_at`。
 2. `record_signal(store, signal)`：按 `event_id` 去重；同一事件等级更高时覆盖升级，同级或更低直接丢弃。
 3. `classify_reset_signal(signal)`：按 5 条规则给出 `action`。
-4. 落盘 `out/reset-signals.json` → `collect_quota.py` 的 `decide_route()` 读它算有效重置时间与动态底线；`auto_patrol_rescue.py precheck` 读它决定冲刺切通道或推 `Needs you`。
+4. 落盘 `out/reset-signals.json` → `collect_quota.py` 的 `decide_route()` 读它算有效重置时间与动态底线；`auto_patrol_rescue.py precheck` 读它决定冲刺切通道或推 `Needs you`（切换决策首要看 **实时剩余额度 + 距重置剩余时间 + 是否触发 Muse 直接重置**，再叠加套餐三档门控）。
+5. 执行完 `reset_signals.py ingest` + `collect_quota.py`（刷新插件实时快照）+ 按需 `auto_patrol_rescue.py execute` 后，务必同步回执协作板（经 Hub 转 `codex-gemini-reset-forward`）。
+6. `reset_signals.py prune` CLI 默认每通道至少保留最近 5 条（`--keep-recent-per-provider 5`），供插件面板第 2 页「🔄 重置说明」实时展示最近 5 次 GPT / Gemini 重置记录与倒计时。
 
 ### 1.3 5 条判定规则总表（`classify_reset_signal`）
 

@@ -150,6 +150,23 @@ class ResetSignalStoreTests(unittest.TestCase):
         self.assertEqual(summary["counts"]["sprint"], 1)
         self.assertEqual(summary["active_sprints"][0]["event_id"], "reset-watch-165")
 
+    def test_prune_keeps_recent_per_provider(self):
+        store = rs.empty_store()
+        for i in range(1, 8):
+            ts = f"2026-12-0{i}T00:00:00Z"
+            rs.record_signal(store, sig(event_id=f"reset-watch-g-{i}", provider="gpt-sol", kind="reset_card"), now=ts)
+            rs.record_signal(store, sig(event_id=f"reset-watch-n-{i}", provider="gemini-neon", kind="reset_card"), now=ts)
+        pruned = rs.prune_store(store, now="2026-12-30T00:00:00Z", keep_days=7, keep_recent_per_provider=5)
+        self.assertEqual(pruned["protected_recent_count"], 10)
+        self.assertEqual(pruned["removed_count"], 4)
+        self.assertEqual(pruned["kept"], 10)
+        kept_ids = set(store["signals"].keys())
+        for i in range(3, 8):
+            self.assertIn(f"reset-watch-g-{i}", kept_ids)
+            self.assertIn(f"reset-watch-n-{i}", kept_ids)
+        self.assertNotIn("reset-watch-g-1", kept_ids)
+        self.assertNotIn("reset-watch-n-2", kept_ids)
+
     def test_store_roundtrip_on_disk(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "reset-signals.json"
