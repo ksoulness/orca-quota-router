@@ -281,6 +281,12 @@ def main() -> int:
     set_quota.add_argument("--neon-20x-weekly", type=float)
     set_quota.add_argument("--gpt-pro-weekly", type=float)
 
+    set_premium = subparsers.add_parser(
+        "set-premium-mode",
+        help="Set premium_upgrade_policy.mode (suggest/auto/off) without touching other config.",
+    )
+    set_premium.add_argument("--mode", choices=("suggest", "auto", "off"), required=True)
+
     set_layer = subparsers.add_parser("set-layer")
     set_layer.add_argument("layer", choices=("router", "analysis", "execution"))
     set_layer.add_argument("--choice", choices=("auto", "sol", "neon", "dsh", "lite", "free", "helium"))
@@ -330,6 +336,13 @@ def main() -> int:
         "neon_20x_weekly_min_remaining_percent": "neon_main_weekly_min_remaining_percent",
         "gpt_pro_weekly_min_remaining_percent": "sol_weekly_min_remaining_percent",
     }
+
+    if args.command == "set-premium-mode":
+        prem = config.setdefault("premium_upgrade_policy", {})
+        prem["mode"] = args.mode
+        save_config(config, path)
+        print(json.dumps(config["premium_upgrade_policy"], ensure_ascii=False, indent=2))
+        return 0
 
     if args.command == "set-quota":
         for key, value in quota_updates.items():

@@ -21,9 +21,14 @@ import quota_router
 HERE = Path(__file__).resolve().parent
 
 
+def _test_config():
+    example = HERE / "config.example.json"
+    return quota_router.load_config(example if example.is_file() else None)
+
+
 class DispatchReviewBlindTests(unittest.TestCase):
     def setUp(self):
-        self.config = quota_router.load_config()
+        self.config = _test_config()
 
     def _run(self, argv, config=None):
         calls = []
@@ -136,7 +141,7 @@ class DispatchReviewLegacyPanelTests(unittest.TestCase):
     """原有 Carbon/Astra/Opus 双/三方会审必须 100% 向后兼容。"""
 
     def setUp(self):
-        self.config = quota_router.load_config()
+        self.config = _test_config()
 
     def _run(self, argv):
         calls = []

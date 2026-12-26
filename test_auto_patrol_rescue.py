@@ -1411,16 +1411,19 @@ class MultiHostPatrolPolicyTests(unittest.TestCase):
         self.assertTrue(quota_router.sol_plan_allowed("pro", win_cfg))
         self.assertFalse(quota_router.sol_plan_allowed("plus", win_cfg))
 
+        # plus_disabled=True overrides even if plus is listed
         guarded_cfg = {"routing_policy": {"sol_allowed_plans": ["pro", "plus"], "plus_disabled": True}}
         self.assertFalse(quota_router.sol_plan_allowed("plus", guarded_cfg))
 
+        # js host opt-in: plus_disabled=False and sol_allowed_plans=["pro", "plus"]
         js_cfg = {"routing_policy": {"sol_allowed_plans": ["pro", "plus"], "plus_disabled": False}}
         self.assertTrue(quota_router.sol_plan_allowed("pro", js_cfg))
         self.assertTrue(quota_router.sol_plan_allowed("plus", js_cfg))
         self.assertFalse(quota_router.sol_plan_allowed("free", js_cfg))
 
     def test_chat_switch_exempt_sessions_skips_issue_and_model_chat(self):
-        cfg = json.loads(json.dumps(quota_router.load_config()))
+        cfg = quota_router.load_config()
+        cfg = json.loads(json.dumps(cfg))
         cfg.setdefault("chat_switch", {})["exempt_sessions"] = ["exempt-sid-1"]
         chat = {
             "bot": "JsBot", "session_id": "exempt-sid-1", "title": "Pinned", "family": "gemini",
@@ -1447,6 +1450,199 @@ class MultiHostPatrolPolicyTests(unittest.TestCase):
         )
         self.assertEqual(res["auto_switchable"], [])
         self.assertEqual(res["needs_owner_items"], [])
+
+
+class PremiumUpgradePolicyTests(unittest.TestCase):
+    """第二层「临近重置高余量 / 直接重置冲刺」升顶配策略（Astra 6.3 / Carbon）+ 套餐自适应门控 + 重置回落。"""
+
+    def _base_cfg(self, mode="suggest", allowed_plans=None):
+        example = Path(__file__).resolve().parent / "config.example.json"
+        cfg = json.loads((example if example.is_file() else Path(__file__).resolve().parent / "config.json").read_text(encoding="utf-8"))
+        cfg["analysis_chats"] = {
+            "Win": {"session_id": "l2-win", "title": "0.🧭主控：分析与规划，Neon"},
+            "Alpha": {"session_id": "l2-alpha", "title": "0.🧭主控：分析与规划，Sol"},
+        }
+        cfg["premium_upgrade_policy"] = {
+            "mode": mode,
+            "gpt_upgrade_allowed_plans": ["pro"] if allowed_plans is None else allowed_plans,
+            "gpt_direct_reset_upgrade_model": "astra",
+            "gpt_before_reset_hours": 36.0,
+            "gpt_before_reset_min_weekly_percent": 40.0,
+            "gemini_before_reset_hours": 36.0,
+            "gemini_before_reset_min_weekly_percent": 40.0,
+            "gemini_before_reset_min_5h_percent": 20.0,
+            "gemini_upgrade_model": "carbon",
+            "auto_restore_after_reset": True,
+        }
+        return cfg
+
+    def _model_chats(self, win_model="gemini-4-neon", win_fam="gemini", alpha_model="nas/group/gpt-6-2-sol", alpha_fam="gpt"):
+        return {
+            "chats": [
+                {"bot": "Win", "session_id": "l2-win", "title": "0.🧭主控：分析与规划，Neon", "agent": "antigravity" if win_fam == "gemini" else "codex", "model": win_model, "model_short": win_model, "family": win_fam, "busy": False},
+                {"bot": "Alpha", "session_id": "l2-alpha", "title": "0.🧭主控：分析与规划，Sol", "agent": "codex" if alpha_fam == "gpt" else "antigravity", "model": alpha_model, "model_short": alpha_model, "family": alpha_fam, "busy": False},
+            ]
+        }
+
+    def test_suggest_mode_gpt_pro_sprint_notifies_once_per_reset_cycle(self):
+        cfg = self._base_cfg(mode="suggest")
+        state = {"rescued": {}}
+        quota = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gpt-sol", "sprint_active": True, "sprint_provider": "gpt-sol"},
+                "dynamic_budget": {
+                    "sprint_active": True,
+                    "sprint_provider": "gpt-sol",
+                    "sprint_reset_at": "2026-12-27T12:00:00Z",
+                    "gpt-sol": {"hours_to_reset": 20.0, "remaining_percent": 65.0, "effective_reset_at": "2026-12-27T12:00:00Z"},
+                },
+            },
+            "entries": [
+                {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 65.0, "reset_at": "2026-12-27T12:00:00Z", "status": "ok"},
+                {"provider": "gpt-sol", "window": "5h", "plan": "pro", "remaining_percent": 80.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 70.0, "status": "ok"},
+            ],
+        }
+        first = auto_patrol_rescue.evaluate_premium_upgrade(quota, cfg, self._model_chats(), state)
+        self.assertEqual(len(first["needs_owner_items"]), 1)
+        item = first["needs_owner_items"][0]
+        self.assertEqual(item["category"], "premium_upgrade_suggestion")
+        self.assertEqual(item["upgrade_model"], "astra")
+        self.assertEqual(item["affected_count"], 2)
+        self.assertEqual(first["auto_switchable"], [])
+
+        # Same reset cycle -> deduplicated (no duplicate Needs you)
+        second = auto_patrol_rescue.evaluate_premium_upgrade(quota, cfg, self._model_chats(), state)
+        self.assertEqual(second["needs_owner_items"], [])
+
+    def test_plus_plan_never_upgrades_to_astra_during_gpt_sprint(self):
+        cfg = self._base_cfg(mode="auto", allowed_plans=["pro"])
+        cfg["routing_policy"]["sol_allowed_plans"] = ["pro", "plus"]
+        cfg["routing_policy"]["plus_disabled"] = False
+        quota = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gpt-sol", "sprint_active": True, "sprint_provider": "gpt-sol"},
+                "dynamic_budget": {
+                    "sprint_active": True,
+                    "sprint_provider": "gpt-sol",
+                    "sprint_reset_at": "2026-12-27T12:00:00Z",
+                    "gpt-sol": {"hours_to_reset": 12.0, "remaining_percent": 75.0, "effective_reset_at": "2026-12-27T12:00:00Z"},
+                    "gemini-neon": {"hours_to_reset": 20.0, "remaining_percent": 60.0, "effective_reset_at": "2026-12-27T10:00:00Z"},
+                },
+            },
+            "entries": [
+                {"provider": "gpt-sol", "window": "weekly", "plan": "plus", "remaining_percent": 75.0, "reset_at": "2026-12-27T12:00:00Z", "status": "ok"},
+                {"provider": "gpt-sol", "window": "5h", "plan": "plus", "remaining_percent": 90.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 60.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "5h", "remaining_percent": 50.0, "status": "ok"},
+            ],
+        }
+        res_plus = auto_patrol_rescue.evaluate_premium_upgrade(quota, cfg, self._model_chats(), {"rescued": {}})
+        self.assertEqual(res_plus["auto_switchable"], [], "Plus 套餐在 GPT 冲刺期绝不升 Astra")
+        self.assertEqual(res_plus["needs_owner_items"], [])
+
+        # Same scenario with plan=pro -> upgrades to astra
+        quota["entries"][0]["plan"] = "pro"
+        quota["entries"][1]["plan"] = "pro"
+        res_pro = auto_patrol_rescue.evaluate_premium_upgrade(quota, cfg, self._model_chats(), {"rescued": {}})
+        self.assertTrue(len(res_pro["auto_switchable"]) >= 1)
+        self.assertTrue(all(x["to_preset"] == "astra" and x["owner_approved"] is True for x in res_pro["auto_switchable"]))
+
+    def test_gemini_near_reset_abundant_suggests_carbon_even_when_gpt_is_plus(self):
+        cfg = self._base_cfg(mode="suggest", allowed_plans=["pro"])
+        cfg["routing_policy"]["sol_allowed_plans"] = ["pro", "plus"]
+        cfg["routing_policy"]["plus_disabled"] = False
+        quota = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gemini-neon"},
+                "dynamic_budget": {
+                    "sprint_active": False,
+                    "gemini-neon": {"hours_to_reset": 24.0, "remaining_percent": 55.0, "effective_reset_at": "2026-12-27T14:00:00Z"},
+                    "gpt-sol": {"hours_to_reset": 100.0, "remaining_percent": 50.0, "effective_reset_at": "2026-12-30T14:00:00Z"},
+                },
+            },
+            "entries": [
+                {"provider": "gpt-sol", "window": "weekly", "plan": "plus", "remaining_percent": 50.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 55.0, "reset_at": "2026-12-27T14:00:00Z", "status": "ok"},
+                {"provider": "gemini-neon", "window": "5h", "remaining_percent": 40.0, "status": "ok"},
+            ],
+        }
+        res = auto_patrol_rescue.evaluate_premium_upgrade(quota, cfg, self._model_chats(), {"rescued": {}})
+        self.assertEqual(len(res["needs_owner_items"]), 1)
+        self.assertEqual(res["needs_owner_items"][0]["provider"], "gemini-neon")
+        self.assertEqual(res["needs_owner_items"][0]["upgrade_model"], "carbon")
+        self.assertEqual(res["needs_owner_items"][0]["affected_bots"], ["Win"])
+
+    def test_auto_mode_gpt_sprint_chooses_astra_not_sol_and_restores_after_reset(self):
+        cfg = self._base_cfg(mode="auto")
+        sprint_quota = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gpt-sol", "sprint_active": True, "sprint_provider": "gpt-sol"},
+                "dynamic_budget": {
+                    "sprint_active": True,
+                    "sprint_provider": "gpt-sol",
+                    "sprint_reset_at": "2026-12-27T12:00:00Z",
+                    "gpt-sol": {"hours_to_reset": 10.0, "remaining_percent": 70.0, "effective_reset_at": "2026-12-27T12:00:00Z"},
+                },
+            },
+            "entries": [
+                {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 70.0, "status": "ok"},
+                {"provider": "gpt-sol", "window": "5h", "plan": "pro", "remaining_percent": 90.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 50.0, "status": "ok"},
+            ],
+        }
+        res_sprint = auto_patrol_rescue.classify_patrol(
+            quota=sprint_quota,
+            supervise={"issues": []},
+            model_chats=self._model_chats(),
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=cfg,
+        )
+        by_sid = {x["session_id"]: x for x in res_sprint["auto_switchable"]}
+        self.assertEqual(by_sid["l2-win"]["to_preset"], "astra")
+        self.assertTrue(by_sid["l2-win"]["owner_approved"])
+        self.assertEqual(by_sid["l2-alpha"]["to_preset"], "astra")
+
+        # After reset: l2-win on astra, l2-alpha on carbon -> both restore back to neon
+        normal_quota = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gemini-neon"},
+                "dynamic_budget": {
+                    "sprint_active": False,
+                    "gemini-neon": {"hours_to_reset": 150.0, "remaining_percent": 95.0, "effective_reset_at": "2027-01-02T00:00:00Z"},
+                    "gpt-sol": {"hours_to_reset": 150.0, "remaining_percent": 95.0, "effective_reset_at": "2027-01-02T00:00:00Z"},
+                },
+            },
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 95.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "5h", "remaining_percent": 95.0, "status": "ok"},
+                {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 95.0, "status": "ok"},
+            ],
+        }
+        state = {
+            "rescued": {},
+            "sprint_switched": {
+                "l2-win": {"bot": "Win", "to_preset": "astra"},
+                "l2-alpha": {"bot": "Alpha", "to_preset": "carbon"},
+            },
+        }
+        res_restore = auto_patrol_rescue.classify_patrol(
+            quota=normal_quota,
+            supervise={"issues": []},
+            model_chats=self._model_chats(
+                win_model="nas/group/gpt-6-3-astra", win_fam="gpt",
+                alpha_model="gemini-4-carbon", alpha_fam="gemini",
+            ),
+            failed_queues={"chats": []},
+            state=state,
+            config=cfg,
+        )
+        restored = {x["session_id"]: x for x in res_restore["auto_switchable"]}
+        self.assertEqual(restored["l2-win"]["to_preset"], "neon")
+        self.assertTrue(restored["l2-win"]["restore_sprint"])
+        self.assertEqual(restored["l2-alpha"]["to_preset"], "neon")
+        self.assertTrue(restored["l2-alpha"]["restore_sprint"])
 
 
 if __name__ == "__main__":

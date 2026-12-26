@@ -11,11 +11,11 @@ description: 监督所有 Orca Bot 的 v3.1 三层额度路由、二维动态底
 
 - **第一层（主聊天 · 由本机 `config.json -> diy.layers.router` 决定，兼容 `dsh` 与 `codex` 两类宿主）**：唯一入口与切模型/换卷控制权；极简问答直接答，明确机械小活直接派 `[工作者]`，复杂分析路由给固定第二层。
 - **第二层（每 Bot 固定 1 条 `0.🧭主控：分析与规划，Neon/Sol`）**：只分析规划与拍板派第三层 `[工作者]`，**严禁亲自干活**，不自行切模型。
-- **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；全服所有 Bot 默认走 `--choice auto --complexity low|medium|high`（`low` 与双枯竭兜底一律走本机 `free` 组，`group/lite` 已永久退役；`medium`/`high` 在 Gemini Neon 常规充裕（周余 `>=30%` 且 5h `>=10%`）或**重置前自然冲刺窗口（距周重置 `<=48h` 且周余 `>=15%` 且 5h `>=10%`）**时优先分流 AGY `helium`，`redirect_dsh_to_helium=true` 时还会拦截未加 `--strict-choice` 的 `--choice dsh` 重定向至 `helium`；所有 agent 的 `effort` 由 `normalize_effort_for_agent` 自动规范化）；**严禁绕开脚本直接裸调 `orca orchestration worker-start`**；显式 `--choice dsh|free|helium` 可用；单工人精简步数防长上下文滚雪球（超 80 步拆分阶段汇报）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
+- **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；**第三层双主力 = `wb2api`（常规 DeepSeek Flash `low`） + AGY 充裕/临近重置时的 `AGY Helium`（质量优先）**；**`free` 组仅用于简单/机械工作（`complexity=low`）与双枯竭兜底，绝不拿 `free` 硬顶复杂活**（`group/lite` 已永久退役）。全服所有 Bot 默认走 `--choice auto --complexity low|medium|high`（`medium`/`high` 在 Gemini Neon 常规充裕（周余 `>=30%` 且 5h `>=10%`）或**重置前自然冲刺窗口（距周重置 `<=48h` 且周余 `>=15%` 且 5h `>=10%`）**时优先分流 AGY `helium`，`redirect_dsh_to_helium=true` 时还会拦截未加 `--strict-choice` 的 `--choice dsh` 重定向至 `helium`；所有 agent 的 `effort` 由 `normalize_effort_for_agent` 自动规范化）；**严禁绕开脚本直接裸调 `orca orchestration worker-start`**；显式 `--choice dsh|free|helium` 可用；单工人精简步数防长上下文滚雪球（超 80 步拆分阶段汇报）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
 - **多机自适应探测**：新电脑或 `codex`-only 宿主运行 `python <QUOTA_ROUTER_DIR>\configure_router.py detect-env`（默认只读；加 `--apply` 仅安全补齐 `execution_routing` 与 L3 `free`/`helium`/合法 `effort`，绝不改动已配 L1 `router` 与 `analysis_chats`）。
 - **三层豁免 Bot**（`config.json -> three_layer_exempt_bots`）：**`Router` 与 `Hub`** 不建 `0.🧭主控`，保持单主聊轻架构（Router 另挂专用巡查子聊 `1.🛡️ 全服额度与模型自动巡查救援（每30m）`）。
 - **全聊天分级作用域**：三层分流限制**仅约束各业务 Bot 的 `主聊天（Home）` 与 `0.🧭主控`**；老大在任意 Bot 下手动新建的独立特殊聊天**豁免三层干活限制**（可直接按老大要求在该聊天内干活，仍保留 Router 30m 撞限/无额度自动原地切模型兜底），但**不再豁免全服换卷**：非自动化的普通支线聊天超过 `80` 条 / `11 万字` 高安全线时纳入全服换卷提醒并续接（`rollover-branch`）防卡死；**绑定了定时自动化的固定子聊只告警不盲换**（超 `120` 条 / `18 万字` 提醒人工原子迁绑）。
-- **机械任务免费降本规范**：机械重复巡检/盘点走「确定性脚本 + 短 SKILL + Orca 原生 `--precheck`（0 Token 跳过）+ 本机 `config.json` 配置的 `free` 通道（`group/lite` 已永久退役）」；具体模型 ID 前缀以本机 `config.json -> diy.layers` 为准（如 `dsh` 宿主 `nas/group/`、`codex` 宿主 `nas-magpie/group/`）。
+- **机械任务免费降本规范**：机械重复巡检/盘点走「确定性脚本 + 短 SKILL + Orca 原生 `--precheck`（0 Token 跳过）+ 本机 `config.json` 配置的 `free` 通道（`group/lite` 已永久退役）」；具体模型 ID 前缀以本机 `config.json -> diy.layers` 为准（按宿主自适应，不硬编码单一网关前缀）。
 
 ## 2. 实采、30m 巡查与模型/队列管理
 
@@ -71,6 +71,7 @@ python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <Bot名> --summary-
 - **冲刺底线**：精确时间直接重置（`<= 48h`，`direct_reset_sprint_max_hours`）或临近自然重置（`<= 18h`，`natural_sprint_hours`）时底线降到 `sprint_floor_percent = 1.0%`；无 `reset_at` 时回退静态 `10.0%`。
 - **档位**：`sprint / abundant / normal / conserve / exhausted`；`decide_route(..., reset_signals=None)` 返回 `dynamic_budget` 摘要（两通道各自 `hours_to_reset` / `dynamic_floor` / `budget_tier` / `effective_reset_at` / `sprint_active`）。
 - **精确时间直接重置冲刺**：Codex/GPT 重置 → 自动优先切 `Sol` 冲刺（`reason = sol_direct_reset_sprint`）；Gemini 重置 → 锁定 `Neon` 冲刺（`neon_direct_reset_sprint`）；超过 `48h` 只提前预期重置时间，待进入 48h 窗自动转冲刺；冲刺结束/已重置后回落常规优先级（Neon → GPT Pro Sol）。
+- **第二层顶配升档策略（`config.json -> premium_upgrade_policy`）**：常规期第二层走 `Neon`/`Sol` 保续航；临近周重置且周余充裕（默认 `<=36h` 且周余 `>=40%`，Gemini 另需 `5h>=20%`）或精确直接重置冲刺时，可升顶配（GPT→`Astra 6.3 medium`，仅对 `gpt_upgrade_allowed_plans` 默认 `["pro"]` 生效——Plus 机如 `js` 自动保持 `Sol 6.2` 不升 `Astra`；Gemini→`Carbon high`，不受 GPT 套餐影响）吃满智力红利，重置后自动回落常规主力（`auto_restore_after_reset: true`）。默认 `mode = "suggest"` 由 30m 巡查每重置周期只推 1 次合并 `Needs you`（`premium_upgrade_suggestion`）；`mode = "auto"` 自动升配并透传 `owner_approved: true`。
 
 ## 5. Muse 重置通知 4 条策略（`reset_signals.py`）
 
@@ -104,7 +105,7 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 
 | 角色 | 判定 | warn / max | auto 行为 |
 | --- | --- | --- | --- |
-| `Home` | 主聊天 | `60` 条/`8 万字` → `100` 条/`14 万字` | 超线空闲 → 向该 Bot Home 发换卷 nudge（自落盘 `memory/handover-YYYY-MM-DD.md` 并把路径与核心未完事项置顶写入 `MEMORY.md`，再自跑 `orca bot new-chat --json`）；**仅当 Home 自身 `agent == dsh` 时才看 `2.0MB` 预警 / `3.5MB` 换卷的 `dsh_mb` 触发**（`antigravity`/`codex` 永不触发，且自动排除同目录 worker 会话 jsonl） |
+| `Home` | 主聊天 | `60` 条/`8 万字` → `100` 条/`14 万字` | 超线空闲 → 向该 Bot Home 发换卷 nudge（自落盘 `memory/handover-YYYY-MM-DD.md` 并把路径与核心未完事项置顶写入 `MEMORY.md`，再自跑 `orca bot new-chat --json`）；**仅当 Home 自身 `agent == dsh` 时才启用会话文件体积水位检查**（按 `config.json -> home_rollover` 的 `warn_dsh_mb` / `max_dsh_mb`，其他 agent 自动省略且自动排除同目录 worker 会话 jsonl） |
 | `0.🧭主控` | 固定第二层 | `30` 条/`4.5 万字` → `40` 条/`6 万字` | 超线空闲 → nudge 该 Bot Home 后 `rollover_analysis.py rebuild`（旧聊改名 `归档·分析与规划（MM-DD）` 后自动 `chat close` 从侧边栏收起旧标签页、完整保留历史；`--keep-old-open` 跳过） |
 | `branch` | 非自动化普通支线 | `45` 条/`6 万字` → `80` 条/`11 万字` | 超线空闲 → 向该 Bot Home 发支线 nudge，由该 Bot 整理摘要后跑 `rollover-branch`（摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、原聊改名 `归档·<原标题>（MM-DD）`、`continue_branch.py --mode new-branch` 同名新开并喂摘要、随后自动 `chat close` 从侧边栏收起旧标签页并完整保留历史，`--keep-old-open` 跳过） |
 | `automation_bound` | `orca automations list --json` 绑定固定 chat/session 的自动化子聊 | `80` 条/`12 万字` → `120` 条/`18 万字` | **只输出 `action: warn_automation_migrate`，绝不自动新建换卷（防断绑）**，超硬线进 `Needs you` 提醒人工原子迁绑 |
@@ -134,7 +135,7 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 ### 7.1 急刹车转向 / 按需轻量盲审 / 省流定档（Win 事项 433）
 
 - **急刹车转向（`dispatch_branch.py --steer`）**：仅当复用已有固定 `0.🧭主控` 且无需切模型时生效——handoff 追加 `--interrupt`，`orca agent send` 回退追加 `--now`，输出 `steered: true`。**只用于对正在运行的第二层 `0.🧭主控` 急刹车/急补关键条件；实测 `--interrupt` 对 `dsh` 第三层工人无效，不要指望它。**
-- **按需轻量 `@verifier` 盲审（`dispatch_review.py --reviewer dsh|free`）**：`dsh`（`nas/group/deepseek-v4-1-flash / high`）或 `free`（`nas/group/free / high`，免费轮询池；旧 `--reviewer lite` 自动兼容映射到 `free`）各起 1 个**严格只读盲审**第三层 `[工作者]`，输出结构化 `VERDICT: PASS | FAIL` + 缺陷清单，完成后 2 分钟自动关闭归档；原有 `--mode bilateral|trilateral|single`（Carbon/Astra/Opus）会审完全兼容。**`dispatch_execution.py` 不做任何自动阻塞式会审。**
+- **按需轻量 `@verifier` 盲审（`dispatch_review.py --reviewer dsh|free`）**：使用本机 `config.json -> diy.layers.execution.choices` 中的 `dsh`（常规 Flash / `high`）或 `free`（免费轮询池 / `high`；旧 `--reviewer lite` 自动兼容映射到 `free`）各起 1 个**严格只读盲审**第三层 `[工作者]`，输出结构化 `VERDICT: PASS | FAIL` + 缺陷清单，完成后 2 分钟自动关闭归档；原有 `--mode bilateral|trilateral|single`（Carbon/Astra/Opus）会审完全兼容。**`dispatch_execution.py` 不做任何自动阻塞式会审。**
 - **⛔ 老大铁律**：**凡会耗 Token 的增强功能（`@verifier` 盲审、`--effort xhigh` 等）默认绝不自动触发**——只能由主人明确手动点名，或在改线上配置 / 核心代码 / 复杂脚本等高危交付时由上层建议主人触发；任何自动路径都绝不自动选 `xhigh`。
 - **省流 `conserve` 自动降 `medium`**：仅新建 `0.🧭主控` 或 `rollover_analysis.py rebuild` 换卷定档时，该 provider `budget_tier == "conserve"` 且默认 effort 为 `high` → 定档降为 `medium`（标注 `conserve_downgraded_effort: true`）；`abundant/normal/sprint` 保持默认。**复用热聊且未显式 `--effort` 时 `needs_switch` 只看 agent/model，绝不因 effort 差异中途横跳。**
 

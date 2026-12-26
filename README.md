@@ -35,8 +35,8 @@ flowchart TD
     Owner["用户 / 定时任务 / 跨 Bot Handoff"] --> L1["第一层：业务 Bot 主聊天<br/>dsh / DeepSeek V4.1 Flash (low)<br/>⛔ 严禁亲自敲业务命令，只做分流/换卷/回执"]
 
     L1 -->|"极简纯文字问答"| L1Ans["主聊天直接回答"]
-    L1 -->|"明确机械小活 / 跨 Bot 只读取证"| L3["第三层：[工作者] 子聊天<br/>orca orchestration worker-start<br/>默认 auto (low→free / medium·high→helium 优先，回退 dsh low/high)<br/>完成后 2 分钟自动关闭归档"]
-    L1 -->|"故障排查 / 数据分析 / 策略规划<br/>dispatch_branch.py"| L2["第二层：每 Bot 固定 1 条<br/>0.🧭主控：分析与规划，Neon / Sol<br/>只分析与拍板，严禁亲自干活"]
+    L1 -->|"明确机械小活 / 跨 Bot 只读取证"| L3["第三层：[工作者] 子聊天<br/>orca orchestration worker-start<br/>双主力 = wb2api Flash + AGY Helium<br/>free 仅简单活与兜底 · 完成后 2m 自动关闭"]
+    L1 -->|"故障排查 / 数据分析 / 策略规划<br/>dispatch_branch.py"| L2["第二层：每 Bot 固定 1 条<br/>0.🧭主控：分析与规划，Neon / Sol<br/>常规保续航 · 临近重置高余量可升 Astra/Carbon"]
     L2 -->|"拍板派发执行<br/>dispatch_execution.py"| L3
 
     Router["Router 监督 Bot<br/>（豁免三层 · 独立巡查子聊 1.🛡️）"] -->|"每 30m 0-Token --precheck<br/>auto_patrol_rescue.py"| Patrol{"检出异常?"}

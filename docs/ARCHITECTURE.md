@@ -20,8 +20,8 @@
 | 层级 | 运行位置与默认模型 | 唯一职责 | 绝对禁区 |
 | :--- | :--- | :--- | :--- |
 | **第一层（前台总控）** | Bot Home Chat<br/>`dsh / nas/group/deepseek-v4-1-flash (low)` | 唯一总入口；极简纯文字问答；查额度并控制第二层原地切模型/换卷；转发任务；待拍板必推右侧 `Needs you` 事项卡（跨 Bot `handoff` 单由接单业主单口出卡，下游严禁重复建单或另挂卡）；关闭 `handoff` 回执 | **严禁亲自执行任何业务 `pwsh`/`ssh`/查库/改配置/重启**；**派完 `0.🧭主控` 或 `[工作者]` 立即一句话收尾，严禁原地轮询**；**严禁待拍板只用纯文字问而不建右侧事项**（全部靠 `SOUL.md` 顶置硬禁令锁死） |
-| **第二层（固定大脑）** | 每 Bot 仅 1 条固定聊天<br/>`0.🧭主控：分析与规划，Neon / Sol` | 深度分析、故障根因定位、策略/架构规划；拍板后直接调用 `dispatch_execution.py` 派发第三层；**结论必须回传第一层** | **严禁亲自写代码、跑长命令或改线上**；不自行切模型 |
-| **第三层（执行层）** | `orca orchestration worker-start`<br/>`[工作者]` 嵌套子聊天 | 所有具体干活、只读取证、代码改造、授权贵模型自干（`self-neon/sol`）、会审（Carbon/Astra/Opus） | 严禁裸跑 `orca agent launch` 在侧边栏堆永久聊天；**完成后 2 分钟自动关闭归档** |
+| **第二层（固定大脑）** | 每 Bot 仅 1 条固定聊天<br/>`0.🧭主控：分析与规划，Neon / Sol` | 深度分析、故障根因定位、策略/架构规划；常规期保续航，临近重置高余量或精确直接重置冲刺可按 `premium_upgrade_policy` 升顶配（Pro 机 GPT→`Astra 6.3`、Plus 机保持 `Sol 6.2`；Gemini→`Carbon`），重置后自动回落；拍板后调用 `dispatch_execution.py` 派发第三层；**结论必须回传第一层** | **严禁亲自写代码、跑长命令或改线上**；不自行切模型 |
+| **第三层（执行层）** | `orca orchestration worker-start`<br/>`[工作者]` 嵌套子聊天 | **双主力 = `wb2api`（常规 DeepSeek Flash `low`） + AGY 充裕/临近重置时的 `AGY Helium`（质量优先）**；**`free` 仅用于简单/机械工作（`complexity=low`）与双枯竭兜底**；授权贵模型自干（`self-neon/sol`）、会审（Carbon/Astra/Opus） | 严禁裸跑 `orca agent launch` 在侧边栏堆永久聊天；绝不拿 `free` 硬顶复杂活；**完成后 2 分钟自动关闭归档** |
 
 > **三层豁免（`three_layer_exempt_bots`）与全聊天分级作用域**：
 > - 纯中转或监督型 Bot（如 `Router`、`Hub`）不建 `0.🧭主控`，保留单主聊轻架构；`Router` 另挂专用 30m 巡查子聊 `1.🛡️`。

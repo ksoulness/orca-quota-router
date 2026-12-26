@@ -250,7 +250,7 @@ export function summarizeStatusBar(state) {
       // 有上次成功读数就带上「上次 N%」，绝不留空白。
       const reason = String(magpieSrc.error || 'error')
       const failText = lastPct !== null ? `GPT: 上次 ${lastPct}%（拉取失败）` : 'GPT: 拉取失败'
-      const text = sprintActive ? `⚡冲刺${sprintProvider} · ${failText}` : failText
+      const text = sprintActive ? `冲刺${sprintProvider} · ${failText}` : failText
       const lastStr = lastPct !== null ? ` · 上次 ${lastPct}%（${formatShortTime(lastGpt.captured_at)}）` : ''
       return {
         text: text.slice(0, 64),
@@ -260,7 +260,7 @@ export function summarizeStatusBar(state) {
     }
     const lastHint = lastPct !== null ? `上次 ${lastPct}%（${formatShortTime(lastGpt.captured_at)}）· ` : ''
     return {
-      text: sprintActive ? `⚡冲刺${sprintProvider} · GPT 待刷新` : 'GPT: 待刷新',
+      text: sprintActive ? `冲刺${sprintProvider} · GPT 待刷新` : 'GPT: 待刷新',
       tone: 'neutral',
       tooltip: `Magpie GPT 额度未采集 · ${lastHint}点击打开 Quota Router 面板（0 Token）${budgetPart}`.slice(0, 256)
     }
@@ -270,7 +270,7 @@ export function summarizeStatusBar(state) {
   const h5Part = sol5h && sol5h.remaining_percent != null ? ` · 5h ${Math.round(Number(sol5h.remaining_percent))}%` : ''
   const unavailable = wRem < gptThreshold
   const baseText = unavailable ? `GPT 周${wRem}% · 不可用` : `GPT 周${wRem}%${h5Part}`
-  const text = sprintActive ? `⚡冲刺${sprintProvider} · ${baseText}` : baseText
+  const text = sprintActive ? `冲刺${sprintProvider} · ${baseText}` : baseText
   const tone = unavailable ? 'danger' : (sprintActive ? 'warning' : wRem < 30 ? 'warning' : 'success')
 
   const resetStr = formatShortTime(solWeekly.reset_at)
@@ -489,6 +489,17 @@ export default function activate(orca) {
       '--neon-20x-weekly', String(neon),
       '--gpt-pro-weekly', String(sol)
     ], 30_000)
+    const state = await loadState()
+    orca.panels.post('qr.updated', state)
+    return state
+  })
+
+  orca.panels.handle('qr.savePremiumPolicy', async (input) => {
+    const mode = typeof input?.mode === 'string' ? input.mode.trim().toLowerCase() : ''
+    if (!['suggest', 'auto', 'off'].includes(mode)) {
+      throw Object.assign(new Error('顶配升档模式仅支持 suggest、auto 或 off'), { code: 'invalid_params' })
+    }
+    await runPython('configure_router.py', ['set-premium-mode', '--mode', mode], 30_000)
     const state = await loadState()
     orca.panels.post('qr.updated', state)
     return state

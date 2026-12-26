@@ -390,6 +390,22 @@
               </label>
               <span id="execEffectiveBadge" class="badge ok">当前生效：—</span>
             </div>
+            <div class="muted" style="grid-column: 1 / -1; font-size:11px; margin-top:2px;">
+              双主力：wb2api/常规 Flash + AGY Helium；free 仅用于简单工作与兜底
+            </div>
+          </div>
+          <div class="model-row">
+            <strong>L2 顶配</strong>
+            <div class="model-fields" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+              <select id="premiumMode" aria-label="Premium Upgrade Mode">
+                <option value="suggest">suggest · 建议模式（每周期推 1 次 Needs you）</option>
+                <option value="auto">auto · 自动升顶配（重置后回落）</option>
+                <option value="off">off · 关闭顶配升档</option>
+              </select>
+              <button id="btnSavePremium" class="secondary small" type="button">保存升档策略</button>
+              <span id="premiumToast" class="toast" style="margin:0"></span>
+              <span id="premiumPolicyHint" class="muted" style="font-size:11px;"></span>
+            </div>
           </div>
         </div>
         <div style="margin-top:8px; display:flex; gap:7px; align-items:center;">
@@ -1090,6 +1106,22 @@
           const badgeEl = $('execEffectiveBadge')
           badgeEl.textContent = badgeInfo.text
           badgeEl.className = badgeInfo.cls
+          const prem = cfg.premium_upgrade_policy || {}
+          const premMode = prem.mode || 'off'
+          const premSel = $('premiumMode')
+          if (premSel && premSel.querySelector(`option[value="${premMode}"]`)) {
+            premSel.value = premMode
+          }
+          const premHint = $('premiumPolicyHint')
+          if (premHint) {
+            const modeLabel = premMode === 'auto' ? '自动模式' : (premMode === 'suggest' ? '建议模式' : '已关闭')
+            const gptPlans = Array.isArray(prem.gpt_upgrade_allowed_plans) ? prem.gpt_upgrade_allowed_plans.join('/') : 'pro'
+            const gptHours = prem.gpt_before_reset_hours ?? 36
+            const gptMin = prem.gpt_before_reset_min_weekly_percent ?? 40
+            const gemHours = prem.gemini_before_reset_hours ?? 36
+            const gemMin = prem.gemini_before_reset_min_weekly_percent ?? 40
+            premHint.textContent = `顶配升档：${modeLabel}（GPT[${gptPlans}] 冲刺/重置前${gptHours}h≥${gptMin}%→Astra / Gemini 重置前${gemHours}h≥${gemMin}%→Carbon）`
+          }
         }
 
         // Fixed Layer 2 chats & L1/L2 watermarks (strictly 0-token actions only)
@@ -1414,6 +1446,18 @@
           setToast('quotaSaveToast', '已保存')
         } catch (err) {
           setToast('quotaSaveToast', err.message || String(err), true)
+        }
+      })
+
+      $('btnSavePremium')?.addEventListener('click', async () => {
+        try {
+          const state = await orca.plugin.request('qr.savePremiumPolicy', {
+            mode: $('premiumMode').value
+          })
+          render(state)
+          setToast('premiumToast', '已保存')
+        } catch (err) {
+          setToast('premiumToast', err.message || String(err), true)
         }
       })
 

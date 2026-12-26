@@ -36,6 +36,21 @@
     "surge_reset_delta_percent": 15.0,
     "note": "二维动态额度预算：距周重置剩余小时动态放低底线（>48h 10% / 24~48h 6% / 12~24h 3% / <=12h 1%）；冲刺期（精确直接重置 <=48h 或临近自然重置 <=18h）底线降至 sprint_floor_percent；5h > 2% 硬门控不变。"
   },
+  "premium_upgrade_policy": {
+    "mode": "suggest",
+    "gpt_upgrade_allowed_plans": [
+      "pro"
+    ],
+    "gpt_direct_reset_upgrade_model": "astra",
+    "gpt_before_reset_hours": 36.0,
+    "gpt_before_reset_min_weekly_percent": 40.0,
+    "gemini_before_reset_hours": 36.0,
+    "gemini_before_reset_min_weekly_percent": 40.0,
+    "gemini_before_reset_min_5h_percent": 20.0,
+    "gemini_upgrade_model": "carbon",
+    "auto_restore_after_reset": true,
+    "note": "常规期第二层走 Neon/Sol 保续航；临近周重置且周余充裕（或精确直接重置冲刺）时可升顶配（GPT→Astra 6.3 medium，Gemini→Carbon high）吃满智力红利，重置后自动回落常规主力。mode=suggest（默认安全）由 30m 巡查每重置周期推 1 次 Needs you 请主人一键确认；mode=auto 自动升配。"
+  },
   "diy": {
     "quota_fields": {
       "neon_20x_weekly_min_remaining_percent": 10.0,

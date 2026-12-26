@@ -15,8 +15,8 @@
 ## Routing & Three-Layer Rules (v3.1)
 
 - **第一层（主聊天 · `dsh / nas/group/deepseek-v4-1-flash`）**：唯一总入口与切模型/换卷唯一控制权；极简问答直接回复，明确机械小活直接派第三层 `[工作者]`，复杂分析任务先查额度、再按需原地切换该 Bot 的固定第二层分析聊后下发；**派完即停严禁原地轮询**，**凡待主人拍板项必须通过 `orca bot item` 推入右侧 `Needs you` 卡片**
-- **第二层（每 Bot 固定 1 条分析与规划聊天，标题随当前模型自动同步为 `0.🧭主控：分析与规划，Neon` / `0.🧭主控：分析与规划，Sol`）**：只做分析规划、由它拍板派发第三层 `[工作者]`，**严禁亲自干活**，自己不负责切模型，**结论必须回传第一层**（原生 `orca orchestration reply` / `send --type handoff`）
-- **第三层（`[工作者]` 执行层 · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；默认 `dsh` Flash（机械活可用免费 `nas/group/lite`，4 免费 NIM + 第 5 顺位 Flash 自动兜底；可选 `helium`）；主人明确授权贵模型自干时，仍通过 `--choice self-neon|self-sol --owner-approved` 新建第三层 `[工作者]`，绝不污染固定第二层聊天
+- **第二层（每 Bot 固定 1 条分析与规划聊天，标题随当前模型自动同步为 `0.🧭主控：分析与规划，Neon` / `0.🧭主控：分析与规划，Sol`）**：只做分析规划、由它拍板派发第三层 `[工作者]`，**严禁亲自干活**，自己不负责切模型，**结论必须回传第一层**（原生 `orca orchestration reply` / `send --type handoff`）；常规期走 `Neon`/`Sol` 保续航，临近周重置高余量或精确直接重置冲刺时按 `premium_upgrade_policy` 可升顶配（GPT→`Astra 6.3 medium`、Gemini→`Carbon high`，默认 `mode=suggest` 每周期仅推 1 次 `Needs you`），重置后自动回落常规主力
+- **第三层（`[工作者]` 执行层 · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；**双主力 = `wb2api`（常规 DeepSeek Flash `low`） + AGY 充裕/临近重置时的 `AGY Helium`（质量优先）**；**`free` 组仅用于简单/机械工作（`complexity=low`）与双枯竭兜底**（`group/lite` 已永久退役）；主人明确授权贵模型自干时，仍通过 `--choice self-neon|self-sol --owner-approved` 新建第三层 `[工作者]`，绝不污染固定第二层聊天
 - **三层豁免与聊天分级**：`Router` 与 `Hub` 列入 `three_layer_exempt_bots`，不建 `0.🧭主控`；三层干活限制仅约束各业务 Bot 的 `主聊天（Home）` 与 `0.🧭主控`，主人手动新建的独立特殊聊天豁免三层分流限制（保留 30m 切模型兜底），并在超过高安全线（`100` 条/`14 万` 字）时由全服动态换卷提醒摘要续接；绑定定时自动化的固定子聊仅监控告警（超 `120` 条/`18 万` 字提醒迁绑），绝不盲换
 - **二维动态预算与双窗口门控**：`5h > 2%` 硬门控不变；周底线随距有效周重置剩余小时动态放低（`>48h: 10%`、`24~48h: 6%`、`12~24h: 3%`、`<=12h` 或冲刺期：`1%`），自动分档 `sprint / abundant / normal / conserve / exhausted`；日常 Gemini 优先、GPT Pro 接管
 - **Muse 重置通知 4 条策略（经 Hub `codex-gemini-reset-forward` 直达 Router，由 `reset_signals.py` 入库）**：确定精确时间的直接重置 → 提前重置时间并触发冲刺（Codex 重置自动优先切 `Sol`、Gemini 重置锁 `Neon`）；已确认直接重置但未给具体时间 → 不冲刺，建 `Needs you` 推送主人；重置卡（`reset_card`）→ 完全忽略，靠 `collect_quota.py` 周余量突增 `>= 15%` 自动识别手动兑换并解冷却；可能重置（未确认落地）或类型未说明 → 按原计划绝不冲刺；已重置落地 → 清除冲刺并强刷恢复常规路由

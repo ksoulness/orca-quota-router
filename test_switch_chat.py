@@ -1,7 +1,5 @@
 import json
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import continue_branch
@@ -16,7 +14,9 @@ ORCA_BIN = quota_router.resolve_orca_bin()
 
 class SwitchChatAndV3Tests(unittest.TestCase):
     def setUp(self):
-        self.config = quota_router.load_config()
+        from pathlib import Path
+        example = Path(__file__).resolve().parent / "config.example.json"
+        self.config = quota_router.load_config(example if example.is_file() else None)
 
     def test_owner_only_presets_require_explicit_approval(self):
         for preset in ("carbon", "astra", "opus", "pjdsh", "pjpi"):
@@ -252,7 +252,7 @@ class SwitchChatAndV3Tests(unittest.TestCase):
                 target_effort="medium",
                 text="切换 Sol",
                 config=cfg,
-                config_path=Path(tempfile.gettempdir()) / "nonexistent-test.json",
+                config_path=r"E:\Code\Ops\tools\quota-router\nonexistent-test.json",
                 cli_info=cli_info,
             )
 

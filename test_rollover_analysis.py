@@ -61,9 +61,14 @@ def _fake_orca_json(args, timeout=30.0):
     return None
 
 
+def _test_config():
+    example = Path(__file__).resolve().parent / "config.example.json"
+    return copy.deepcopy(quota_router.load_config(example if example.is_file() else None))
+
+
 class BotDiscoveryTests(unittest.TestCase):
     def setUp(self):
-        self.cfg = copy.deepcopy(quota_router.load_config())
+        self.cfg = _test_config()
 
     def test_dynamic_bot_discovery_unions_orca_bot_list_and_config(self):
         with mock.patch.object(rollover_analysis, "_orca_json", side_effect=_fake_orca_json):
@@ -92,7 +97,7 @@ class BotDiscoveryTests(unittest.TestCase):
 
 class CollectContextLevelsTests(unittest.TestCase):
     def setUp(self):
-        self.cfg = copy.deepcopy(quota_router.load_config())
+        self.cfg = _test_config()
         self.cfg["analysis_chats"] = {
             "Win": {"session_id": "s-win", "title": "0.🧭主控：分析与规划，Neon"}
         }
@@ -210,7 +215,7 @@ class CollectContextLevelsTests(unittest.TestCase):
 
 class AutoRolloverBranchTests(unittest.TestCase):
     def setUp(self):
-        self.cfg = copy.deepcopy(quota_router.load_config())
+        self.cfg = _test_config()
 
     def _levels(self):
         return {
@@ -293,7 +298,7 @@ class AutoRolloverBranchTests(unittest.TestCase):
 
 class LevelsCacheTests(unittest.TestCase):
     def test_unchanged_chats_reuse_cache_and_changed_are_remeasured(self):
-        cfg = copy.deepcopy(quota_router.load_config())
+        cfg = _test_config()
         cfg["analysis_chats"] = {}
         chats = [
             {"id": "home-a", "title": "Home", "home": True, "lastActivityAt": 1000},
@@ -334,7 +339,7 @@ class LevelsCacheTests(unittest.TestCase):
                 self.assertEqual(third["bots"][0]["home"]["level"], "ok")
 
     def test_cache_can_be_disabled(self):
-        cfg = copy.deepcopy(quota_router.load_config())
+        cfg = _test_config()
         cfg["analysis_chats"] = {}
         chats = [{"id": "home-a", "title": "Home", "home": True, "lastActivityAt": 1000}]
 
@@ -435,7 +440,7 @@ class RolloverBranchTests(unittest.TestCase):
             self.assertEqual(res["old_chat_close"], {"ok": False, "skipped": "keep_old_open"})
 
     def _run_main(self, extra=()):
-        cfg = copy.deepcopy(quota_router.load_config())
+        cfg = _test_config()
         cfg["analysis_chats"] = {}
         events = []
 
@@ -618,7 +623,7 @@ class DshMbAgentGateTests(unittest.TestCase):
     """Home Chat 自身 agent 不是 dsh 时，同目录 dsh 工作者的 6MB jsonl 绝不能再触发 dsh_mb_trigger。"""
 
     def _collect(self, agent, *, dsh_mb=6.59, chat_agent=None):
-        cfg = copy.deepcopy(quota_router.load_config())
+        cfg = _test_config()
         cfg["analysis_chats"] = {}
         chats = [{"id": "home-a", "title": "Home", "home": True, "lastActivityAt": 1000}]
         if chat_agent is not None:
@@ -712,7 +717,7 @@ class RebuildConserveEffortTests(unittest.TestCase):
     """Win 事项 433 方案 3：`rebuild` 换卷定档时 conserve 省流档把默认 high 自动降为 medium（绝不自动 xhigh）。"""
 
     def _run_rebuild(self, tier, extra=()):
-        cfg = copy.deepcopy(quota_router.load_config())
+        cfg = _test_config()
         cfg["analysis_chats"] = {
             "Win": {
                 "session_id": "old-l2",
@@ -813,7 +818,7 @@ class RebuildConserveEffortTests(unittest.TestCase):
         self.assertEqual(payload["old_chat_close"], {"ok": False, "skipped": "keep_old_open"})
 
     def test_rebuild_close_failure_never_blocks_rollover(self):
-        cfg = copy.deepcopy(quota_router.load_config())
+        cfg = _test_config()
         cfg["analysis_chats"] = {
             "Win": {"session_id": "old-l2", "title": "0.🧭主控：分析与规划，Neon", "worktree": "current"}
         }

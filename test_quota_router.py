@@ -18,7 +18,10 @@ import quota_router
 
 
 HERE = Path(__file__).resolve().parent
-CONFIG = quota_router.load_config()
+_EXAMPLE_CONFIG_PATH = HERE / "config.example.json"
+CONFIG = json.loads(
+    (_EXAMPLE_CONFIG_PATH if _EXAMPLE_CONFIG_PATH.is_file() else HERE / "config.json").read_text(encoding="utf-8")
+)
 FIXTURES = HERE / "fixtures"
 
 
@@ -65,7 +68,7 @@ class RouterTests(unittest.TestCase):
     def test_main_respects_5h_short_window_guard(self):
         # Weekly > 10% and 5h > 2% -> Gemini Neon selected
         ok_res = self.decide([neon("main", "weekly", 11), neon("main", "5h", 15)])
-        self.assertEqual(ok_res["decision"]["account"], "gemini-main")
+        self.assertEqual(ok_res["decision"]["account"], CONFIG["neon"]["roles"]["main"]["account"])
         self.assertEqual(ok_res["decision"]["window"], "weekly")
         # Weekly > 10% but 5h <= 2% -> blocks Neon and routes around to Sol when Sol is eligible
         exhausted_res = self.decide([neon("main", "weekly", 80), neon("main", "5h", 0), sol(remaining=45)])
