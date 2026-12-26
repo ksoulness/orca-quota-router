@@ -229,6 +229,42 @@ class MuseIngestTests(unittest.TestCase):
         self.assertEqual(parsed["time_precision"], "exact")
         self.assertEqual(parsed["reset_at"], "2026-12-22T20:00:00Z")
 
+    def test_parse_337_negated_reset_card_and_numeric_event_id(self):
+        """#337 回归：含「不是重置卡，不要手动兑换」+ 纯数字事件唯一ID的直接重置落地通知。"""
+        text = (
+            "【直接重置｜已重置（传播中）】Codex/GPT 额度重置\n"
+            "类型与排产含义：直接重置（额度自动重置、无需手动兑换）；已重置，按传播中口径核验。\n"
+            "不是重置卡，不要手动兑换。\n"
+            "事件唯一ID：2136950463580999714"
+        )
+        parsed = rs.parse_muse_text(text)
+        self.assertEqual(parsed["event_id"], "2136950463580999714")
+        self.assertEqual(parsed["provider"], "gpt-sol")
+        self.assertEqual(parsed["kind"], "direct_reset")
+        self.assertEqual(parsed["certainty"], "completed")
+        cls = rs.classify_reset_signal(parsed, now=NOW)
+        self.assertEqual(cls["action"], "refresh_now")
+        self.assertTrue(cls["clears_sprints"])
+
+        store = rs.empty_store()
+        rs.record_signal(store, sig(event_id="evt-4556bc527d4d", provider="gpt-sol"), now=NOW)
+        self.assertEqual(len(rs.active_sprints(store, now=NOW)), 1)
+        res = rs.ingest_reset_message(text, store=store, now=NOW, source="muse")
+        self.assertTrue(res["accepted"])
+        self.assertEqual(res["event_id"], "2136950463580999714")
+        self.assertEqual(res["action"], "refresh_now")
+        self.assertEqual(res["cleared_signals"], ["evt-4556bc527d4d"])
+        self.assertEqual(rs.active_sprints(store, now=NOW), [])
+
+    def test_parse_real_reset_card_still_ignored(self):
+        text = "Codex/GPT 类型：重置卡 (banked reset, 需手动兑换)\n事件唯一ID：2136950463580999999"
+        parsed = rs.parse_muse_text(text)
+        self.assertEqual(parsed["event_id"], "2136950463580999999")
+        self.assertEqual(parsed["kind"], "reset_card")
+        cls = rs.classify_reset_signal(parsed, now=NOW)
+        self.assertEqual(cls["action"], "ignore")
+        self.assertFalse(cls["clears_sprints"])
+
     def test_parse_unknown_kind_is_unknown(self):
         parsed = rs.parse_muse_text("reset-watch-170 Codex/GPT 有新的额度消息")
         self.assertEqual(parsed["kind"], "unknown")

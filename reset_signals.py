@@ -512,6 +512,30 @@ def summarize(store: dict[str, Any], *, now: str | None = None, limit: int = 10)
 # Muse 转发正文解析（#161 / #163 风格）
 # --------------------------------------------------------------------------- #
 _EVENT_RE = re.compile(r"reset-watch-[A-Za-z0-9_-]+")
+_EVT_RE = re.compile(r"\bevt-[A-Za-z0-9._-]+")
+_LABELLED_EVENT_ID_RE = re.compile(r"事件唯一ID\s*[：:]\s*([A-Za-z0-9._-]+)")
+_NEGATED_RESET_CARD_RE = re.compile(
+    r"(?:并非|不是|非)[^。；;！!，,\n]{0,12}(?:重置卡|banked\s*reset)"
+    r"|not\s+(?:a\s+)?reset\s*card"
+    r"|no\s+manual\s+redeem"
+    r"|无需手动兑换"
+    r"|不要手动兑换",
+    re.IGNORECASE,
+)
+
+
+def _extract_event_id(text: str) -> str | None:
+    """提取事件 ID：优先 reset-watch-...（含阶段后缀），其次 evt-...，最后 事件唯一ID：...。"""
+    m = _EVENT_RE.search(text)
+    if m:
+        return m.group(0)
+    m = _EVT_RE.search(text)
+    if m:
+        return m.group(0)
+    m = _LABELLED_EVENT_ID_RE.search(text)
+    if m:
+        return m.group(1)
+    return None
 _TZ_RE = r"(Z|[+-]\d{2}:?\d{2})?"
 _EXACT_TIME_RE = re.compile(
     r"精确时间\s*[：:]\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*" + _TZ_RE
@@ -568,7 +592,7 @@ def parse_muse_text(text: str) -> dict[str, Any]:
     low = raw.lower()
     # thread 名 codex-gemini-reset-forward 同时含 codex 与 gemini，判 provider 前先去掉，避免误判 Gemini
     low_no_thread = low.replace("codex-gemini-reset-forward", " ")
-    event_match = _EVENT_RE.search(raw)
+    event_id = _extract_event_id(raw)
 
     if "gemini" in low_no_thread or "neon" in low_no_thread:
         provider = "gemini-neon"
@@ -577,10 +601,12 @@ def parse_muse_text(text: str) -> dict[str, Any]:
     else:
         provider = None
 
-    if "重置卡" in raw or "banked reset" in low or "到期提醒" in raw:
-        kind = "reset_card"
-    elif "直接重置" in raw:
+    raw_for_kind = _NEGATED_RESET_CARD_RE.sub(" ", raw)
+    low_for_kind = raw_for_kind.lower()
+    if "直接重置" in raw_for_kind or "【直接重置" in raw_for_kind or "direct reset" in low_for_kind:
         kind = "direct_reset"
+    elif "重置卡" in raw_for_kind or "banked reset" in low_for_kind or "到期提醒" in raw_for_kind:
+        kind = "reset_card"
     else:
         kind = "unknown"
 
@@ -623,7 +649,7 @@ def parse_muse_text(text: str) -> dict[str, Any]:
 
     summary = " ".join(raw.split())[:200]
     return {
-        "event_id": event_match.group(0) if event_match else None,
+        "event_id": event_id,
         "provider": provider,
         "kind": kind,
         "certainty": certainty,
@@ -715,7 +741,7 @@ def is_real_reset_event_message(message: dict[str, Any], *, thread: str = DEFAUL
         return False
     if any(bad in text for bad in _ADMIN_POST_MARKERS):
         return False
-    return bool(_EVENT_ID_RE.search(text))
+    return bool(_extract_event_id(text))
 
 
 def ingest_reset_message(
@@ -806,7 +832,7 @@ def sync_from_orca_inbox(
         if any(bad in text for bad in _ADMIN_POST_MARKERS):
             result["ignored_admin_posts"] += 1
             continue
-        if not _EVENT_ID_RE.search(text):
+        if not _extract_event_id(text):
             continue
         result["inbox_matched"] += 1
         out = ingest_reset_message(
