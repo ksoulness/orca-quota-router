@@ -429,5 +429,166 @@ class DispatchBranchSteerAndEffortTests(_DispatchBranchTestBase):
         )
 
 
+class DispatchBranchPremiumPreservationTests(unittest.TestCase):
+    """同族顶配模型（Astra / Carbon）防自动降级回归；全部使用 config.example.json 脱钩本机配置。"""
+
+    def setUp(self):
+        example_path = os.path.join(os.path.dirname(dispatch_branch.__file__), "config.example.json")
+        self.example_cfg = json.loads(open(example_path, encoding="utf-8").read())
+        self.example_cfg["analysis_chats"] = {
+            "Demo": {"session_id": "fixed-demo-l2", "title": "0.🧭主控：分析与规划，Sol"}
+        }
+
+    def _snap(self, provider):
+        decision = {
+            "status": "ok",
+            "provider": provider,
+            "account": f"acct/{provider}",
+            "remaining_percent": 65.0,
+        }
+        if provider == "gpt-sol":
+            decision["plan"] = "pro"
+        return {
+            "routing": {
+                "decision": decision,
+                "dynamic_budget": {provider: {"budget_tier": "sprint"}},
+            },
+            "entries": [],
+        }
+
+    def _run(self, argv, provider, inspect, switch_mock=None):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return mock.Mock(
+                returncode=0,
+                stdout=json.dumps({"ok": True, "result": {"messageId": "msg-p"}}),
+                stderr="",
+            )
+
+        extra_patches = []
+        if switch_mock is not None:
+            extra_patches.append(mock.patch.object(dispatch_branch, "switch_chat", switch_mock))
+
+        with contextlib.ExitStack() as stack:
+            for ctx in (
+                mock.patch.object(dispatch_branch, "load_config", return_value=self.example_cfg),
+                mock.patch.object(dispatch_branch, "run_collector", return_value=self._snap(provider)),
+                mock.patch.object(
+                    dispatch_branch,
+                    "check_rollover_health",
+                    return_value={"checked": True, "messages": 4, "chars": 900, "rollover_recommended": False},
+                ),
+                mock.patch.object(
+                    dispatch_branch,
+                    "resolve_chat_model_cli",
+                    return_value={"available": True, "source": "sidecar_pr67731", "command": ["node", "x"]},
+                ),
+                mock.patch.object(dispatch_branch, "inspect_chat", return_value=inspect),
+                mock.patch("subprocess.run", side_effect=fake_run),
+                mock.patch("sys.argv", ["dispatch_branch.py", *argv]),
+                *extra_patches,
+            ):
+                stack.enter_context(ctx)
+            m_print = stack.enter_context(mock.patch("builtins.print"))
+            rc = dispatch_branch.main()
+        return rc, json.loads(m_print.call_args[0][0]), calls
+
+    def test_is_same_family_premium_preserved_helper(self):
+        fn = dispatch_branch.is_same_family_premium_preserved
+        self.assertTrue(fn("codex", "nas/group/gpt-6-3-astra", "codex", "nas/group/gpt-6-2-sol"))
+        self.assertTrue(fn("CODEX", "GPT-6-3-ASTRA", "codex", "gpt-6.2-sol"))
+        self.assertTrue(fn("codex", "gpt-6-3-astra", "codex", "gpt-6-2"))
+        self.assertTrue(fn("antigravity", "gemini-4-carbon", "antigravity", "gemini-4-neon"))
+        self.assertTrue(fn("Antigravity", "GEMINI-4-CARBON", "antigravity", "gemini-4-neon"))
+        # 跨厂商必须切换
+        self.assertFalse(fn("codex", "nas/group/gpt-6-3-astra", "antigravity", "gemini-4-neon"))
+        self.assertFalse(fn("antigravity", "gemini-4-carbon", "codex", "nas/group/gpt-6-2-sol"))
+        # 同模型 / 反向 / 空值均不触发保留
+        self.assertFalse(fn("codex", "nas/group/gpt-6-2-sol", "codex", "nas/group/gpt-6-3-astra"))
+        self.assertFalse(fn("codex", "nas/group/gpt-6-3-astra", "codex", "nas/group/gpt-6-3-astra"))
+        self.assertFalse(fn("antigravity", "gemini-4-carbon", "antigravity", "gemini-4-carbon"))
+        self.assertFalse(fn("", "nas/group/gpt-6-3-astra", "codex", "nas/group/gpt-6-2-sol"))
+        self.assertFalse(fn("codex", None, "codex", "nas/group/gpt-6-2-sol"))
+
+    def test_astra_preserved_under_gpt_sol_route(self):
+        switch_mock = mock.Mock(side_effect=AssertionError("should not call switch_chat"))
+        rc, payload, calls = self._run(
+            ["--bot", "Demo", "--task", "冲刺期继续分析"],
+            "gpt-sol",
+            {"agent": "codex", "model": "nas/group/gpt-6-3-astra", "effort": "medium"},
+            switch_mock=switch_mock,
+        )
+        self.assertEqual(rc, 0)
+        switch_mock.assert_not_called()
+        self.assertFalse(payload["switched"])
+        self.assertTrue(payload["premium_model_preserved"])
+        self.assertEqual(payload["model"], "nas/group/gpt-6-3-astra")
+        self.assertEqual(calls[0][:3], [ORCA_BIN, "orchestration", "send"])
+
+    def test_carbon_preserved_under_gemini_neon_route(self):
+        switch_mock = mock.Mock(side_effect=AssertionError("should not call switch_chat"))
+        rc, payload, calls = self._run(
+            ["--bot", "Demo", "--task", "Gemini 冲刺期继续分析"],
+            "gemini-neon",
+            {"agent": "antigravity", "model": "gemini-4-carbon", "effort": "high"},
+            switch_mock=switch_mock,
+        )
+        self.assertEqual(rc, 0)
+        switch_mock.assert_not_called()
+        self.assertFalse(payload["switched"])
+        self.assertTrue(payload["premium_model_preserved"])
+        self.assertEqual(payload["model"], "gemini-4-carbon")
+        self.assertEqual(calls[0][:3], [ORCA_BIN, "orchestration", "send"])
+
+    def test_cross_agent_astra_to_gemini_neon_switches(self):
+        switch_mock = mock.Mock(return_value={"mode": "in_place_cross_agent"})
+        rc, payload, _ = self._run(
+            ["--bot", "Demo", "--task", "冲刺结束回落 Neon"],
+            "gemini-neon",
+            {"agent": "codex", "model": "nas/group/gpt-6-3-astra", "effort": "medium"},
+            switch_mock=switch_mock,
+        )
+        self.assertEqual(rc, 0)
+        switch_mock.assert_called_once()
+        self.assertTrue(payload["switched"])
+        self.assertFalse(payload["premium_model_preserved"])
+        self.assertEqual(switch_mock.call_args.kwargs["target_agent"], "antigravity")
+        self.assertEqual(switch_mock.call_args.kwargs["target_model"], "gemini-4-neon")
+
+    def test_cross_agent_carbon_to_gpt_sol_switches(self):
+        switch_mock = mock.Mock(return_value={"mode": "in_place_cross_agent"})
+        rc, payload, _ = self._run(
+            ["--bot", "Demo", "--task", "切往 GPT Sol"],
+            "gpt-sol",
+            {"agent": "antigravity", "model": "gemini-4-carbon", "effort": "high"},
+            switch_mock=switch_mock,
+        )
+        self.assertEqual(rc, 0)
+        switch_mock.assert_called_once()
+        self.assertTrue(payload["switched"])
+        self.assertFalse(payload["premium_model_preserved"])
+        self.assertEqual(switch_mock.call_args.kwargs["target_agent"], "codex")
+        self.assertEqual(switch_mock.call_args.kwargs["target_model"], "nas/group/gpt-6-2-sol")
+
+    def test_explicit_effort_on_astra_never_downgrades_to_sol(self):
+        switch_mock = mock.Mock(return_value={"mode": "in_place_same_agent"})
+        rc, payload, _ = self._run(
+            ["--bot", "Demo", "--task", "只升档位不降模型", "--effort", "high"],
+            "gpt-sol",
+            {"agent": "codex", "model": "nas/group/gpt-6-3-astra", "effort": "medium"},
+            switch_mock=switch_mock,
+        )
+        self.assertEqual(rc, 0)
+        switch_mock.assert_called_once()
+        self.assertTrue(payload["switched"])
+        self.assertTrue(payload["premium_model_preserved"])
+        self.assertEqual(switch_mock.call_args.kwargs["target_agent"], "codex")
+        self.assertEqual(switch_mock.call_args.kwargs["target_model"], "nas/group/gpt-6-3-astra")
+        self.assertEqual(switch_mock.call_args.kwargs["target_effort"], "high")
+        self.assertEqual(payload["model"], "nas/group/gpt-6-3-astra")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -145,6 +145,40 @@ def resolve_budget_tier(snapshot: dict[str, Any] | None, route: dict[str, Any] |
     return None
 
 
+def is_same_family_premium_preserved(
+    current_agent: str | None,
+    current_model: str | None,
+    target_agent: str | None,
+    target_model: str | None,
+) -> bool:
+    """Return True when reusing a session already on a higher same-family model.
+
+    Prevents routine route dispatch (gpt-sol / gemini-neon) from silently downgrading
+    Astra / Carbon sessions back to Sol / Neon. Cross-agent switches return False.
+    """
+    cur_agent = str(current_agent or "").strip().lower()
+    tgt_agent = str(target_agent or "").strip().lower()
+    if not cur_agent or not tgt_agent or cur_agent != tgt_agent:
+        return False
+
+    cur_model = str(current_model or "").strip().lower()
+    tgt_model = str(target_model or "").strip().lower()
+    if not cur_model or not tgt_model:
+        return False
+
+    if (
+        "astra" in cur_model
+        and "astra" not in tgt_model
+        and ("sol" in tgt_model or "gpt-6-2" in tgt_model or "gpt-6.2" in tgt_model)
+    ):
+        return True
+
+    if "carbon" in cur_model and "carbon" not in tgt_model and "neon" in tgt_model:
+        return True
+
+    return False
+
+
 def resolve_existing_analysis_chat(
     bot_name: str,
     config: dict[str, Any],
@@ -718,20 +752,33 @@ def main() -> int:
         )
         cli_info = resolve_chat_model_cli(config)
         current: dict[str, Any] = {}
+        premium_model_preserved = False
+        effective_model = model
         if cli_info.get("available"):
             current = inspect_chat(existing_session, config=config, cli_info=cli_info)
-            # 热聊防横跳硬保护：未显式传 --effort 时只比 agent/model，绝不因 effort 差异中途切模型。
+            # 热聊防横跳硬保护：未显式传 --effort 时只比 agent/model，绝不因 effort 差异中途切模型；
+            # 同族顶配防误降级：Astra/Carbon 会话在常规 sol/neon 路由下保留当前顶配模型。
             effort_explicit = bool(args.effort)
-            needs_switch = (
-                current.get("agent") != agent
-                or current.get("model") != model
-                or (effort_explicit and current.get("effort") != effort)
+            premium_model_preserved = is_same_family_premium_preserved(
+                current.get("agent"),
+                current.get("model"),
+                agent,
+                model,
             )
+            if premium_model_preserved:
+                effective_model = str(current.get("model")).strip()
+                needs_switch = effort_explicit and current.get("effort") != effort
+            else:
+                needs_switch = (
+                    current.get("agent") != agent
+                    or current.get("model") != model
+                    or (effort_explicit and current.get("effort") != effort)
+                )
             if needs_switch:
                 switched = switch_chat(
                     existing_session,
                     target_agent=agent,
-                    target_model=model,
+                    target_model=effective_model,
                     target_effort=effort,
                     text=prompt,
                     send_text_same_agent=True,
@@ -750,10 +797,11 @@ def main() -> int:
                             "sessionId": existing_session,
                             "bot": args.bot,
                             "agent": agent,
-                            "model": model,
+                            "model": effective_model,
                             "effort": effort,
                             "effort_source": detail["effort_source"],
                             "conserve_downgraded_effort": conserve_downgraded,
+                            "premium_model_preserved": premium_model_preserved,
                             "steered": False,
                             "route": route,
                             "rollover_health": health,
@@ -783,10 +831,11 @@ def main() -> int:
                     "sessionId": existing_session,
                     "bot": args.bot,
                     "agent": agent,
-                    "model": model,
+                    "model": effective_model,
                     "effort": effort,
                     "effort_source": detail["effort_source"],
                     "conserve_downgraded_effort": conserve_downgraded,
+                    "premium_model_preserved": premium_model_preserved,
                     "current_effort": (
                         current.get("effort") if cli_info.get("available") else None
                     ),
@@ -796,7 +845,7 @@ def main() -> int:
                         and current.get("effort")
                         and current.get("effort") != effort
                         and current.get("agent") == agent
-                        and current.get("model") == model
+                        and current.get("model") == effective_model
                     ),
                     "steered": bool(delivery.get("steered", args.steer)),
                     "route": route,
