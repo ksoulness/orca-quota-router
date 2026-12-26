@@ -400,6 +400,59 @@ class DispatchExecutionP1Tests(unittest.TestCase):
         self.assertEqual(payload_c["effort"], "low")
         self.assertEqual(cmd_c[cmd_c.index("--effort") + 1], "low")
 
+    def test_helium_allowed_during_gpt_sol_sprint_when_neon_main_eligible(self):
+        # GPT Sol direct reset sprint active, decision.provider == "gpt-sol",
+        # but AGY Neon bucket itself is completely healthy (weekly 62%, 5h 76%).
+        snap = _make_snapshot(provider="gpt-sol", neon_weekly=62.0, neon_5h=76.0, neon_tier="abundant", sol_tier="sprint")
+        snap["routing"]["decision"]["reason"] = "sol_direct_reset_sprint"
+        snap["routing"]["dynamic_budget"]["sprint_active"] = True
+        snap["routing"]["steps"] = [
+            {"stage": "neon_main", "eligible": True, "reason": "ok"},
+            {"stage": "sol_pro", "eligible": True, "reason": "sol_direct_reset_sprint"},
+        ]
+
+        allowed, reason = dispatch_execution.execution_choice_allowed("helium", snap)
+        self.assertTrue(allowed)
+        self.assertEqual(reason, "helium_shares_neon_eligible_agy_quota")
+
+        choice, info = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
+        self.assertEqual(choice, "helium")
+        self.assertEqual(info["reason"], "wb2api_save_prefer_helium")
+        self.assertTrue(info["helium_available"])
+
+        cfg = {
+            "diy": {
+                "layers": {
+                    "execution": {
+                        "default_choice": "auto",
+                        "choices": {
+                            "dsh": {"agent": "dsh", "model": "nas/group/deepseek-v4-1-flash", "effort": "low"},
+                            "helium": {"agent": "antigravity", "model": "gemini-helium", "effort": "medium"},
+                        },
+                    }
+                }
+            },
+            "execution_routing": {
+                "redirect_dsh_to_helium": True,
+                "prefer_helium_when_neon_weekly_min_percent": 30.0,
+                "prefer_helium_when_neon_5h_min_percent": 10.0,
+                "snapshot_cache_max_age_minutes": 20,
+            },
+        }
+        payload, _ = self._run_main_with_config(cfg, snap, ["--choice", "dsh"])
+        self.assertEqual(payload["choice"], "helium")
+        self.assertEqual(payload["redirected_from"], "dsh")
+        self.assertEqual(payload["redirect_reason"], "redirect_dsh_to_helium")
+
+        # When neon_main is truly ineligible, helium MUST remain rejected.
+        snap_ineligible = _make_snapshot(provider="gpt-sol", neon_weekly=2.0, neon_5h=0.0, neon_tier="exhausted", sol_tier="sprint")
+        snap_ineligible["routing"]["steps"] = [
+            {"stage": "neon_main", "eligible": False, "reason": "weekly_exhausted"},
+        ]
+        allowed_bad, reason_bad = dispatch_execution.execution_choice_allowed("helium", snap_ineligible)
+        self.assertFalse(allowed_bad)
+        self.assertEqual(reason_bad, "helium_requires_neon_eligible_agy_quota")
+
 
 if __name__ == "__main__":
     unittest.main()

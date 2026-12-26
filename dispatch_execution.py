@@ -328,8 +328,15 @@ def execution_choice_allowed(
     if choice in OWNER_APPROVED_CHOICES and not owner_approved:
         return False, f"{choice}_requires_explicit_owner_approval"
     if choice == "helium":
-        decision = (snapshot or {}).get("routing", {}).get("decision", {})
+        routing = (snapshot or {}).get("routing") or {}
+        decision = routing.get("decision") or {}
         if decision.get("provider") == "gemini-neon":
+            return True, "helium_shares_neon_eligible_agy_quota"
+        steps = routing.get("steps")
+        if isinstance(steps, list) and any(
+            isinstance(step, dict) and step.get("stage") == "neon_main" and step.get("eligible") is True
+            for step in steps
+        ):
             return True, "helium_shares_neon_eligible_agy_quota"
         return False, "helium_requires_neon_eligible_agy_quota"
     if choice == "self-neon":
