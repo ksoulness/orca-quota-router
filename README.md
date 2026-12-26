@@ -99,7 +99,7 @@ orca-quota-router/
 ├── manage_queues.py                       # 全服失败排队消息扫描与 0-Token 一键清理
 ├── supervise_bots.py                      # 全服异常巡查（6h 窗口 + 真实报错降噪 + 尾部 kind=error 实读，0 误报）
 ├── auto_patrol_rescue.py                  # 30m 0-Token precheck + 规则内自动救援 + 规则外 Needs you + 0-Token 工作者停滞/弹窗看门狗（`scan_stalled_workers`）
-├── configure_router.py                    # 非敏感 DIY 阈值与分层模型直改 CLI
+├── configure_router.py                    # 宿主探测（detect-env）、新用户 4 步逐层咨询（onboarding-plan）、原子应用（apply-onboarding）与 DIY 阈值直改 CLI
 ├── install_orca_integration.py            # 全服 Bot SOUL 顶置硬禁令 + 技能双路径同步 + `<QUOTA_ROUTER_DIR>` 自动渲染 + 更名自动迁移
 ├── fixtures/                              # 脱敏离线测试夹具
 └── test_*.py                              # 11 组单元测试（276 用例，离线秒跑）

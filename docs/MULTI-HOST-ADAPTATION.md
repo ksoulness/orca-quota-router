@@ -18,25 +18,45 @@
 
 > 关键原则：所有模型 ID、网关前缀（`nas/group/` vs `nas-magpie/group/`）、Agent 类型与 `effort` 全部从本机 `config.json -> diy.layers` 读取；`dispatch_execution.py` 内置 `normalize_effort_for_agent()` 自动规范化跨 Agent 的 `effort`。
 
-## 2. 跨机一键部署 / 升级步骤
+## 2. 新用户 / 新电脑首次接入（Onboarding）与跨机升级步骤
+
+面向新用户或新电脑，**推荐先探测本机底座，再逐层向用户确认每一层的底座与模型，最后原子写入**：
 
 ```bash
 # 1) 拉取最新代码
 git pull origin main
 
-# 2) 只读探测本机环境（识别 host_type / 网关前缀 / helium / free / 残留 lite / 非法 effort）
+# 2) 探测本机底座（dsh / codex / antigravity / claude）、网关前缀与原生配对提示
 python configure_router.py detect-env
 
-# 3) 安全应用 L3 execution_routing 与缺失的 execution choices（硬保证绝不修改 L1 router 与 analysis_chats）
+# 3) 生成 4 步逐层咨询清单（L1 主聊天 / L2 分析与原生底座配对 / L3 双主力与 free / 额度源）
+python configure_router.py onboarding-plan
+python configure_router.py onboarding-plan --json
+
+# 4) 根据用户确认结果原子写入（只改显式传入字段，绝不碰未传字段或 analysis_chats）
+#    - 无 dsh 的电脑：用 codex 底座承接 DeepSeek（主力）与 free（仅简单任务 low）
+#    - 第二层强烈推荐原生底座配对：GPT Sol/Astra ↔ codex、Gemini Neon/Carbon ↔ antigravity、Claude Opus ↔ claude（可选，默认关闭）
+python configure_router.py apply-onboarding \
+  --l1-agent codex --l1-model nas-magpie/group/deepseek-v4-1-flash --l1-effort low \
+  --l2-neon-agent antigravity --l2-neon-model gemini-4-neon --l2-neon-effort high \
+  --l2-sol-agent codex --l2-sol-model nas-magpie/group/gpt-6-2-sol --l2-sol-effort medium \
+  --l3-primary-agent codex --l3-primary-model nas-magpie/group/deepseek-v4-1-flash --l3-primary-effort low \
+  --l3-helium-agent antigravity --l3-helium-model gemini-helium --l3-helium-effort medium \
+  --l3-free-agent codex --l3-free-model nas-magpie/group/free --l3-free-effort low \
+  --l3-default-choice auto --sol-quota-source orca
+
+# （已有老机器升级）仅安全补齐 L3 execution_routing 与缺失的 execution choices（不改 L1 router 与 analysis_chats）
 python configure_router.py detect-env --apply
 
-# 4) 刷新本机全部 Bot 的技能与 SOUL 策略（先 --dry-run 预览）
+# 5) 刷新本机全部 Bot 的技能与 SOUL 策略（先 --dry-run 预览）
 python install_orca_integration.py --dry-run
 python install_orca_integration.py
 
-# 5) 重启 Orca 插件使面板生效
+# 6) 重启 Orca 插件使面板生效（面板 L3 标签与说明自动读取常规底座 agent，不再写死 dsh）
 orca plugin restart local.quota-router --json
 ```
+
+> **第二层原生底座推荐配对（非阻塞温和提示）**：`detect-env` 与 `apply-onboarding` 会输出 `native_pairing_warnings`：GPT（Sol/Astra）推荐 **`codex`**、Gemini（Neon/Carbon）推荐 **`antigravity`**、Claude（Opus/Sonnet，可选需 `--enable-claude`）推荐 **`claude`**（Claude Code）。若用户有意跨底座混用，工具只提示、绝不擅自改写。
 
 ## 3. 重置前自动吃满 AGY Helium 机制
 

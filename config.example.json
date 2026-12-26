@@ -111,6 +111,14 @@
             "model": "gemini-4-neon",
             "effort": "high",
             "display": "agy-neon"
+          },
+          "claude": {
+            "agent": "claude",
+            "model": "claude-opus",
+            "effort": "high",
+            "enabled": false,
+            "owner_approved_only": true,
+            "display": "Claude Code · Opus（可选，需显式启用）"
           }
         }
       },

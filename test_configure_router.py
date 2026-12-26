@@ -274,6 +274,143 @@ class ConfigureRouterTests(unittest.TestCase):
         self.assertIn("helium", updated["diy"]["layers"]["execution"]["choices"])
         self.assertEqual(updated["execution_routing"]["prefer_helium_before_reset_hours"], 48.0)
 
+    def test_detect_env_and_onboarding_plan_three_host_scenarios(self):
+        import configure_router
+
+        example_cfg = json.loads((HERE / "config.example.json").read_text(encoding="utf-8"))
+        # Verify config.example.json has optional disabled claude preset
+        claude_preset = example_cfg["diy"]["layers"]["analysis"]["choices"]["claude"]
+        self.assertEqual(claude_preset["agent"], "claude")
+        self.assertFalse(claude_preset["enabled"])
+        self.assertTrue(claude_preset["owner_approved_only"])
+
+        with mock.patch("shutil.which", return_value=None):
+            # 1) dsh_host (no claude)
+            dsh_plan = configure_router.build_onboarding_plan(
+                example_cfg,
+                installed_payload={"result": {"agents": [{"id": "dsh"}, {"id": "codex"}, {"id": "antigravity"}]}},
+                models_payload={"result": {"models": ["nas/group/deepseek-v4-1-flash", "nas/group/free", "gemini-helium"]}},
+                bots_payload={"result": {"bots": [{"name": "Router"}]}},
+            )
+            self.assertEqual(dsh_plan["environment"]["host_type"], "dsh_host")
+            self.assertFalse(dsh_plan["environment"]["has_claude"])
+            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l1"]["agent"], "dsh")
+            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l3"]["primary"]["agent"], "dsh")
+            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l3"]["free"]["agent"], "dsh")
+            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l2"]["gemini"]["agent"], "antigravity")
+            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l2"]["gpt"]["agent"], "codex")
+            self.assertEqual(len(dsh_plan["steps"]), 4)
+
+            # 2) codex_only_host (no dsh, no claude)
+            codex_plan = configure_router.build_onboarding_plan(
+                example_cfg,
+                installed_payload={"result": {"agents": [{"id": "codex"}, {"id": "antigravity"}]}},
+                models_payload={"result": {"models": ["nas-magpie/group/deepseek-v4-1-flash", "nas-magpie/group/free", "gemini-helium"]}},
+                bots_payload={"result": {"bots": [{"name": "WorkBot"}]}},
+            )
+            self.assertEqual(codex_plan["environment"]["host_type"], "codex_only_host")
+            self.assertFalse(codex_plan["environment"]["has_claude"])
+            self.assertEqual(codex_plan["recommended_layer_matrix"]["l1"]["agent"], "codex")
+            self.assertEqual(codex_plan["recommended_layer_matrix"]["l3"]["primary"]["agent"], "codex")
+            self.assertEqual(codex_plan["recommended_layer_matrix"]["l3"]["free"]["agent"], "codex")
+            self.assertEqual(codex_plan["recommended_layer_matrix"]["l2"]["gpt"]["agent"], "codex")
+            rendered_text = configure_router.format_onboarding_plan_text(codex_plan)
+            self.assertIn("codex_only_host", rendered_text)
+            self.assertIn("codex / nas-magpie/group/deepseek-v4-1-flash", rendered_text)
+
+            # 3) host with claude installed
+            claude_plan = configure_router.build_onboarding_plan(
+                example_cfg,
+                installed_payload={"result": {"agents": [{"id": "dsh"}, {"id": "codex"}, {"id": "antigravity"}, {"id": "claude"}]}},
+                models_payload={"result": {"models": ["nas/group/deepseek-v4-1-flash", "nas/group/free", "gemini-helium"]}},
+                bots_payload={"result": {"bots": []}},
+            )
+            self.assertTrue(claude_plan["environment"]["has_claude"])
+            l2_claude = claude_plan["recommended_layer_matrix"]["l2"]["claude"]
+            self.assertTrue(l2_claude["installed"])
+            self.assertEqual(l2_claude["agent"], "claude")
+            self.assertFalse(l2_claude["enabled"])
+
+    def test_apply_onboarding_codex_only_claude_and_native_pairing_warnings(self):
+        example_cfg = json.loads((HERE / "config.example.json").read_text(encoding="utf-8"))
+        example_cfg["analysis_chats"] = {"KeepBot": {"session_id": "keep-session-123"}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text(json.dumps(example_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            res = self._run(
+                cfg_path,
+                "apply-onboarding",
+                "--l1-agent",
+                "codex",
+                "--l1-model",
+                "nas-magpie/group/deepseek-v4-1-flash",
+                "--l1-effort",
+                "low",
+                "--l2-sol-agent",
+                "antigravity",
+                "--l2-sol-model",
+                "nas-magpie/group/gpt-6-2-sol",
+                "--l2-sol-effort",
+                "medium",
+                "--l2-claude-agent",
+                "claude",
+                "--l2-claude-model",
+                "claude-opus",
+                "--l2-claude-effort",
+                "high",
+                "--enable-claude",
+                "--l3-primary-agent",
+                "codex",
+                "--l3-primary-model",
+                "nas-magpie/group/deepseek-v4-1-flash",
+                "--l3-primary-effort",
+                "low",
+                "--l3-free-agent",
+                "codex",
+                "--l3-free-model",
+                "nas-magpie/group/free",
+                "--l3-free-effort",
+                "low",
+                "--l3-default-choice",
+                "auto",
+                "--sol-quota-source",
+                "orca",
+            )
+            self.assertTrue(res["applied"])
+            self.assertEqual(res["sol_quota_source"], "orca")
+            self.assertTrue(
+                any("codex" in w and "sol" in w.lower() for w in res["native_pairing_warnings"]),
+                f"expected non-native pairing warning for sol on antigravity, got: {res['native_pairing_warnings']}",
+            )
+
+            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["analysis_chats"], {"KeepBot": {"session_id": "keep-session-123"}})
+            self.assertEqual(saved["diy"]["layers"]["router"]["choices"]["dsh"]["agent"], "codex")
+            self.assertEqual(saved["diy"]["layers"]["execution"]["choices"]["dsh"]["agent"], "codex")
+            self.assertEqual(saved["diy"]["layers"]["execution"]["choices"]["free"]["agent"], "codex")
+            self.assertTrue(saved["diy"]["layers"]["analysis"]["choices"]["claude"]["enabled"])
+            self.assertEqual(saved["diy"]["layers"]["analysis"]["choices"]["claude"]["model"], "claude-opus")
+            # Intentionally non-native setting was warned, NOT overwritten
+            self.assertEqual(saved["diy"]["layers"]["analysis"]["choices"]["sol"]["agent"], "antigravity")
+            self.assertEqual(saved["sol"]["quota_source"], "orca")
+            # Display labels refreshed
+            self.assertIn("codex", saved["diy"]["layers"]["execution"]["choices"]["dsh"]["display"])
+            self.assertIn("已启用", saved["diy"]["layers"]["analysis"]["choices"]["claude"]["display"])
+
+    def test_panel_dynamically_renders_primary_agent_labels(self):
+        panel_html = (HERE / "orca-plugin" / "panel" / "index.html").read_text(encoding="utf-8")
+        for needle in (
+            "const primaryAgent = String(choices.dsh?.agent || 'dsh').trim() || 'dsh'",
+            "${primaryAgent} · 固定 DeepSeek (wb2api)",
+            'id="execRedirectHeliumLabel"',
+            "拦截常规通道（${primaryAgent}）→ AGY Helium",
+            'id="execPolicyHint"',
+            "双主力：${primaryAgent} Flash + AGY Helium；free 仅用于简单任务（low）与兜底，不可设为全局默认",
+        ):
+            self.assertIn(needle, panel_html)
+
 
 if __name__ == "__main__":
     unittest.main()

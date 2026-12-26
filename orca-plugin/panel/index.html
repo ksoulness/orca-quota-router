@@ -468,12 +468,12 @@
               </select>
               <label style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; cursor:pointer; color:inherit;">
                 <input id="execRedirectHelium" type="checkbox" style="width:auto; margin:0;" />
-                拦截常规通道 --choice dsh → AGY Helium
+                <span id="execRedirectHeliumLabel">拦截常规通道（dsh）→ AGY Helium</span>
               </label>
               <span id="execEffectiveBadge" class="badge ok">当前生效：—</span>
             </div>
-            <div class="muted" style="grid-column: 1 / -1; font-size:11px; margin-top:2px;">
-              双主力：wb2api Flash + AGY Helium；free 仅用于简单任务（low）与兜底，不可设为全局默认
+            <div id="execPolicyHint" class="muted" style="grid-column: 1 / -1; font-size:11px; margin-top:2px;">
+              双主力：dsh Flash + AGY Helium；free 仅用于简单任务（low）与兜底，不可设为全局默认
             </div>
           </div>
           <div class="model-row">
@@ -1039,10 +1039,24 @@
 
       function syncExecChoiceLabels(cfg) {
         const choices = cfg?.diy?.layers?.execution?.choices || {}
+        const primaryAgent = String(choices.dsh?.agent || 'dsh').trim() || 'dsh'
         for (const opt of $('execChoice').options) {
           const item = choices[opt.value]
           if (!item) continue
           opt.textContent = item.display || `${item.agent || opt.value} · ${item.model || ''}`.trim()
+        }
+        const execDefSel = $('execDefaultChoice')
+        const dshOpt = execDefSel?.querySelector('option[value="dsh"]')
+        if (dshOpt) {
+          dshOpt.textContent = `${primaryAgent} · 固定 DeepSeek (wb2api)`
+        }
+        const redirectLabel = $('execRedirectHeliumLabel')
+        if (redirectLabel) {
+          redirectLabel.textContent = `拦截常规通道（${primaryAgent}）→ AGY Helium`
+        }
+        const policyHint = $('execPolicyHint')
+        if (policyHint) {
+          policyHint.textContent = `双主力：${primaryAgent} Flash + AGY Helium；free 仅用于简单任务（low）与兜底，不可设为全局默认`
         }
       }
 
