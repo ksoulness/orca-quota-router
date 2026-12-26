@@ -11,10 +11,10 @@ description: 监督所有 Orca Bot 的 v3.1 三层额度路由、二维动态底
 
 - **第一层（主聊天 · `dsh / nas/group/deepseek-v4-1-flash`）**：唯一入口与切模型/换卷控制权；极简问答直接答，明确机械小活直接派 `[工作者]`，复杂分析路由给固定第二层。
 - **第二层（每 Bot 固定 1 条 `0.🧭主控：分析与规划，Neon/Sol`）**：只分析规划与拍板派第三层 `[工作者]`，**严禁亲自干活**，不自行切模型。
-- **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；全服所有 Bot 默认走 `--choice auto --complexity low|medium|high`（`low` 优先免费 `lite`，`medium`/`high` 在 Gemini Neon 周余 `>=30%` 且 5h `>=10%` 时优先分流 AGY `helium` 省 wb2api 积分，`redirect_dsh_to_helium=true` 时还会拦截未加 `--strict-choice` 的 `--choice dsh` 重定向至 `helium`）；**严禁绕开脚本直接裸调 `orca orchestration worker-start --agent dsh`**；显式 `--choice dsh|lite|free|helium` 可用（`dsh`/`lite` 默认 `low`）；单工人精简步数防长上下文滚雪球（超 80 步拆分阶段汇报）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
+- **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；全服所有 Bot 默认走 `--choice auto --complexity low|medium|high`（`low` 与双枯竭兜底一律走免费 `free` 组，`group/lite` 已永久退役；`medium`/`high` 在 Gemini Neon 周余 `>=30%` 且 5h `>=10%` 时优先分流 AGY `helium` 省 wb2api 积分，`redirect_dsh_to_helium=true` 时还会拦截未加 `--strict-choice` 的 `--choice dsh` 重定向至 `helium`）；**严禁绕开脚本直接裸调 `orca orchestration worker-start --agent dsh`**；显式 `--choice dsh|free|helium` 可用（`dsh` 默认 `low`）；单工人精简步数防长上下文滚雪球（超 80 步拆分阶段汇报）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
 - **三层豁免 Bot**（`config.json -> three_layer_exempt_bots`）：**`Router` 与 `Hub`** 不建 `0.🧭主控`，保持单主聊轻架构（Router 另挂专用巡查子聊 `1.🛡️ 全服额度与模型自动巡查救援（每30m）`）。
 - **全聊天分级作用域**：三层分流限制**仅约束各业务 Bot 的 `主聊天（Home）` 与 `0.🧭主控`**；主人在任意 Bot 下手动新建的独立特殊聊天**豁免三层干活限制**（可直接按主人要求在该聊天内干活，仍保留 Router 30m 撞限/无额度自动原地切模型兜底），但**不再豁免全服换卷**：非自动化的普通支线聊天超过 `80` 条 / `11 万字` 高安全线时纳入全服换卷提醒并续接（`rollover-branch`）防卡死；**绑定了定时自动化的固定子聊只告警不盲换**（超 `120` 条 / `18 万字` 提醒人工原子迁绑）。
-- **机械任务免费降本规范**：机械重复巡检/盘点走「确定性脚本 + 短 SKILL + Orca 原生 `--precheck`（0 Token 跳过）+ `dsh / nas/group/lite`（4 免费 NIM + 第 5 顺位 Flash 自动兜底）」；DSH 模型 ID 必须带 `nas/group/` 前缀。
+- **机械任务免费降本规范**：机械重复巡检/盘点走「确定性脚本 + 短 SKILL + Orca 原生 `--precheck`（0 Token 跳过）+ `dsh / nas/group/free`（`group/lite` 已永久退役）」；DSH 模型 ID 必须带 `nas/group/` 前缀。
 
 ## 2. 实采、30m 巡查与模型/队列管理
 
@@ -127,7 +127,7 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 ### 7.1 急刹车转向 / 按需轻量盲审 / 省流定档（Win 事项 433）
 
 - **急刹车转向（`dispatch_branch.py --steer`）**：仅当复用已有固定 `0.🧭主控` 且无需切模型时生效——handoff 追加 `--interrupt`，`orca agent send` 回退追加 `--now`，输出 `steered: true`。**只用于对正在运行的第二层 `0.🧭主控` 急刹车/急补关键条件；实测 `--interrupt` 对 `dsh` 第三层工人无效，不要指望它。**
-- **按需轻量 `@verifier` 盲审（`dispatch_review.py --reviewer dsh|lite`）**：`dsh`（`nas/group/deepseek-v4-1-flash / high`）或 `lite`（`nas/group/lite / high`，4 免费 NIM + Flash 兜底）各起 1 个**严格只读盲审**第三层 `[工作者]`，输出结构化 `VERDICT: PASS | FAIL` + 缺陷清单，完成后 2 分钟自动关闭归档；原有 `--mode bilateral|trilateral|single`（Carbon/Astra/Opus）会审完全兼容。**`dispatch_execution.py` 不做任何自动阻塞式会审。**
+- **按需轻量 `@verifier` 盲审（`dispatch_review.py --reviewer dsh|free`）**：`dsh`（`nas/group/deepseek-v4-1-flash / high`）或 `free`（`nas/group/free / high`，免费轮询池；旧 `--reviewer lite` 自动兼容映射到 `free`）各起 1 个**严格只读盲审**第三层 `[工作者]`，输出结构化 `VERDICT: PASS | FAIL` + 缺陷清单，完成后 2 分钟自动关闭归档；原有 `--mode bilateral|trilateral|single`（Carbon/Astra/Opus）会审完全兼容。**`dispatch_execution.py` 不做任何自动阻塞式会审。**
 - **⛔ 主人铁律**：**凡会耗 Token 的增强功能（`@verifier` 盲审、`--effort xhigh` 等）默认绝不自动触发**——只能由主人明确手动点名，或在改线上配置 / 核心代码 / 复杂脚本等高危交付时由上层建议主人触发；任何自动路径都绝不自动选 `xhigh`。
 - **省流 `conserve` 自动降 `medium`**：仅新建 `0.🧭主控` 或 `rollover_analysis.py rebuild` 换卷定档时，该 provider `budget_tier == "conserve"` 且默认 effort 为 `high` → 定档降为 `medium`（标注 `conserve_downgraded_effort: true`）；`abundant/normal/sprint` 保持默认。**复用热聊且未显式 `--effort` 时 `needs_switch` 只看 agent/model，绝不因 effort 差异中途横跳。**
 

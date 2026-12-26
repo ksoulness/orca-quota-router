@@ -91,26 +91,26 @@ class DispatchReviewBlindTests(unittest.TestCase):
         self.assertTrue(payload["reviewers"][0]["read_only"])
         self.assertEqual(payload["reviewers"][0]["worker"], {"ok": True, "result": {"dispatchId": "ctx_new"}})
 
-    def test_reviewer_lite_launches_free_lite_blind_worker(self):
+    def test_reviewer_lite_aliases_to_free_blind_worker(self):
         rc, payload, calls = self._run(["--reviewer", "lite", "--task", "验收免费盲审"])
         self.assertEqual(rc, 0)
         params = self._worker_start(calls[0])
         self.assertEqual(params["agent"], "dsh")
-        self.assertEqual(params["model"], "nas/group/lite")
+        self.assertEqual(params["model"], "nas/group/free")
         self.assertEqual(params["effort"], "high")
-        self.assertTrue(params["task_title"].startswith("盲审[lite] · "))
+        self.assertTrue(params["task_title"].startswith("盲审[free] · "))
         self.assertIn("只读盲审", params["spec"])
         self.assertIn("VERDICT: PASS | FAIL", params["spec"])
-        self.assertEqual(payload["reviewer"], "lite")
-        self.assertIn("lite", payload["label"])
+        self.assertEqual(payload["reviewer"], "free")
+        self.assertIn("free", payload["label"])
         # 不传 --context 也要能跑
         self.assertIn("无", params["spec"])
 
     def test_blind_reviewer_reads_model_from_config_execution_choices(self):
         cfg = json.loads(json.dumps(self.config))
-        cfg["diy"]["layers"]["execution"]["choices"]["lite"]["model"] = "nas/group/lite-custom"
-        reviewer = dispatch_review.blind_reviewer("lite", cfg)
-        self.assertEqual(reviewer["model"], "nas/group/lite-custom")
+        cfg["diy"]["layers"]["execution"]["choices"]["free"]["model"] = "nas/group/free-custom"
+        reviewer = dispatch_review.blind_reviewer("free", cfg)
+        self.assertEqual(reviewer["model"], "nas/group/free-custom")
         self.assertEqual(reviewer["agent"], "dsh")
         self.assertEqual(reviewer["effort"], "high")
         with self.assertRaises(ValueError):

@@ -175,7 +175,8 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(execution["default_choice"], "auto")
         self.assertEqual(execution["choices"]["dsh"]["agent"], "dsh")
         self.assertEqual(execution["choices"]["dsh"]["effort"], "low")
-        self.assertEqual(execution["choices"]["lite"]["effort"], "low")
+        self.assertNotIn("lite", execution["choices"])
+        self.assertEqual(execution["choices"]["free"]["model"], "nas/group/free")
         self.assertEqual(execution["choices"]["helium"]["agent"], "antigravity")
         self.assertEqual(execution["choices"]["helium"]["model"], "gemini-helium")
         self.assertEqual(execution["choices"]["helium"]["effort"], "medium")
@@ -499,7 +500,7 @@ class DispatchExecutionChoiceTests(unittest.TestCase):
             self.assertIn(choice, dispatch_execution.EXECUTION_DEFAULTS)
 
     def test_auto_choice_maps_complexity(self):
-        self.assertEqual(dispatch_execution.resolve_auto_choice(self.SNAPSHOT, complexity="low")[0], "lite")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(self.SNAPSHOT, complexity="low")[0], "free")
         self.assertEqual(dispatch_execution.resolve_auto_choice(self.SNAPSHOT, complexity="medium")[0], "dsh")
         choice, info = dispatch_execution.resolve_auto_choice(self.SNAPSHOT, complexity="high")
         self.assertEqual(choice, "dsh")
@@ -519,7 +520,7 @@ class DispatchExecutionChoiceTests(unittest.TestCase):
         self.assertTrue(info["helium_abundant"])
         self.assertEqual(info["reason"], "complexity_high_prefer_helium")
 
-    def test_auto_medium_falls_back_to_free_lite_when_budget_exhausted(self):
+    def test_auto_medium_falls_back_to_free_when_budget_exhausted(self):
         snapshot = {
             "routing": {
                 "decision": {"provider": "gpt-sol"},
@@ -527,11 +528,11 @@ class DispatchExecutionChoiceTests(unittest.TestCase):
             }
         }
         choice, info = dispatch_execution.resolve_auto_choice(snapshot, complexity="medium")
-        self.assertEqual(choice, "lite")
-        self.assertEqual(info["reason"], "budget_exhausted_fallback_free_lite")
+        self.assertEqual(choice, "free")
+        self.assertEqual(info["reason"], "budget_exhausted_fallback_free")
 
         no_route = {"routing": {"decision": {"provider": "none", "status": "owner_decision_required"}}}
-        self.assertEqual(dispatch_execution.resolve_auto_choice(no_route, complexity="medium")[0], "lite")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(no_route, complexity="medium")[0], "free")
 
     def test_self_choices_still_require_owner_approval(self):
         allowed, reason = dispatch_execution.execution_choice_allowed("self-sol", self.SNAPSHOT)

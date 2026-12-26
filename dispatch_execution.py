@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """v3 Layer 3 Execution Launcher: spawn supervised Orca `[工作者]` child workers (`orca orchestration worker-start`).
 
-- Default choice is `auto` (intelligently routes low->lite, medium/high->helium when Neon is abundant to save wb2api credits, fallback dsh low/high).
+- Default choice is `auto` (intelligently routes low->free, medium/high->helium when Neon is abundant to save wb2api credits, fallback dsh low/high; `group/lite` retired).
 - `helium` checks Neon AGY quota eligibility before launch.
 - `self-neon` / `self-sol` require `--owner-approved` (when owner explicitly authorizes the expensive
   model to execute work itself, it STILL runs as an isolated Layer 3 `[工作者]` child worker that
@@ -23,11 +23,11 @@ from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 OWNER_APPROVED_CHOICES = frozenset({"self-neon", "self-sol"})
 COMPLEXITY_LEVELS = ("low", "medium", "high")
-EXECUTION_CHOICES = ("dsh", "lite", "free", "helium", "auto", "self-neon", "self-sol")
+EXECUTION_CHOICES = ("dsh", "free", "lite", "helium", "auto", "self-neon", "self-sol")
 EXECUTION_DEFAULTS = {
     "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "low"),
-    "lite": ("dsh", "nas/group/lite", "low"),
     "free": ("dsh", "nas/group/free", "default"),
+    "lite": ("dsh", "nas/group/free", "default"),  # retired alias -> free
     "helium": ("antigravity", "gemini-helium", "medium"),
     "self-neon": ("antigravity", "gemini-4-neon", "high"),
     "self-sol": ("codex", "nas/group/gpt-6-2-sol", "medium"),
@@ -138,7 +138,7 @@ def resolve_auto_choice(
     complexity: str = "medium",
     config: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """``--choice auto``：按实时额度与 complexity 智能分流（low->lite / medium|high 充裕时优先 helium 省 wb2api 积分）。"""
+    """``--choice auto``：按实时额度与 complexity 智能分流（low->free / medium|high 充裕时优先 helium 省 wb2api 积分）。"""
     level = str(complexity or "medium").strip().lower()
     if level not in COMPLEXITY_LEVELS:
         level = "medium"
@@ -178,7 +178,7 @@ def resolve_auto_choice(
     }
 
     if level == "low":
-        choice, reason = "lite", "complexity_low_free_lite"
+        choice, reason = "free", "complexity_low_free"
     elif level == "high":
         if helium_abundant:
             choice, reason = "helium", "complexity_high_prefer_helium"
@@ -191,7 +191,7 @@ def resolve_auto_choice(
         budget_exhausted = provider in (None, "none") or provider_tier == "exhausted"
         wb2api_low = wb2api_pct is not None and wb2api_pct < wb2api_below_pct
         if budget_exhausted:
-            choice, reason = "lite", "budget_exhausted_fallback_free_lite"
+            choice, reason = "free", "budget_exhausted_fallback_free"
         elif helium_abundant and (prefer_helium_for_medium or wb2api_low):
             choice, reason = "helium", "wb2api_save_prefer_helium"
         else:
@@ -304,7 +304,7 @@ def main() -> int:
         "--complexity",
         choices=COMPLEXITY_LEVELS,
         default="medium",
-        help="Task complexity for --choice auto: low->lite / medium|high->helium when Neon abundant, else dsh(low/high).",
+        help="Task complexity for --choice auto: low->free / medium|high->helium when Neon abundant, else dsh(low/high).",
     )
     parser.add_argument("--owner-approved", action="store_true", help="Required for self-neon / self-sol.")
     parser.add_argument(
@@ -328,6 +328,11 @@ def main() -> int:
     redirect_reason: str | None = None
     snapshot: dict[str, Any] | None = None
     auto_info: dict[str, Any] | None = None
+
+    if choice == "lite":
+        redirected_from = "lite"
+        redirect_reason = "lite_retired_use_free"
+        choice = "free"
 
     should_redirect_dsh = (
         choice == "dsh"

@@ -4,7 +4,7 @@
 Two explicit, owner-triggered review surfaces (both run as supervised Layer 3 `[工作者]`):
 
 1. 双/三方会审（Carbon / Astra 6.3 / Opus）: `--mode bilateral|trilateral|single [--reviewer carbon|astra|opus]`
-2. 按需轻量只读盲审 `@verifier`: `--reviewer dsh|lite --task "<验收目标>" --context "<改动文件、测试与验收清单>"`
+2. 按需轻量只读盲审 `@verifier`: `--reviewer dsh|free --task "<验收目标>" --context "<改动文件、测试与验收清单>"`（旧 `--reviewer lite` 自动兼容映射到 `free`）
 
 铁律（Win 事项 433 · 方案 2）：**凡会耗 Token 的 `@verifier` 盲审默认绝不自动触发** —— 只能由主人
 明确手动点名，或在「改线上配置 / 核心代码 / 复杂脚本」等高危交付时由上层**建议**主人触发；
@@ -22,14 +22,15 @@ from typing import Any
 from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 
-BLIND_REVIEWER_CHOICES = ("dsh", "lite")
+BLIND_REVIEWER_CHOICES = ("dsh", "free")
+BLIND_REVIEWER_ALIASES = {"lite": "free"}
 BLIND_REVIEWER_DEFAULTS = {
     "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "high"),
-    "lite": ("dsh", "nas/group/lite", "high"),
+    "free": ("dsh", "nas/group/free", "high"),
 }
 BLIND_REVIEW_LABELS = {
     "dsh": "轻量只读盲审（dsh · DeepSeek V4.1 Flash · high）",
-    "lite": "轻量只读盲审（lite · 4 免费 NIM + Flash 兜底 · high）",
+    "free": "轻量只读盲审（free · 免费轮询池 · high）",
 }
 PANEL_REVIEWER_NAMES = {"carbon": "Carbon", "astra": "Astra 6.3", "opus": "Opus"}
 
@@ -122,8 +123,9 @@ def launch_reviewer(
 
 
 def blind_reviewer(key: str, config: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Resolve the lightweight read-only blind reviewer (`dsh` / `lite`) from config execution choices."""
+    """Resolve the lightweight read-only blind reviewer (`dsh` / `free`; legacy `lite` maps to `free`)."""
     normalized = str(key or "").strip().lower()
+    normalized = BLIND_REVIEWER_ALIASES.get(normalized, normalized)
     if normalized not in BLIND_REVIEWER_CHOICES:
         raise ValueError(f"未知盲审档位: {key}（仅 {' / '.join(BLIND_REVIEWER_CHOICES)}）")
     execution_choices = (
@@ -220,20 +222,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Launch an explicit model review panel as supervised workers, "
-            "or an on-demand lightweight read-only blind review (`--reviewer dsh|lite`)."
+            "or an on-demand lightweight read-only blind review (`--reviewer dsh|free`)."
         )
     )
     parser.add_argument(
         "--mode",
         choices=("bilateral", "trilateral", "single"),
-        help="会审模式（Carbon/Astra/Opus）。轻量只读盲审改用 --reviewer dsh|lite，不需要 --mode。",
+        help="会审模式（Carbon/Astra/Opus）。轻量只读盲审改用 --reviewer dsh|free，不需要 --mode。",
     )
     parser.add_argument(
         "--reviewer",
-        choices=("carbon", "astra", "opus", *BLIND_REVIEWER_CHOICES),
+        choices=("carbon", "astra", "opus", *BLIND_REVIEWER_CHOICES, *BLIND_REVIEWER_ALIASES),
         help=(
             "会审成员（配 --mode single）或轻量只读盲审档位：`dsh`（DeepSeek V4.1 Flash · high）/ "
-            "`lite`（4 免费 NIM + Flash 兜底 · high）。铁律：盲审会耗 Token，默认绝不自动触发，"
+            "`free`（免费轮询池 · high；旧 `lite` 自动映射 `free`）。铁律：盲审会耗 Token，默认绝不自动触发，"
             "只能主人手动点名或上层在高危交付时建议主人触发。"
         ),
     )
@@ -248,9 +250,9 @@ def main() -> int:
     config = load_config(args.config)
     title = args.title or args.task.splitlines()[0][:100]
 
-    if args.reviewer in BLIND_REVIEWER_CHOICES:
+    if args.reviewer in BLIND_REVIEWER_CHOICES or args.reviewer in BLIND_REVIEWER_ALIASES:
         if args.mode:
-            parser.error("--reviewer dsh|lite 是轻量只读盲审模式，请勿与 --mode 同时使用")
+            parser.error("--reviewer dsh|free 是轻量只读盲审模式，请勿与 --mode 同时使用")
         reviewer = blind_reviewer(args.reviewer, config)
         launch = launch_blind_reviewer(
             reviewer,
@@ -264,8 +266,8 @@ def main() -> int:
             json.dumps(
                 {
                     "mode": "blind",
-                    "reviewer": args.reviewer,
-                    "label": BLIND_REVIEW_LABELS[args.reviewer],
+                    "reviewer": reviewer["key"],
+                    "label": BLIND_REVIEW_LABELS[reviewer["key"]],
                     "title": title,
                     "surface": "supervised_worker",
                     "read_only": True,
@@ -286,7 +288,7 @@ def main() -> int:
         return 0
 
     if not args.mode:
-        parser.error("必须指定 --mode bilateral|trilateral|single，或使用 --reviewer dsh|lite 轻量只读盲审")
+        parser.error("必须指定 --mode bilateral|trilateral|single，或使用 --reviewer dsh|free 轻量只读盲审")
 
     review = config.get("diy", {}).get("layers", {}).get("reviews", {}).get(args.mode)
     if args.mode == "single":

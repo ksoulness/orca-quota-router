@@ -58,15 +58,16 @@ def _make_snapshot(
 
 
 class DispatchExecutionP1Tests(unittest.TestCase):
-    def test_defaults_use_low_effort_for_dsh_and_lite(self):
+    def test_defaults_use_low_effort_for_dsh_and_free_pool_for_low(self):
         self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["dsh"][2], "low")
-        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["lite"][2], "low")
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["free"], ("dsh", "nas/group/free", "default"))
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["lite"], ("dsh", "nas/group/free", "default"))
         self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["helium"], ("antigravity", "gemini-helium", "medium"))
 
-    def test_auto_routes_low_to_free_lite(self):
+    def test_auto_routes_low_to_free(self):
         choice, info = dispatch_execution.resolve_auto_choice(_make_snapshot(), complexity="low")
-        self.assertEqual(choice, "lite")
-        self.assertEqual(info["reason"], "complexity_low_free_lite")
+        self.assertEqual(choice, "free")
+        self.assertEqual(info["reason"], "complexity_low_free")
 
     def test_auto_routes_medium_and_high_to_helium_when_neon_abundant(self):
         snap = _make_snapshot(neon_weekly=66.5, neon_5h=90.0, wb2api_pct=14.6)
@@ -110,11 +111,11 @@ class DispatchExecutionP1Tests(unittest.TestCase):
             "dsh",
         )
 
-    def test_auto_medium_falls_back_to_lite_when_budget_exhausted(self):
+    def test_auto_medium_falls_back_to_free_when_budget_exhausted(self):
         snap = _make_snapshot(provider="gpt-sol", sol_tier="exhausted")
         choice, info = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
-        self.assertEqual(choice, "lite")
-        self.assertEqual(info["reason"], "budget_exhausted_fallback_free_lite")
+        self.assertEqual(choice, "free")
+        self.assertEqual(info["reason"], "budget_exhausted_fallback_free")
 
     def test_load_quota_snapshot_cached_fresh_vs_expired_vs_corrupt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -308,6 +309,28 @@ class DispatchExecutionP1Tests(unittest.TestCase):
         self.assertEqual(payload_low["choice"], "dsh")
         self.assertIsNone(payload_low["redirected_from"])
         self.assertIsNone(payload_low["redirect_reason"])
+
+    def test_legacy_choice_lite_redirects_to_free(self):
+        cfg = {
+            "diy": {
+                "layers": {
+                    "execution": {
+                        "default_choice": "auto",
+                        "choices": {
+                            "free": {"agent": "dsh", "model": "nas/group/free", "effort": "default"},
+                        },
+                    }
+                }
+            },
+            "execution_routing": {"redirect_dsh_to_helium": True},
+        }
+        snap = _make_snapshot()
+        payload, cmd = self._run_main_with_config(cfg, snap, ["--choice", "lite"])
+        self.assertEqual(payload["choice"], "free")
+        self.assertEqual(payload["model"], "nas/group/free")
+        self.assertEqual(payload["redirected_from"], "lite")
+        self.assertEqual(payload["redirect_reason"], "lite_retired_use_free")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "nas/group/free")
 
 
 if __name__ == "__main__":

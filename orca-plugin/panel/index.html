@@ -273,7 +273,6 @@
         <button id="btnClearSel" class="secondary small">取消勾选</button>
         <button id="btnSwitchSelGemini" class="small">勾选切 Gemini</button>
         <button id="btnSwitchSelGpt" class="secondary small">勾选切 GPT</button>
-        <button id="btnSwitchSelLite" class="secondary small">勾选切 Lite(免)</button>
         <button id="btnSwitchSelFree" class="secondary small">勾选切 Free(免)</button>
         <button id="btnSwitchSelDsh" class="secondary small">勾选切 DSH</button>
         <button id="btnAllGptToGemini" class="secondary small">全换 GPT→Gemini</button>
@@ -365,10 +364,9 @@
             <strong>L3</strong>
             <div class="model-fields">
               <select id="execChoice" aria-label="L3 Choice">
-                <option value="dsh">dsh · DeepSeek</option>
-                <option value="lite">lite · 免费NIM顺序池</option>
-                <option value="free">free · 免费轮询池</option>
                 <option value="helium">helium · AGY</option>
+                <option value="free">free · 免费轮询池</option>
+                <option value="dsh">dsh · DeepSeek</option>
               </select>
               <input id="execAgent" aria-label="L3 Agent" />
               <input id="execModel" aria-label="L3 Model" />
@@ -383,9 +381,8 @@
               <select id="execDefaultChoice" aria-label="L3 Default Choice">
                 <option value="auto">auto · 智能分流（Neon充裕→Helium）</option>
                 <option value="helium">helium · 固定 AGY Helium</option>
+                <option value="free">free · 免费轮询池</option>
                 <option value="dsh">dsh · DeepSeek</option>
-                <option value="lite">lite · 免费池</option>
-                <option value="free">free · 免费轮询</option>
               </select>
               <label style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; cursor:pointer; color:inherit;">
                 <input id="execRedirectHelium" type="checkbox" style="width:auto; margin:0;" />
@@ -434,7 +431,6 @@
           'btnScanModels',
           'btnSwitchSelGemini',
           'btnSwitchSelGpt',
-          'btnSwitchSelLite',
           'btnSwitchSelFree',
           'btnSwitchSelDsh',
           'btnAllGptToGemini',
@@ -554,8 +550,9 @@
 
         const counts = mc.counts || {}
         $('modelScanTime').textContent = formatLocalTime(mc.scanned_at)
+        const liteCount = counts.lite || 0
         $('modelScanSummary').textContent =
-          `共 ${counts.total_bots || 0} Bot / ${counts.total_live_chats || 0} 在线聊 · GPT ${counts.gpt || 0} · Gemini ${counts.gemini || 0} · Lite(免) ${counts.lite || 0} · Free(免) ${counts.free || 0} · DSH ${counts.dsh || 0} · Claude ${counts.claude || 0}`
+          `共 ${counts.total_bots || 0} Bot / ${counts.total_live_chats || 0} 在线聊 · GPT ${counts.gpt || 0} · Gemini ${counts.gemini || 0}${liteCount > 0 ? ` · Lite(停用) ${liteCount}` : ''} · Free(免) ${counts.free || 0} · DSH ${counts.dsh || 0} · Claude ${counts.claude || 0}`
 
         // Prune selected IDs that are no longer live or became busy.
         const liveIdleIds = new Set(mc.chats.filter((c) => !c.busy).map((c) => c.session_id))
@@ -566,7 +563,7 @@
         const tabs = [
           { id: 'gpt', label: `GPT (${counts.gpt || 0})` },
           { id: 'gemini', label: `Gemini (${counts.gemini || 0})` },
-          { id: 'lite', label: `Lite免 (${counts.lite || 0})` },
+          ...(liteCount > 0 ? [{ id: 'lite', label: `Lite停用 (${liteCount})` }] : []),
           { id: 'free', label: `Free免 (${counts.free || 0})` },
           { id: 'dsh', label: `DSH (${counts.dsh || 0})` },
           { id: 'claude', label: `Claude (${counts.claude || 0})` },
@@ -587,7 +584,6 @@
         const selCount = selectedSessions.size
         $('btnSwitchSelGemini').textContent = selCount > 0 ? `勾选切 Gemini (${selCount})` : '勾选切 Gemini'
         $('btnSwitchSelGpt').textContent = selCount > 0 ? `勾选切 GPT (${selCount})` : '勾选切 GPT'
-        $('btnSwitchSelLite').textContent = selCount > 0 ? `勾选切 Lite(免) (${selCount})` : '勾选切 Lite(免)'
         $('btnSwitchSelFree').textContent = selCount > 0 ? `勾选切 Free(免) (${selCount})` : '勾选切 Free(免)'
         $('btnSwitchSelDsh').textContent = selCount > 0 ? `勾选切 DSH (${selCount})` : '勾选切 DSH'
         $('btnAllGptToGemini').textContent = `全换 GPT→Gemini (${counts.gpt_idle || 0})`
@@ -672,16 +668,16 @@
             btns.appendChild(toGpt)
           }
 
-          if (!item.busy && !(item.model_short || '').startsWith('lite')) {
-            const toLite = document.createElement('button')
-            toLite.className = 'secondary small'
-            toLite.textContent = '切 Lite(免)'
-            toLite.disabled = switchingBusy
-            toLite.onclick = () => runBatchSwitch(
-              { target: 'lite', sessionIds: [item.session_id] },
-              `${item.bot} · ${item.title} → Lite(免费)`
+          if (!item.busy && !(item.model_short || '').startsWith('free')) {
+            const toFree = document.createElement('button')
+            toFree.className = 'secondary small'
+            toFree.textContent = '切 Free(免)'
+            toFree.disabled = switchingBusy
+            toFree.onclick = () => runBatchSwitch(
+              { target: 'free', sessionIds: [item.session_id] },
+              `${item.bot} · ${item.title} → Free(免费)`
             )
-            btns.appendChild(toLite)
+            btns.appendChild(toFree)
           }
 
           row.appendChild(cb)
@@ -1235,15 +1231,6 @@
           return
         }
         void runBatchSwitch({ target: 'gpt', sessionIds: ids }, `勾选 ${ids.length} 条 → GPT`)
-      })
-
-      $('btnSwitchSelLite').addEventListener('click', () => {
-        const ids = Array.from(selectedSessions)
-        if (ids.length === 0) {
-          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
-          return
-        }
-        void runBatchSwitch({ target: 'lite', sessionIds: ids }, `勾选 ${ids.length} 条 → Lite(免费)`)
       })
 
       $('btnSwitchSelFree').addEventListener('click', () => {

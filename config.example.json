@@ -82,12 +82,6 @@
             "effort": "low",
             "display": "dsh-DeepSeekv4.1flash"
           },
-          "lite": {
-            "agent": "dsh",
-            "model": "nas/group/lite",
-            "effort": "low",
-            "display": "dsh-lite（免费NVIDIA NIM顺序池 + Flash兜底）"
-          },
           "free": {
             "agent": "dsh",
             "model": "nas/group/free",
@@ -277,7 +271,7 @@
     "prefer_helium_when_neon_5h_min_percent": 10.0,
     "prefer_helium_when_wb2api_below_percent": 30.0,
     "snapshot_cache_max_age_minutes": 20,
-    "note": "第三层 --choice auto 智能分流：low 优先免费 lite；medium/high 在 Gemini Neon 周余>=30% 且 5h>=10% 时优先分流 AGY helium（省 wb2api 积分）；redirect_dsh_to_helium=true 时拦截全服未加 --strict-choice 的 --choice dsh 重定向至 helium。"
+    "note": "第三层 --choice auto 智能分流：low 与双枯竭兜底一律走免费 free 组（group/lite 已永久退役）；medium/high 在 Gemini Neon 周余>=30% 且 5h>=10% 时优先分流 AGY helium（省 wb2api 积分）；redirect_dsh_to_helium=true 时拦截全服未加 --strict-choice 的 --choice dsh 重定向至 helium。"
   },
   "automation_rollover": {
     "warn_messages": 80,
