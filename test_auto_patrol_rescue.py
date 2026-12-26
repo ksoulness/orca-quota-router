@@ -1728,6 +1728,82 @@ class PremiumUpgradePolicyTests(unittest.TestCase):
         self.assertEqual(res["auto_switchable"], [])
         self.assertEqual(res["needs_owner_items"], [])
 
+    def test_manual_claude_analysis_chat_skipped_in_sprint_restore_and_double_exhausted(self):
+        cfg = self._base_cfg(mode="auto")
+        claude_chats = {
+            "chats": [
+                {
+                    "bot": "Win",
+                    "session_id": "l2-win",
+                    "title": "0.🧭主控：分析与规划，Opus",
+                    "agent": "claude",
+                    "model": "claude-opus-5-6",
+                    "model_short": "claude-opus-5-6 (high)",
+                    "family": "claude",
+                    "busy": False,
+                }
+            ]
+        }
+        sprint_quota = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gpt-sol", "sprint_active": True, "sprint_provider": "gpt-sol"},
+                "dynamic_budget": {
+                    "sprint_active": True,
+                    "sprint_provider": "gpt-sol",
+                    "sprint_reset_at": "2026-12-27T12:00:00Z",
+                    "gpt-sol": {"hours_to_reset": 10.0, "remaining_percent": 70.0, "effective_reset_at": "2026-12-27T12:00:00Z"},
+                },
+            },
+            "entries": [
+                {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 70.0, "status": "ok"},
+                {"provider": "gpt-sol", "window": "5h", "plan": "pro", "remaining_percent": 90.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 50.0, "status": "ok"},
+            ],
+        }
+        res_sprint = auto_patrol_rescue.classify_patrol(
+            quota=sprint_quota,
+            supervise={"issues": []},
+            model_chats=claude_chats,
+            failed_queues={"chats": []},
+            state={"rescued": {}, "sprint_switched": {"l2-win": {"bot": "Win", "to_preset": "sol"}}},
+            config=cfg,
+        )
+        self.assertEqual(res_sprint["auto_switchable"], [])
+
+        # Double exhausted: Gemini and GPT both below threshold -> NEVER auto-fallback to Claude
+        exhausted_quota = {
+            "routing": {"decision": {"status": "owner_decision_required", "reason": "both_below"}},
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 1.0, "status": "ok"},
+                {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 1.0, "status": "ok"},
+            ],
+        }
+        gemini_chat = {
+            "chats": [
+                {
+                    "bot": "Alpha",
+                    "session_id": "s-alpha",
+                    "title": "0.🧭主控：分析与规划，Neon",
+                    "agent": "antigravity",
+                    "model": "gemini-4-neon",
+                    "model_short": "gemini-4-neon (high)",
+                    "family": "gemini",
+                    "busy": False,
+                }
+            ]
+        }
+        res_exh = auto_patrol_rescue.classify_patrol(
+            quota=exhausted_quota,
+            supervise={"issues": []},
+            model_chats=gemini_chat,
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=cfg,
+        )
+        self.assertEqual(res_exh["auto_switchable"], [])
+        self.assertEqual(len(res_exh["needs_owner_items"]), 1)
+        self.assertEqual(res_exh["needs_owner_items"][0]["category"], "both_quotas_below_threshold")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -388,18 +388,26 @@ export default function activate(orca) {
       throw Object.assign(new Error('已有批量切换任务正在进行中，请稍候'), { code: 'busy' })
     }
     const target = typeof input?.target === 'string' ? input.target.trim().toLowerCase() : ''
-    if (!['gemini', 'neon', 'gpt', 'sol', 'lite', 'free', 'dsh'].includes(target)) {
-      throw Object.assign(new Error('目标仅支持 gemini、gpt、lite、free 或 dsh'), { code: 'invalid_params' })
+    if (!['gemini', 'neon', 'gpt', 'sol', 'claude', 'lite', 'free', 'dsh'].includes(target)) {
+      throw Object.assign(new Error('目标仅支持 gemini、gpt、claude、lite、free 或 dsh'), { code: 'invalid_params' })
     }
+    const ownerApproved = input?.ownerApproved === true
     const sessionIds = Array.isArray(input?.sessionIds)
       ? input.sessionIds.map((s) => String(s || '').trim()).filter(Boolean)
       : []
     const fromFamily = typeof input?.fromFamily === 'string' ? input.fromFamily.trim().toLowerCase() : ''
+    if (target === 'claude' && !ownerApproved) {
+      throw Object.assign(new Error('切换到 Claude 属于手动专属操作，需要显式确认'), { code: 'invalid_params' })
+    }
+    if (target === 'claude' && sessionIds.length === 0) {
+      throw Object.assign(new Error('禁止按家族全量切往 Claude，请先勾选具体聊天'), { code: 'invalid_params' })
+    }
     if (sessionIds.length === 0 && !['gpt', 'gemini', 'claude', 'dsh', 'lite', 'free'].includes(fromFamily)) {
       throw Object.assign(new Error('请先勾选聊天或指定切换来源家族'), { code: 'invalid_params' })
     }
 
     const args = ['batch-switch', '--to', target]
+    if (ownerApproved) args.push('--owner-approved')
     if (sessionIds.length > 0) {
       args.push('--sessions', sessionIds.join(','))
     } else {
@@ -550,6 +558,9 @@ export default function activate(orca) {
       if (item.agent) args.push('--agent', String(item.agent))
       if (item.model) args.push('--model', String(item.model))
       if (item.effort) args.push('--effort', String(item.effort))
+      if (typeof item.enabled === 'boolean') {
+        args.push('--enabled', item.enabled ? 'true' : 'false')
+      }
       await runPython('configure_router.py', args, 30_000)
     }
     const state = await loadState()

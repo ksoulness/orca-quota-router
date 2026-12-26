@@ -17,7 +17,7 @@ description: 监督所有 Orca Bot 的 v3.1 三层额度路由、二维动态底
     3. **必须新开任务包（不续用旧包）**：无关新任务、需要并行的子任务、需要独立盲审（`@verifier` 防先入为主）、原工人上下文过长（>80 步）或已跑偏、以及**原工人是 `free` 简单通道但新需求升级为正常/复杂任务**（绝不让旧 `free` 工人硬扛正常活）。
     4. **档位分工铁律（简单用免费，正常用正常）**：简单/机械活（`--complexity low`）走 `free` 免费池；正常/中等/复杂活（`--complexity medium|high`）一律走正常双主力（AGY 充裕/距重置 `<=48h` 且周余 `>=15%` 走 `AGY Helium`，否则走本机常规主力 `dsh` / `codex` DeepSeek Flash）。
 - **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；**第三层双主力 = `wb2api`（常规 DeepSeek Flash `low`） + AGY 充裕/临近重置时的 `AGY Helium`（质量优先）**；**`free` 组仅用于简单/机械工作（`complexity=low`）与双枯竭兜底，绝不拿 `free` 硬顶复杂活**（`group/lite` 已永久退役）。全服所有 Bot 默认走 `--choice auto --complexity low|medium|high`（`medium`/`high` 在 Gemini Neon 常规充裕（周余 `>=30%` 且 5h `>=10%`）或**重置前自然冲刺窗口（距周重置 `<=48h` 且周余 `>=15%` 且 5h `>=10%`）**时优先分流 AGY `helium`，`redirect_dsh_to_helium=true` 时还会拦截未加 `--strict-choice` 的 `--choice dsh` 重定向至 `helium`；所有 agent 的 `effort` 由 `normalize_effort_for_agent` 自动规范化）；**严禁绕开脚本直接裸调 `orca orchestration worker-start`**；显式 `--choice dsh|free|helium` 可用；单工人精简步数防长上下文滚雪球（超 80 步拆分阶段汇报）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
-- **多机自适应探测与新用户首次接入（Onboarding）**：新用户/新电脑首次部署时，先运行 `python <QUOTA_ROUTER_DIR>\configure_router.py detect-env` 与 `onboarding-plan`（支持 `--json`），再按 4 步清单**逐层向用户确认每层底座与模型**（① 第一层轻控底座与模型：有 `dsh` 推 `dsh`，无 `dsh` 用 `codex` 承接 DeepSeek；② 第二层订阅清单、套餐档位及原生底座配对——强烈推荐 **GPT Sol/Astra ↔ `codex`、Gemini Neon/Carbon ↔ `antigravity`、Claude Opus ↔ `claude`（Claude Code，可选默认关闭，须主人明确启用）**；③ 第三层双主力与简单任务 `free` 底座：无 `dsh` 电脑由 `codex` 底座承接 DeepSeek 主力与 `free` 仅简单任务；④ 额度源默认 `orca` 原生零 SSH，探测到 Magpie 才询问是否改接），最后用 `apply-onboarding` 原子写入（不碰未传字段与 `analysis_chats`）。老机器升级继续用 `detect-env --apply`（仅安全补齐 `execution_routing` 与 L3 `free`/`helium`/合法 `effort`，绝不改动已配 L1 `router`、`analysis_chats` 或 `sol.quota_source`）。开源默认 `sol.quota_source = "orca"`（零 SSH 直读 Orca 原生 Codex 额度）；检测到 Magpie 网关时 `detect-env` 仅通过 `magpie_suggestion` 建议是否切换为 `"magpie"`（支持本机 `local_command` 或远端 `ssh_host`）。
+- **多机自适应探测与新用户首次接入（Onboarding）**：新用户/新电脑首次部署时，先运行 `python <QUOTA_ROUTER_DIR>\configure_router.py detect-env` 与 `onboarding-plan`（支持 `--json`），再按 4 步清单**逐层向用户确认每层底座与模型**（① 第一层轻控底座与模型：有 `dsh` 推 `dsh`，无 `dsh` 用 `codex` 承接 DeepSeek；② 第二层订阅清单、套餐档位及原生底座配对——强烈推荐 **GPT Sol/Astra ↔ `codex`、Gemini Neon/Carbon ↔ `antigravity`、Claude Opus 5.6 ↔ `claude`（`claude-opus-5-6 · high`，仅手动切换/指定，绝不自动兜底；手动切过去后常规派单与 30m 巡查冲刺/回落均自动锁定保留，不被覆盖）**；③ 第三层双主力与简单任务 `free` 底座：无 `dsh` 电脑由 `codex` 底座承接 DeepSeek 主力与 `free` 仅简单任务；④ 额度源默认 `orca` 原生零 SSH，探测到 Magpie 才询问是否改接），最后用 `apply-onboarding` 原子写入（不碰未传字段与 `analysis_chats`）。老机器升级继续用 `detect-env --apply`（仅安全补齐 `execution_routing` 与 L3 `free`/`helium`/合法 `effort`，绝不改动已配 L1 `router`、`analysis_chats` 或 `sol.quota_source`）。开源默认 `sol.quota_source = "orca"`（零 SSH 直读 Orca 原生 Codex 额度）；检测到 Magpie 网关时 `detect-env` 仅通过 `magpie_suggestion` 建议是否切换为 `"magpie"`（支持本机 `local_command` 或远端 `ssh_host`）。
 - **三层豁免 Bot**（`config.json -> three_layer_exempt_bots`）：**`Router` 与 `Hub`** 不建 `0.🧭主控`，保持单主聊轻架构（Router 另挂专用巡查子聊 `1.🛡️ 全服额度与模型自动巡查救援（每30m）`）。
 - **全聊天分级作用域**：三层分流限制**仅约束各业务 Bot 的 `主聊天（Home）` 与 `0.🧭主控`**；老大在任意 Bot 下手动新建的独立特殊聊天**豁免三层干活限制**（可直接按老大要求在该聊天内干活，仍保留 Router 30m 撞限/无额度自动原地切模型兜底），但**不再豁免全服换卷**：非自动化的普通支线聊天超过 `80` 条 / `11 万字` 高安全线时纳入全服换卷提醒并续接（`rollover-branch`）防卡死；**绑定了定时自动化的固定子聊只告警不盲换**（超 `120` 条 / `18 万字` 提醒人工原子迁绑）。
 - **机械任务免费降本规范**：机械重复巡检/盘点走「确定性脚本 + 短 SKILL + Orca 原生 `--precheck`（0 Token 跳过）+ 本机 `config.json` 配置的 `free` 通道（`group/lite` 已永久退役）」；具体模型 ID 前缀以本机 `config.json -> diy.layers` 为准（按宿主自适应，不硬编码单一网关前缀）。
@@ -35,6 +35,7 @@ python <QUOTA_ROUTER_DIR>\auto_patrol_rescue.py execute
 # 全服在线聊天模型核查与批量原地切换（含 Hub / Router；支持 gemini / gpt / lite / free / dsh）
 python <QUOTA_ROUTER_DIR>\scan_model_chats.py scan --out <QUOTA_ROUTER_DIR>\out\model-chats-live.json
 python <QUOTA_ROUTER_DIR>\scan_model_chats.py batch-switch --to gemini --sessions <id1,id2>
+python <QUOTA_ROUTER_DIR>\scan_model_chats.py batch-switch --to claude --owner-approved --sessions <id1>
 
 # 0-Token 失败排队消息扫描与清理
 python <QUOTA_ROUTER_DIR>\manage_queues.py scan --out <QUOTA_ROUTER_DIR>\out\failed-queues-live.json
@@ -51,6 +52,7 @@ python <QUOTA_ROUTER_DIR>\supervise_bots.py --out <QUOTA_ROUTER_DIR>\out\supervi
 python <QUOTA_ROUTER_DIR>\switch_chat.py inspect --session <session_id>
 python <QUOTA_ROUTER_DIR>\switch_chat.py rescue --session <session_id>
 python <QUOTA_ROUTER_DIR>\switch_chat.py switch --session <session_id> --to sol --text "承接进度继续"
+python <QUOTA_ROUTER_DIR>\switch_chat.py switch --session <session_id> --to claude --owner-approved
 
 # 全聊天分级水位巡检、自动换卷与人工兜底
 python <QUOTA_ROUTER_DIR>\rollover_analysis.py levels

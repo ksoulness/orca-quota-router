@@ -589,6 +589,39 @@ class DispatchBranchPremiumPreservationTests(unittest.TestCase):
         self.assertEqual(switch_mock.call_args.kwargs["target_effort"], "high")
         self.assertEqual(payload["model"], "nas/group/gpt-6-3-astra")
 
+    def test_manual_claude_session_preserved_under_routine_dispatch(self):
+        switch_mock = mock.Mock(side_effect=AssertionError("should not overwrite manual claude session"))
+        rc, payload, calls = self._run(
+            ["--bot", "Demo", "--task", "继续用手动 Claude 分析"],
+            "gemini-neon",
+            {"agent": "claude", "model": "claude-opus-5-6", "effort": "high"},
+            switch_mock=switch_mock,
+        )
+        self.assertEqual(rc, 0)
+        switch_mock.assert_not_called()
+        self.assertFalse(payload["switched"])
+        self.assertTrue(payload["manual_model_preserved"])
+        self.assertEqual(payload["preserved_reason"], "manual_claude_session_preserved")
+        self.assertEqual(payload["agent"], "claude")
+        self.assertEqual(payload["model"], "claude-opus-5-6")
+        self.assertEqual(calls[0][:3], [ORCA_BIN, "orchestration", "send"])
+
+    def test_manual_claude_session_explicit_effort_stays_on_claude(self):
+        switch_mock = mock.Mock(return_value={"mode": "in_place_same_agent"})
+        rc, payload, _ = self._run(
+            ["--bot", "Demo", "--task", "仅调整 Claude 档位", "--effort", "medium"],
+            "gpt-sol",
+            {"agent": "claude", "model": "claude-opus-5-6", "effort": "high"},
+            switch_mock=switch_mock,
+        )
+        self.assertEqual(rc, 0)
+        switch_mock.assert_called_once()
+        self.assertTrue(payload["manual_model_preserved"])
+        self.assertEqual(payload["preserved_reason"], "manual_claude_session_preserved")
+        self.assertEqual(switch_mock.call_args.kwargs["target_agent"], "claude")
+        self.assertEqual(switch_mock.call_args.kwargs["target_model"], "claude-opus-5-6")
+        self.assertEqual(switch_mock.call_args.kwargs["target_effort"], "medium")
+
 
 if __name__ == "__main__":
     unittest.main()

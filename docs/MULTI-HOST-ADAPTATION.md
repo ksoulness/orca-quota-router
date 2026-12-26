@@ -35,7 +35,7 @@ python configure_router.py onboarding-plan --json
 
 # 4) 根据用户确认结果原子写入（只改显式传入字段，绝不碰未传字段或 analysis_chats）
 #    - 无 dsh 的电脑：用 codex 底座承接 DeepSeek（主力）与 free（仅简单任务 low）
-#    - 第二层强烈推荐原生底座配对：GPT Sol/Astra ↔ codex、Gemini Neon/Carbon ↔ antigravity、Claude Opus ↔ claude（可选，默认关闭）
+#    - 第二层强烈推荐原生底座配对：GPT Sol/Astra ↔ codex、Gemini Neon/Carbon ↔ antigravity、Claude Opus 5.6 ↔ claude（claude-opus-5-6 · high，仅手动切换/指定，绝不自动兜底）
 python configure_router.py apply-onboarding \
   --l1-agent codex --l1-model nas-magpie/group/deepseek-v4-1-flash --l1-effort low \
   --l2-neon-agent antigravity --l2-neon-model gemini-4-neon --l2-neon-effort high \
@@ -56,7 +56,7 @@ python install_orca_integration.py
 orca plugin restart local.quota-router --json
 ```
 
-> **第二层原生底座推荐配对（非阻塞温和提示）**：`detect-env` 与 `apply-onboarding` 会输出 `native_pairing_warnings`：GPT（Sol/Astra）推荐 **`codex`**、Gemini（Neon/Carbon）推荐 **`antigravity`**、Claude（Opus/Sonnet，可选需 `--enable-claude`）推荐 **`claude`**（Claude Code）。若用户有意跨底座混用，工具只提示、绝不擅自改写。
+> **第二层原生底座推荐配对与 Claude 手动专属保护**：`detect-env` 与 `apply-onboarding` 会输出 `native_pairing_warnings`：GPT（Sol/Astra）推荐 **`codex`**、Gemini（Neon/Carbon）推荐 **`antigravity`**、Claude（`claude-opus-5-6 · high`，可选需 `--enable-claude` 或插件勾选启用）推荐 **`claude`**（Claude Code）。Claude 第二层为**仅手动切换/指定通道，绝不参与自动兜底**（Gemini/GPT 双耗尽时也不会自动切到 Claude）；一旦将某个 `0.🧭主控` 手动切至 Claude，常规 `dispatch_branch.py` 派单与 30m 巡查冲刺/回落都会自动锁定并保留该会话（`manual_model_preserved: true`），不被静默切回 Neon/Sol。若用户有意跨底座混用，工具只提示、绝不擅自改写。
 
 ## 3. 重置前自动吃满 AGY Helium 机制
 

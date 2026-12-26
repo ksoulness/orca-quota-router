@@ -24,6 +24,7 @@ from switch_chat import (
     format_analysis_title,
     inspect_chat,
     resolve_chat_model_cli,
+    resolve_preset,
     switch_chat,
 )
 
@@ -143,6 +144,11 @@ def resolve_budget_tier(snapshot: dict[str, Any] | None, route: dict[str, Any] |
         if isinstance(row, dict) and row.get("budget_tier"):
             return str(row.get("budget_tier"))
     return None
+
+
+def is_manual_claude_session(current_agent: str | None) -> bool:
+    """Return True when a fixed Layer 2 chat was manually switched onto the Claude Code base."""
+    return str(current_agent or "").strip().lower() == "claude"
 
 
 def is_same_family_premium_preserved(
@@ -582,7 +588,7 @@ def analysis_prompt(
 1. 只做分析、规划、拆解方案与结果验收，**绝对不能自己动手执行具体 work**（改代码/跑长命令/改线上），以节省贵模型额度。
 2. 切模型、查额度、撞限救援与防膨胀换卷均由第一层主聊天负责，你无需自己切换模型。
 3. 分析规划完成后，由你直接拍板调用 `dispatch_execution.py`（底层 `orca orchestration worker-start`）派发挂在 Bot 下方的第三层 `[工作者]` 子聊天去落地，干完自动 2 分钟关闭归档：
-   - 默认用 DSH DeepSeek Flash：`python <QUOTA_ROUTER_DIR>\\dispatch_execution.py --choice dsh --task "<任务>" --handoff "<方案>"`
+   - 默认用 DSH DeepSeek Flash：`python E:\\Code\\Ops\\tools\\quota-router\\dispatch_execution.py --choice dsh --task "<任务>" --handoff "<方案>"`
    - 需要轻量 AGY 执行且 Neon 可用时可选 `--choice helium`
    - **唯一例外**：只有主人明确授权“用 Neon/Sol 自己做”时，才用 `--choice self-neon --owner-approved` 或 `--choice self-sol --owner-approved` 新建一个第三层 `[工作者]` 子聊天去执行，绝不在本固定分析聊天里直接动手！
 4. 双/三方会审或 `pjdsh`/`pjpi` 仅在主人明确点名时调用 `dispatch_review.py` / `dispatch_worker.py`（同样以 `[工作者]` 子聊天执行）。
@@ -665,6 +671,22 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--preset",
+        choices=("auto", "claude"),
+        default="auto",
+        help="Layer 2 routing preset (default: auto = Neon<->Sol; claude requires --owner-approved).",
+    )
+    parser.add_argument(
+        "--force-claude",
+        action="store_true",
+        help="Explicitly dispatch this Layer 2 task to manual-only Claude Code (requires --owner-approved).",
+    )
+    parser.add_argument(
+        "--owner-approved",
+        action="store_true",
+        help="Confirm explicit owner authorization for manual-only presets such as claude.",
+    )
+    parser.add_argument(
         "--steer",
         action="store_true",
         help=(
@@ -675,6 +697,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    force_claude = bool(args.force_claude or args.preset == "claude")
     config = load_config(args.config)
     snapshot = run_collector(args.config)
     if args.snapshot:
@@ -684,42 +707,66 @@ def main() -> int:
         )
 
     route = snapshot["routing"]["decision"]
-    if args.force_account:
-        main_account = config["neon"]["roles"]["main"]["account"]
-        forced = next((
-            entry for entry in snapshot["entries"]
-            if entry["account"] == args.force_account
-            and entry["window"] == "weekly"
-            and entry["status"] == "ok"
-            and (
-                (entry["provider"] == "gpt-sol" and sol_plan_allowed(entry.get("plan"), config))
-                or (entry["provider"] == "gemini-neon" and entry["account"] == main_account and entry.get("active"))
-            )
-        ), None)
-        if forced is None:
-            parser.error("强制账号必须是已核验的 GPT Pro 或当前选中的 Neon 20x")
-        route = {**forced, "reason": "owner_forced_account"}
-        snapshot["routing"]["decision"] = route
+    if force_claude:
+        claude_resolved = resolve_preset("claude", config, owner_approved=args.owner_approved)
+        detail = {
+            "agent": claude_resolved["agent"],
+            "model": claude_resolved["model"],
+            "effort": args.effort or claude_resolved["effort"],
+            "provider": "claude-manual",
+            "is_new_chat": False,
+            "budget_tier": None,
+            "default_effort": claude_resolved["effort"],
+            "effort_source": "explicit" if args.effort else "config_default",
+            "conserve_downgraded_effort": False,
+            "auto_xhigh": False,
+        }
+        route = {
+            "status": "ok",
+            "provider": "claude-manual",
+            "agent": claude_resolved["agent"],
+            "model": claude_resolved["model"],
+            "effort": detail["effort"],
+            "reason": "owner_forced_claude",
+        }
+        budget_tier = None
+    else:
+        if args.force_account:
+            main_account = config["neon"]["roles"]["main"]["account"]
+            forced = next((
+                entry for entry in snapshot["entries"]
+                if entry["account"] == args.force_account
+                and entry["window"] == "weekly"
+                and entry["status"] == "ok"
+                and (
+                    (entry["provider"] == "gpt-sol" and sol_plan_allowed(entry.get("plan"), config))
+                    or (entry["provider"] == "gemini-neon" and entry["account"] == main_account and entry.get("active"))
+                )
+            ), None)
+            if forced is None:
+                parser.error("强制账号必须是已核验的 GPT Pro 或当前选中的 Neon 20x")
+            route = {**forced, "reason": "owner_forced_account"}
+            snapshot["routing"]["decision"] = route
 
-    budget_tier = resolve_budget_tier(snapshot, route)
-    if branch_spec(
-        route, config, budget_tier=budget_tier, effort_override=args.effort, is_new_chat=True
-    ) is None:
-        print(
-            json.dumps(
-                {
-                    "launched": False,
-                    "routed": False,
-                    "status": route.get("status"),
-                    "route": route,
-                    "owner_decision_report": snapshot["routing"].get("owner_decision_report"),
-                    "message": "没有符合条件的分析账号。第一层主聊天应给出强行使用或定时任务两个选项。",
-                },
-                ensure_ascii=False,
-                indent=2,
+        budget_tier = resolve_budget_tier(snapshot, route)
+        if branch_spec(
+            route, config, budget_tier=budget_tier, effort_override=args.effort, is_new_chat=True
+        ) is None:
+            print(
+                json.dumps(
+                    {
+                        "launched": False,
+                        "routed": False,
+                        "status": route.get("status"),
+                        "route": route,
+                        "owner_decision_report": snapshot["routing"].get("owner_decision_report"),
+                        "message": "没有符合条件的分析账号。第一层主聊天应给出强行使用或定时任务两个选项。",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
             )
-        )
-        return 0
+            return 0
 
     # Resolve existing fixed Layer 2 session for this Bot unless --new-chat is explicitly requested.
     existing_session: str | None = None
@@ -733,13 +780,16 @@ def main() -> int:
             )
 
     # 省流自动降 medium 只在「新建 0.🧭主控 / 换卷 rebuild 定档」时生效；热聊复用绝不横跳。
-    detail = branch_spec_detail(
-        route,
-        config,
-        budget_tier=budget_tier,
-        effort_override=args.effort,
-        is_new_chat=existing_session is None,
-    )
+    if not force_claude:
+        detail = branch_spec_detail(
+            route,
+            config,
+            budget_tier=budget_tier,
+            effort_override=args.effort,
+            is_new_chat=existing_session is None,
+        )
+    else:
+        detail["is_new_chat"] = existing_session is None
     agent, model, effort = detail["agent"], detail["model"], detail["effort"]
     conserve_downgraded = bool(detail["conserve_downgraded_effort"])
     default_title = config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
@@ -752,32 +802,43 @@ def main() -> int:
         )
         cli_info = resolve_chat_model_cli(config)
         current: dict[str, Any] = {}
+        manual_model_preserved = False
+        preserved_reason: str | None = None
         premium_model_preserved = False
+        effective_agent = agent
         effective_model = model
         if cli_info.get("available"):
             current = inspect_chat(existing_session, config=config, cli_info=cli_info)
             # 热聊防横跳硬保护：未显式传 --effort 时只比 agent/model，绝不因 effort 差异中途切模型；
+            # 手动 Claude 锁保护：已在 claude 底座上的固定第二层会话绝不静默切回 Neon/Sol；
             # 同族顶配防误降级：Astra/Carbon 会话在常规 sol/neon 路由下保留当前顶配模型。
             effort_explicit = bool(args.effort)
-            premium_model_preserved = is_same_family_premium_preserved(
-                current.get("agent"),
-                current.get("model"),
-                agent,
-                model,
-            )
-            if premium_model_preserved:
-                effective_model = str(current.get("model")).strip()
+            if not force_claude and is_manual_claude_session(current.get("agent")):
+                manual_model_preserved = True
+                preserved_reason = "manual_claude_session_preserved"
+                effective_agent = str(current.get("agent")).strip()
+                effective_model = str(current.get("model") or "").strip() or model
                 needs_switch = effort_explicit and current.get("effort") != effort
             else:
-                needs_switch = (
-                    current.get("agent") != agent
-                    or current.get("model") != model
-                    or (effort_explicit and current.get("effort") != effort)
+                premium_model_preserved = is_same_family_premium_preserved(
+                    current.get("agent"),
+                    current.get("model"),
+                    agent,
+                    model,
                 )
+                if premium_model_preserved:
+                    effective_model = str(current.get("model")).strip()
+                    needs_switch = effort_explicit and current.get("effort") != effort
+                else:
+                    needs_switch = (
+                        current.get("agent") != agent
+                        or current.get("model") != model
+                        or (effort_explicit and current.get("effort") != effort)
+                    )
             if needs_switch:
                 switched = switch_chat(
                     existing_session,
-                    target_agent=agent,
+                    target_agent=effective_agent,
                     target_model=effective_model,
                     target_effort=effort,
                     text=prompt,
@@ -796,11 +857,13 @@ def main() -> int:
                             "switch_mode": switched["mode"],
                             "sessionId": existing_session,
                             "bot": args.bot,
-                            "agent": agent,
+                            "agent": effective_agent,
                             "model": effective_model,
                             "effort": effort,
                             "effort_source": detail["effort_source"],
                             "conserve_downgraded_effort": conserve_downgraded,
+                            "manual_model_preserved": manual_model_preserved,
+                            "preserved_reason": preserved_reason,
                             "premium_model_preserved": premium_model_preserved,
                             "steered": False,
                             "route": route,
@@ -830,11 +893,13 @@ def main() -> int:
                     "switched": False,
                     "sessionId": existing_session,
                     "bot": args.bot,
-                    "agent": agent,
+                    "agent": effective_agent,
                     "model": effective_model,
                     "effort": effort,
                     "effort_source": detail["effort_source"],
                     "conserve_downgraded_effort": conserve_downgraded,
+                    "manual_model_preserved": manual_model_preserved,
+                    "preserved_reason": preserved_reason,
                     "premium_model_preserved": premium_model_preserved,
                     "current_effort": (
                         current.get("effort") if cli_info.get("available") else None
@@ -844,7 +909,7 @@ def main() -> int:
                         and not args.effort
                         and current.get("effort")
                         and current.get("effort") != effort
-                        and current.get("agent") == agent
+                        and current.get("agent") == effective_agent
                         and current.get("model") == effective_model
                     ),
                     "steered": bool(delivery.get("steered", args.steer)),

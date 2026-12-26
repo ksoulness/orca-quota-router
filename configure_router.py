@@ -165,8 +165,8 @@ def _build_display_label(layer: str, choice_key: str, agent: str, model: str, *,
         return f"{ag}-{mod}" if mod else ag
     if layer == "analysis":
         if choice_key == "claude":
-            suffix = "（可选，已启用）" if enabled else "（可选，需显式启用）"
-            return f"Claude Code · {mod or 'claude-opus'}{suffix}" if ag.lower() == "claude" else f"{ag}-{mod}{suffix}"
+            suffix = "（已启用，仅手动切换/指定，不自动兜底）" if enabled else "（可选，仅手动切换/指定，不自动兜底）"
+            return f"Claude Code · {mod or 'claude-opus-5-6'}{suffix}" if ag.lower() == "claude" else f"{ag}-{mod}{suffix}"
         return f"{ag}-{mod}" if mod else ag
     if layer == "execution":
         if choice_key == "free":
@@ -244,9 +244,10 @@ def detect_environment(
             },
             "claude": {
                 "agent": "claude",
-                "model": "claude-opus",
+                "model": "claude-opus-5-6",
                 "effort": "high",
                 "enabled": False,
+                "manual_only": True,
                 "owner_approved_only": True,
                 "installed": has_claude,
                 "native_pairing": "Claude Opus/Sonnet ↔ claude",
@@ -412,9 +413,9 @@ def build_onboarding_plan(
         f"Gemini（推荐 {l2['gemini']['agent']} / {l2['gemini']['model']}，套餐 20x / 5x / standard）",
         f"GPT（推荐 {l2['gpt']['agent']} / {l2['gpt']['model']}，套餐 20x / 5x / standard）",
         (
-            f"Claude（已探测到 claude，推荐 {l2['claude']['agent']} / {l2['claude']['model']}，可选默认关闭，需显式 --enable-claude）"
+            f"Claude（已探测到 claude，推荐 {l2['claude']['agent']} / {l2['claude']['model']} · {l2['claude']['effort']}，仅手动切换/指定，不自动兜底，需显式 --enable-claude）"
             if env["has_claude"]
-            else f"Claude（未探测到 claude，可选预留 {l2['claude']['agent']} / {l2['claude']['model']}，默认关闭）"
+            else f"Claude（未探测到 claude，可选预留 {l2['claude']['agent']} / {l2['claude']['model']} · {l2['claude']['effort']}，仅手动切换/指定，不自动兜底）"
         ),
     ]
     quota_options = (
@@ -449,7 +450,7 @@ def build_onboarding_plan(
             "default_recommendation": (
                 f"Gemini↔{l2['gemini']['agent']} ({l2['gemini']['model']})、"
                 f"GPT↔{l2['gpt']['agent']} ({l2['gpt']['model']})"
-                + (f"；可选 Claude↔{l2['claude']['agent']} ({l2['claude']['model']}, 默认关闭)" if env["has_claude"] else "")
+                + (f"；可选 Claude↔{l2['claude']['agent']} ({l2['claude']['model']} · {l2['claude']['effort']}, 仅手动切换/指定，不自动兜底)" if env["has_claude"] else "")
             ),
             "options": l2_options,
             "apply_flags": [
@@ -618,6 +619,7 @@ def apply_onboarding_config(
                 changes.append("diy.layers.analysis.choices.claude.enabled = True")
             elif "enabled" not in cur:
                 cur["enabled"] = False
+            cur["manual_only"] = True
             cur.setdefault("owner_approved_only", True)
         cur["display"] = _build_display_label(
             layer_name,
@@ -753,7 +755,12 @@ def main() -> int:
 
     set_layer = subparsers.add_parser("set-layer")
     set_layer.add_argument("layer", choices=("router", "analysis", "execution"))
-    set_layer.add_argument("--choice", choices=("auto", "sol", "neon", "dsh", "lite", "free", "helium"))
+    set_layer.add_argument("--choice", choices=("auto", "sol", "neon", "claude", "dsh", "lite", "free", "helium"))
+    set_layer.add_argument(
+        "--enabled",
+        choices=("true", "false"),
+        help="Enable/disable an optional manual-only choice such as analysis.choices.claude.",
+    )
     set_layer.add_argument(
         "--set-default-choice",
         choices=("auto", "helium", "dsh"),
@@ -874,17 +881,35 @@ def main() -> int:
             exec_routing = config.setdefault("execution_routing", {})
             exec_routing["redirect_dsh_to_helium"] = args.redirect_dsh_to_helium == "true"
         if args.choice is not None:
-            if args.set_default_choice is None:
+            is_manual_only_claude = args.layer == "analysis" and args.choice == "claude"
+            if args.set_default_choice is None and not is_manual_only_claude:
                 layer["default_choice"] = args.choice
             choices = layer.get("choices")
             if isinstance(choices, dict) and args.choice in choices:
                 layer = choices[args.choice]
-            elif args.layer == "analysis" and args.choice in ("sol", "neon"):
+            elif args.layer == "analysis" and args.choice in ("sol", "neon", "claude"):
                 layer = layer.setdefault("choices", {}).setdefault(args.choice, {})
+            if is_manual_only_claude:
+                layer.setdefault("agent", "claude")
+                layer.setdefault("model", "claude-opus-5-6")
+                layer.setdefault("effort", "high")
+                layer.setdefault("enabled", False)
+                layer["manual_only"] = True
+                layer["owner_approved_only"] = True
         for key in ("agent", "model", "display", "effort"):
             value = getattr(args, key)
             if value:
                 layer[key] = value
+        if args.enabled is not None:
+            layer["enabled"] = args.enabled == "true"
+        if args.layer == "analysis" and args.choice == "claude" and not args.display:
+            layer["display"] = _build_display_label(
+                "analysis",
+                "claude",
+                str(layer.get("agent") or "claude"),
+                str(layer.get("model") or "claude-opus-5-6"),
+                enabled=bool(layer.get("enabled")),
+            )
 
     save_config(config, path)
     print(json.dumps(config["diy"], ensure_ascii=False, indent=2))

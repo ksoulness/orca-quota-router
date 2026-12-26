@@ -51,7 +51,7 @@ def classify_family(agent: str | None, model: str | None) -> str:
             return "dsh"
         if any(k in m for k in ("qwen", "glm", "kimi", "minimax", "doubao", "llama", "mistral")):
             return "other"
-        if any(k in m for k in ("claude", "opus", "sonnet", "haiku")):
+        if any(k in m for k in ("claude", "opus", "sonnet", "fable", "haiku")):
             return "claude"
         if any(k in m for k in ("gemini", "neon", "helium", "carbon")):
             return "gemini"
@@ -240,9 +240,10 @@ def batch_switch_chats(
     session_ids: list[str] | None = None,
     from_family: str | None = None,
     skip_busy: bool = True,
+    owner_approved: bool = False,
     config_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Batch-switch selected or family-matched chats in-place to `neon` (Gemini) or `sol` (GPT)."""
+    """Batch-switch selected or family-matched chats in-place to `neon` (Gemini), `sol` (GPT), `claude` (manual only), `lite`, `free`, or `dsh`."""
     preset = target_preset.strip().lower()
     if preset in ("gemini", "neon"):
         preset = "neon"
@@ -250,13 +251,17 @@ def batch_switch_chats(
     elif preset in ("gpt", "sol"):
         preset = "sol"
         target_family = "gpt"
+    elif preset == "claude":
+        if not owner_approved:
+            raise ValueError("切换到 `claude` 属于手动专属操作，必须传 --owner-approved")
+        target_family = "claude"
     elif preset in ("lite", "free", "dsh"):
         target_family = preset
     else:
-        raise ValueError(f"仅支持切换到 gemini(neon)、gpt(sol)、lite、free 或 dsh，收到: {target_preset}")
+        raise ValueError(f"仅支持切换到 gemini(neon)、gpt(sol)、claude、lite、free 或 dsh，收到: {target_preset}")
 
     config = load_config(config_path)
-    resolved = switch_chat.resolve_preset(preset, config)
+    resolved = switch_chat.resolve_preset(preset, config, owner_approved=owner_approved)
     cli_info = switch_chat.resolve_chat_model_cli(config)
     if not cli_info.get("available"):
         raise RuntimeError("当前无可用的 `orca chat model` CLI，无法执行原地切换")
@@ -267,6 +272,8 @@ def batch_switch_chats(
     if session_ids:
         picked_ids = [s.strip() for s in session_ids if s and s.strip()]
     elif from_family:
+        if preset == "claude":
+            raise ValueError("禁止对 --from-family 全量批量自动切往 claude，请显式勾选 --sessions")
         fam = from_family.strip().lower()
         picked_ids = [r["session_id"] for r in scan["chats"] if r["family"] == fam]
     else:
@@ -381,10 +388,11 @@ def main() -> int:
     p_scan.add_argument("--out", default="", help="Optional path to save JSON snapshot.")
 
     p_sw = sub.add_parser("batch-switch", help="Batch-switch selected or family-matched chats.")
-    p_sw.add_argument("--to", required=True, choices=("gemini", "neon", "gpt", "sol", "lite", "free", "dsh"))
+    p_sw.add_argument("--to", required=True, choices=("gemini", "neon", "gpt", "sol", "claude", "lite", "free", "dsh"))
     p_sw.add_argument("--sessions", default="", help="Comma-separated session IDs.")
     p_sw.add_argument("--from-family", choices=("gpt", "gemini", "claude", "dsh", "lite", "free"), default="")
     p_sw.add_argument("--include-busy", action="store_true")
+    p_sw.add_argument("--owner-approved", action="store_true", help="Required when switching manually to claude.")
 
     args = parser.parse_args()
 
@@ -403,6 +411,7 @@ def main() -> int:
         session_ids=sids,
         from_family=args.from_family or None,
         skip_busy=not args.include_busy,
+        owner_approved=args.owner_approved,
         config_path=args.config,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))

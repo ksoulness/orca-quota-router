@@ -22,12 +22,22 @@ COLLECTOR = HERE / "collect_quota.py"
 DEFAULT_SIDECAR = Path(os.environ.get("ORCA_SIDECAR_CLI", "__unconfigured_sidecar_cli__"))
 DEFAULT_ANALYSIS_BASE_TITLE = "0.🧭主控：分析与规划"
 
-OWNER_ONLY_PRESETS = frozenset({"carbon", "astra", "opus", "pjdsh", "pjpi"})
+OWNER_ONLY_PRESETS = frozenset({"claude", "carbon", "astra", "opus", "pjdsh", "pjpi"})
 
 
 def analysis_model_suffix(agent: str | None, model: str | None) -> str:
     m = (model or "").lower()
     a = (agent or "").lower()
+    if a == "claude" or any(tok in m for tok in ("claude", "sonnet", "fable", "haiku")):
+        if "opus" in m:
+            return "Opus"
+        if "sonnet" in m:
+            return "Sonnet"
+        if "fable" in m:
+            return "Fable"
+        if "haiku" in m:
+            return "Haiku"
+        return "Claude"
     if "neon" in m or a == "antigravity":
         if "helium" in m:
             return "Helium"
@@ -51,8 +61,13 @@ def format_analysis_title(
     model: str | None,
 ) -> str:
     raw = (base_title or DEFAULT_ANALYSIS_BASE_TITLE).strip()
-    # Strip any existing trailing ",Neon" / "，Sol" suffix so switching Neon <-> Sol never stacks suffixes.
-    cleaned = re.sub(r"[，,]\s*(?:Neon|Sol|DSH|Helium|Carbon|Astra|Opus)\s*$", "", raw, flags=re.IGNORECASE).strip()
+    # Strip any existing trailing ",Neon" / "，Sol" / "，Opus" suffix so switching never stacks suffixes.
+    cleaned = re.sub(
+        r"[，,]\s*(?:Neon|Sol|DSH|Helium|Carbon|Astra|Opus|Sonnet|Fable|Haiku|Claude)\s*$",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    ).strip()
     base = cleaned or DEFAULT_ANALYSIS_BASE_TITLE
     return f"{base}，{analysis_model_suffix(agent, model)}"
 
@@ -234,6 +249,26 @@ def resolve_preset(
             "status": "owner_decision_required",
             "route": decision,
             "reason": f"unsupported_auto_provider:{provider}",
+        }
+
+    if name == "claude":
+        choice = layers.get("analysis", {}).get("choices", {}).get("claude")
+        if isinstance(choice, dict) and choice.get("enabled") is False:
+            raise ValueError(
+                "Claude 第二层通道当前未启用（enabled: false），请先在 config.json 或插件面板「DIY 阈值与模型设置」启用后再切换"
+            )
+        choice = choice if isinstance(choice, dict) else {}
+        agent = choice.get("agent", "claude")
+        model = choice.get("model", "claude-opus-5-6")
+        effort = normalize_effort_for_agent(agent, choice.get("effort", "high"), "high")
+        return {
+            "ok": True,
+            "preset": "claude",
+            "agent": agent,
+            "model": model,
+            "effort": effort,
+            "manual_only": True,
+            "reason": "owner_approved_claude",
         }
 
     if name in ("neon", "sol"):
@@ -556,7 +591,7 @@ def main() -> int:
     p_switch.add_argument("--session", required=True)
     p_switch.add_argument(
         "--to",
-        choices=("auto", "neon", "sol", "dsh", "lite", "free", "helium", "carbon", "astra", "opus", "pjdsh", "pjpi"),
+        choices=("auto", "neon", "sol", "claude", "dsh", "lite", "free", "helium", "carbon", "astra", "opus", "pjdsh", "pjpi"),
     )
     p_switch.add_argument("--agent")
     p_switch.add_argument("--model")

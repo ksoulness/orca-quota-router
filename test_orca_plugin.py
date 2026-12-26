@@ -31,6 +31,29 @@ class OrcaPluginTests(unittest.TestCase):
         ):
             self.assertIn(token, html, f"missing panel token: {token}")
 
+    def test_panel_and_worker_wire_manual_claude_controls(self):
+        html = PANEL_HTML.read_text(encoding="utf-8")
+        for token in (
+            'id="claudeAgent"',
+            'id="claudeModel"',
+            'id="claudeEffort"',
+            'id="claudeEnabled"',
+            'id="btnSwitchSelClaude"',
+            "L2 手动专属（不自动兜底）",
+            "切Claude",
+            "ownerApproved: true",
+        ):
+            self.assertIn(token, html, f"missing claude panel token: {token}")
+
+        worker_js = WORKER_MJS.read_text(encoding="utf-8")
+        for token in (
+            "'claude'",
+            "ownerApproved",
+            "'--owner-approved'",
+            "'--enabled'",
+        ):
+            self.assertIn(token, worker_js, f"missing claude worker token: {token}")
+
     def test_worker_summarize_reset_history_truncates_per_provider(self):
         worker_url = WORKER_MJS.resolve().as_uri()
         script = f"""

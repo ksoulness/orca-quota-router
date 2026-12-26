@@ -71,7 +71,16 @@ WORKER_SHOW_PROBE_LIMIT = 12
 PROVIDER_FAMILY = {"gemini-neon": "gemini", "gpt-sol": "gpt"}
 PRESET_FAMILY = {"neon": "gemini", "sol": "gpt", "astra": "gpt", "carbon": "gemini"}
 
-PROTECTED_MODELS = ("astra", "carbon", "opus", "claude", "sonnet")
+PROTECTED_MODELS = ("astra", "carbon", "opus", "claude", "sonnet", "fable", "haiku")
+
+
+def is_manual_claude_chat(chat: dict[str, Any] | None) -> bool:
+    """Return True when a chat is currently on the manual-only Claude Layer-2 channel."""
+    if not isinstance(chat, dict):
+        return False
+    agent = str(chat.get("agent") or "").strip().lower()
+    family = str(chat.get("family") or "").strip().lower()
+    return agent == "claude" or family == "claude"
 
 
 def utc_now() -> datetime:
@@ -455,7 +464,7 @@ def evaluate_premium_upgrade(
         if not sid or sid in exempt_switch_sids:
             continue
         chat = by_sid.get(sid)
-        if chat is None or chat.get("busy"):
+        if chat is None or chat.get("busy") or is_manual_claude_chat(chat):
             continue
         analysis_entries.append((bot_name, sid, chat))
 
@@ -1085,7 +1094,7 @@ def classify_patrol(
             if not sid or sid in seen_sids:
                 continue
             chat = by_sid.get(sid)
-            if chat is None or chat.get("family") == sprint_family:
+            if chat is None or chat.get("family") == sprint_family or is_manual_claude_chat(chat):
                 continue
             if chat.get("busy") or in_cooldown(state, sid, ref):
                 continue
@@ -1112,7 +1121,7 @@ def classify_patrol(
             want_family = PRESET_FAMILY.get(target_preset)
             for sid, info in list(sprint_switched.items()):
                 chat = by_sid.get(sid)
-                if chat is None:
+                if chat is None or is_manual_claude_chat(chat):
                     continue
                 cur_model_text = (str(chat.get("model") or "") + " " + str(chat.get("model_short") or "")).lower()
                 is_on_target_model = (

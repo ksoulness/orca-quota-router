@@ -158,6 +158,26 @@ class ScanModelChatsTests(unittest.TestCase):
         m_switch.assert_called_once()
         self.assertEqual(m_switch.call_args.kwargs["text"], scan_model_chats.MINIMAL_HANDOFF_TEXT)
 
+    def test_batch_switch_claude_requires_owner_approved_and_explicit_sessions(self):
+        with self.assertRaisesRegex(ValueError, "owner-approved"):
+            scan_model_chats.batch_switch_chats("claude", session_ids=["s1"], owner_approved=False)
+
+        with mock.patch.object(
+            scan_model_chats.switch_chat,
+            "resolve_chat_model_cli",
+            return_value={"available": True, "source": "sidecar_pr67731", "command": ["node", "x.cjs"]},
+        ), mock.patch.object(
+            scan_model_chats.switch_chat,
+            "resolve_preset",
+            return_value={"ok": True, "preset": "claude", "agent": "claude", "model": "claude-opus-5-6", "effort": "high"},
+        ), mock.patch.object(
+            scan_model_chats,
+            "scan_all_bot_chats",
+            return_value={"chats": []},
+        ):
+            with self.assertRaisesRegex(ValueError, "from-family"):
+                scan_model_chats.batch_switch_chats("claude", from_family="gpt", owner_approved=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -356,6 +356,7 @@
         <button id="btnClearSel" class="secondary small">取消勾选</button>
         <button id="btnSwitchSelGemini" class="small">勾选切 Gemini</button>
         <button id="btnSwitchSelGpt" class="secondary small">勾选切 GPT</button>
+        <button id="btnSwitchSelClaude" class="secondary small">勾选切 Claude</button>
         <button id="btnSwitchSelFree" class="secondary small">勾选切 Free(免)</button>
         <button id="btnSwitchSelDsh" class="secondary small">勾选切 Flash/DSH</button>
         <button id="btnAllGptToGemini" class="secondary small">全换 GPT→Gemini</button>
@@ -441,6 +442,21 @@
                 <option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option>
               </select>
               <span class="muted" style="align-self:center">L2 接管</span>
+            </div>
+          </div>
+          <div class="model-row">
+            <strong>CLAUDE</strong>
+            <div class="model-fields" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+              <input id="claudeAgent" aria-label="Claude Agent" />
+              <input id="claudeModel" aria-label="Claude Model" />
+              <select id="claudeEffort" aria-label="Claude Effort">
+                <option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option>
+              </select>
+              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11.5px; cursor:pointer; color:inherit;">
+                <input id="claudeEnabled" type="checkbox" style="width:auto; margin:0;" />
+                <span>启用</span>
+              </label>
+              <span class="muted" style="align-self:center">L2 手动专属（不自动兜底）</span>
             </div>
           </div>
           <div class="model-row">
@@ -689,6 +705,7 @@
           'btnScanModels',
           'btnSwitchSelGemini',
           'btnSwitchSelGpt',
+          'btnSwitchSelClaude',
           'btnSwitchSelFree',
           'btnSwitchSelDsh',
           'btnAllGptToGemini',
@@ -840,8 +857,12 @@
         }
 
         const selCount = selectedSessions.size
+        const claudeEnabled = currentState?.config?.diy?.layers?.analysis?.choices?.claude?.enabled === true
         $('btnSwitchSelGemini').textContent = selCount > 0 ? `勾选切 Gemini (${selCount})` : '勾选切 Gemini'
         $('btnSwitchSelGpt').textContent = selCount > 0 ? `勾选切 GPT (${selCount})` : '勾选切 GPT'
+        $('btnSwitchSelClaude').textContent = selCount > 0 ? `勾选切 Claude (${selCount})` : '勾选切 Claude'
+        $('btnSwitchSelClaude').disabled = switchingBusy || !claudeEnabled
+        $('btnSwitchSelClaude').title = claudeEnabled ? '手动切到 Claude 第二层（不自动兜底）' : '请先在下方 DIY 模型设置启用 CLAUDE'
         $('btnSwitchSelFree').textContent = selCount > 0 ? `勾选切 Free(免) (${selCount})` : '勾选切 Free(免)'
         $('btnSwitchSelDsh').textContent = selCount > 0 ? `勾选切 Flash/DSH (${selCount})` : '勾选切 Flash/DSH'
         $('btnAllGptToGemini').textContent = `全换 GPT→Gemini (${counts.gpt_idle || 0})`
@@ -924,6 +945,18 @@
               `${item.bot} · ${item.title} → GPT`
             )
             btns.appendChild(toGpt)
+          }
+
+          if (claudeEnabled && !item.busy && item.family !== 'claude') {
+            const toClaude = document.createElement('button')
+            toClaude.className = 'secondary small'
+            toClaude.textContent = '切Claude'
+            toClaude.disabled = switchingBusy
+            toClaude.onclick = () => runBatchSwitch(
+              { target: 'claude', ownerApproved: true, sessionIds: [item.session_id] },
+              `${item.bot} · ${item.title} → Claude`
+            )
+            btns.appendChild(toClaude)
           }
 
           if (!item.busy && !(item.model_short || '').startsWith('free')) {
@@ -1346,6 +1379,11 @@
           $('solAgent').value = s.agent || 'codex'
           $('solModel').value = s.model || 'nas/group/gpt-6-2-sol'
           $('solEffort').value = s.effort || 'medium'
+          const cl = layers.analysis?.choices?.claude || {}
+          $('claudeAgent').value = cl.agent || 'claude'
+          $('claudeModel').value = cl.model || 'claude-opus-5-6'
+          $('claudeEffort').value = cl.effort || 'high'
+          $('claudeEnabled').checked = cl.enabled === true
           const execMeta = computeEffectiveExecMeta(cfg, quota)
           const effectiveExec = execMeta.choice
           if (!execChoiceTouched && $('execChoice').querySelector(`option[value="${effectiveExec}"]`)) {
@@ -1589,6 +1627,15 @@
         void runBatchSwitch({ target: 'gpt', sessionIds: ids }, `勾选 ${ids.length} 条 → GPT`)
       })
 
+      $('btnSwitchSelClaude').addEventListener('click', () => {
+        const ids = Array.from(selectedSessions)
+        if (ids.length === 0) {
+          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
+          return
+        }
+        void runBatchSwitch({ target: 'claude', ownerApproved: true, sessionIds: ids }, `勾选 ${ids.length} 条 → Claude`)
+      })
+
       $('btnSwitchSelFree').addEventListener('click', () => {
         const ids = Array.from(selectedSessions)
         if (ids.length === 0) {
@@ -1741,6 +1788,14 @@
               { layer: 'router', choice: 'dsh', agent: $('routerAgent').value.trim(), model: $('routerModel').value.trim() },
               { layer: 'analysis', choice: 'neon', agent: $('neonAgent').value.trim(), model: $('neonModel').value.trim(), effort: $('neonEffort').value },
               { layer: 'analysis', choice: 'sol', agent: $('solAgent').value.trim(), model: $('solModel').value.trim(), effort: $('solEffort').value },
+              {
+                layer: 'analysis',
+                choice: 'claude',
+                agent: $('claudeAgent').value.trim(),
+                model: $('claudeModel').value.trim(),
+                effort: $('claudeEffort').value,
+                enabled: $('claudeEnabled').checked
+              },
               {
                 layer: 'execution',
                 choice: $('execChoice').value,

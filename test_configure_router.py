@@ -411,6 +411,44 @@ class ConfigureRouterTests(unittest.TestCase):
         ):
             self.assertIn(needle, panel_html)
 
+    def test_set_layer_analysis_claude_keeps_manual_only_and_default_choice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            base = json.loads((HERE / "config.example.json").read_text(encoding="utf-8"))
+            cfg_path.write_text(json.dumps(base, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(HERE / "configure_router.py"),
+                    "--config",
+                    str(cfg_path),
+                    "set-layer",
+                    "analysis",
+                    "--choice",
+                    "claude",
+                    "--enabled",
+                    "true",
+                    "--effort",
+                    "high",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            self.assertEqual(proc.returncode, 0)
+            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+            analysis = saved["diy"]["layers"]["analysis"]
+            self.assertEqual(analysis["default_choice"], "auto")
+            claude = analysis["choices"]["claude"]
+            self.assertEqual(claude["agent"], "claude")
+            self.assertEqual(claude["model"], "claude-opus-5-6")
+            self.assertEqual(claude["effort"], "high")
+            self.assertTrue(claude["enabled"])
+            self.assertTrue(claude["manual_only"])
+            self.assertTrue(claude["owner_approved_only"])
+
 
 if __name__ == "__main__":
     unittest.main()

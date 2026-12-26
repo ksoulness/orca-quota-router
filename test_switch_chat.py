@@ -433,6 +433,75 @@ class SwitchChatAndV3Tests(unittest.TestCase):
         sol_res = switch_chat.resolve_preset("sol", js_cfg)
         self.assertEqual(sol_res["model"], "gpt-6.2-sol")
 
+    def test_resolve_preset_claude_manual_only_and_title_suffixes(self):
+        cfg_enabled = {
+            "diy": {
+                "layers": {
+                    "analysis": {
+                        "choices": {
+                            "claude": {
+                                "agent": "claude",
+                                "model": "claude-opus-5-6",
+                                "effort": "high",
+                                "enabled": True,
+                                "manual_only": True,
+                                "owner_approved_only": True,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        with self.assertRaises(ValueError):
+            switch_chat.resolve_preset("claude", cfg_enabled, owner_approved=False)
+
+        resolved = switch_chat.resolve_preset("claude", cfg_enabled, owner_approved=True)
+        self.assertTrue(resolved["ok"])
+        self.assertEqual(resolved["agent"], "claude")
+        self.assertEqual(resolved["model"], "claude-opus-5-6")
+        self.assertEqual(resolved["effort"], "high")
+        self.assertTrue(resolved["manual_only"])
+
+        cfg_disabled = {
+            "diy": {
+                "layers": {
+                    "analysis": {
+                        "choices": {
+                            "claude": {
+                                "agent": "claude",
+                                "model": "claude-opus-5-6",
+                                "effort": "high",
+                                "enabled": False,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        with self.assertRaisesRegex(ValueError, "enabled: false"):
+            switch_chat.resolve_preset("claude", cfg_disabled, owner_approved=True)
+
+        self.assertEqual(
+            switch_chat.format_analysis_title("0.🧭主控：分析与规划，Neon", "claude", "claude-opus-5-6"),
+            "0.🧭主控：分析与规划，Opus",
+        )
+        self.assertEqual(
+            switch_chat.format_analysis_title("0.🧭主控：分析与规划，Opus", "claude", "claude-sonnet-5-6"),
+            "0.🧭主控：分析与规划，Sonnet",
+        )
+        self.assertEqual(
+            switch_chat.format_analysis_title("0.🧭主控：分析与规划，Sonnet", "claude", "claude-fable-5-2"),
+            "0.🧭主控：分析与规划，Fable",
+        )
+        self.assertEqual(
+            switch_chat.format_analysis_title("0.🧭主控：分析与规划，Fable", "claude", "claude-haiku-5-5"),
+            "0.🧭主控：分析与规划，Haiku",
+        )
+        self.assertEqual(
+            switch_chat.format_analysis_title("0.🧭主控：分析与规划，Haiku", "claude", "custom-model"),
+            "0.🧭主控：分析与规划，Claude",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
