@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -406,6 +407,38 @@ def load_quota_snapshot_cached(
     return read_quota_snapshot(config_path)
 
 
+_DISPATCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def normalize_dispatch_target(dispatch_id: str) -> str:
+    """Normalize a worker dispatch ID (`ctx_xxx` or `dispatch:ctx_xxx`) to `dispatch:<id>`."""
+    raw = str(dispatch_id or "").strip()
+    if raw.startswith("dispatch:"):
+        raw = raw[len("dispatch:") :].strip()
+    if not raw or not _DISPATCH_ID_RE.match(raw):
+        raise ValueError(f"invalid dispatch id: {dispatch_id!r}")
+    return f"dispatch:{raw}"
+
+
+def build_continue_body(title: str, task: str, handoff: str) -> str:
+    """Build a concise continuation message body for reusing an existing Layer 3 worker dispatch."""
+    return f"""任务名称：{title}
+
+这是对同一任务包的续接指令（复用你已有上下文）。
+
+本轮追加/返工/收尾目标：
+{task}
+
+补充说明与交接：
+{handoff}
+
+执行要求：
+- 只完成本轮追加/返工/收尾目标，复用已有上下文，严禁重做已完成部分。
+- 若累计步骤过多（如超过 80 步）或本轮任务需升级模型档位（例如原为 `free` 简单工人但需求已升级为正常/复杂任务），立刻停止并汇报派发方改开新任务包，不要硬扛。
+- 实测验证本轮改动后，照常把结果（修改文件、验证输出、未完成项）回报派发方。
+"""
+
+
 def build_worker_spec(title: str, task: str, handoff: str, choice: str) -> str:
     role_note = (
         f"你是主人明确授权的第三层自干 `[工作者]`（{choice}），负责在隔离工作会话里完成以下已批准工作。"
@@ -463,9 +496,69 @@ def main() -> int:
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--title")
+    parser.add_argument(
+        "--continue-dispatch",
+        help="Reuse an existing Layer 3 worker dispatch (`ctx_xxx` or `dispatch:ctx_xxx`) via `orca orchestration send` instead of launching a new worker.",
+    )
+    parser.add_argument(
+        "--subject",
+        help="Optional message subject when using --continue-dispatch (defaults to --title or first line of --task).",
+    )
     parser.add_argument("--item", help="Optional Orca bot item number to link.")
     parser.add_argument("--keep-open", action="store_true", help="Keep worker open instead of auto-closing 2m after completion.")
     args = parser.parse_args()
+
+    if args.continue_dispatch is not None:
+        try:
+            target = normalize_dispatch_target(args.continue_dispatch)
+        except ValueError as exc:
+            raise SystemExit(f"非法 --continue-dispatch: {exc}") from exc
+        raw_dispatch_id = target[len("dispatch:") :]
+        title = (args.title or args.task.splitlines()[0][:100]).strip() or "任务包续接"
+        subject = (args.subject or args.title or args.task.splitlines()[0][:100]).strip() or title
+        body = build_continue_body(title, args.task, args.handoff)
+        command = [
+            resolve_orca_bin(),
+            "orchestration",
+            "send",
+            "--to",
+            target,
+            "--subject",
+            subject,
+            "--body",
+            body,
+            "--json",
+        ]
+        result = subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+        )
+        raw_stdout = (result.stdout or "").strip()
+        try:
+            parsed_result: Any = json.loads(raw_stdout) if raw_stdout else {}
+        except (ValueError, TypeError):
+            parsed_result = raw_stdout
+        print(
+            json.dumps(
+                {
+                    "dispatched": True,
+                    "mode": "continue_dispatch",
+                    "to": target,
+                    "dispatch_id": raw_dispatch_id,
+                    "subject": subject,
+                    "command": command,
+                    "result": parsed_result,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
 
     config = load_config(args.config)
     execution = config.get("diy", {}).get("layers", {}).get("execution", {})

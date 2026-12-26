@@ -90,7 +90,7 @@ orca-quota-router/
 ├── collect_quota.py                       # 3 源并行只读额度采集器（Orca + AGY + SSH Magpie）+ 周余量突增感知
 ├── switch_chat.py                         # 单聊探测、原地跨 Agent 切换、撞限救援与主控联动改名
 ├── dispatch_branch.py                     # 第一层入口：复用/新建 0.🧭主控、按额度切模型并下发（优先原生 orchestration handoff，失败回退 agent send）；`--steer` 急刹车 + `--effort` 显式覆盖 + conserve 仅新建/换卷降 medium
-├── dispatch_execution.py                  # 第三层 [工作者] 派发器（默认 auto：读 20m 缓存快照，low→free（group/lite 已退役） / medium·high 充裕时优先 AGY helium 省 wb2api，回退 dsh low/high）
+├── dispatch_execution.py                  # 第三层 [工作者] 派发器（默认 auto：low→free / medium·high 充裕时优先 AGY helium；支持 --continue-dispatch 原包续接）
 ├── dispatch_review.py                     # 主人指定双/三方会审派发器（Carbon / Astra / Opus）+ 按需轻量只读盲审 `--reviewer dsh|lite`（`@verifier`，默认绝不自动触发）
 ├── dispatch_worker.py                     # 主人指定特殊 Worker 派发器（pjdsh / pjpi）
 ├── continue_branch.py                     # 撞限续接（原地优先，被拒才兜底新分支）
@@ -233,9 +233,10 @@ python collect_quota.py --out out/unified-quota-live.json
 # 2. 第一层路由到某 Bot 的固定 0.🧭主控（自动按 5h+周额度切 Neon/Sol 并联动改名）
 python dispatch_branch.py --bot MyBot --workspace current --task "<任务描述>"
 
-# 3. 派发第三层 [工作者]（完成后 2 分钟自动关闭归档）
+# 3. 派发第三层 [工作者]（完成后 2 分钟自动关闭归档；返工/追加收尾可 --continue-dispatch 续用原包）
 python dispatch_execution.py --choice dsh --task "<任务>" --handoff "<执行步骤>"
 python dispatch_execution.py --choice lite --task "<机械任务>" --handoff "<脚本与输出模板>"
+python dispatch_execution.py --continue-dispatch <dispatch_id> --task "<返工/追加目标>" --handoff "<补充说明>"
 
 # 4. 单聊探测 / 原地跨 Agent 切换 / 撞限救援
 python switch_chat.py inspect --session <session_id>

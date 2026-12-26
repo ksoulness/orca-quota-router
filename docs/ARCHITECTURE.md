@@ -45,6 +45,13 @@
 - 仅当未传 `--bot`、或发送端环境报错（如 `no_active_sender_terminal` / `same_chat`）时才平滑回退旧的 `orca agent send`，输出 JSON 用 `delivery_mode: orchestration_handoff | agent_send_fallback` 标注（失败时另带 `handoff_error`）；
 - `analysis_prompt()` 写死回传铁律：**严禁只在 `0.🧭主控` 聊天窗口里输出完事而不回传第一层**——有 `[Reply: ...]` 句柄就走 `orca orchestration reply --id <msg_id> --body-file <精炼结论文件>` 原路回传；无句柄（新建聊天 / 切模型重发 / `reply` 因 Home 换卷报 `terminal_not_found`）就走 `orca orchestration send --to bot:<BotName> --type handoff --subject '0.🧭主控结论：<任务简题>' --body-file <精炼结论文件>` 主动推回该 Bot 最新第一层主聊天（自动兼容 Home 换卷）；派了第三层 `[工作者]` 则等全部 `worker_done` 验收汇总后一次性回传。
 
+### 第二层 `0.🧭主控` 智能派包决策 4 条准则
+
+1. **并行拆多包（多次调 `dispatch_execution.py`）**：互不依赖、无同文件写冲突的子任务（跨机器/独立模块/只读盘点）并发派发多个 `[工作者]`，收齐所有 `worker_done` 汇总验真后一次性回传第一层；会改同一批文件的活严禁并行。
+2. **续用同一个任务包（`dispatch_execution.py --continue-dispatch <dispatch_id> --task "..." --handoff "..."`）**：同一项工作的返工、修小 Bug、追加同类收尾条件，且原工人未跑偏、未超 80 步上限 → 优先唤醒续用原 `dispatch:<id>`（支持 `ctx_xxx` 或 `dispatch:ctx_xxx`，走 `orca orchestration send`，复用上下文最省 Token，不调 `worker-start`）。
+3. **必须新开任务包（不续用旧包）**：无关新任务、需要并行的子任务、需要独立盲审（`@verifier` 防先入为主）、原工人上下文过长（>80 步）或已跑偏、以及**原工人是 `free` 简单通道但新需求升级为正常/复杂任务**（绝不让旧 `free` 工人硬扛正常活）。
+4. **档位分工铁律（简单用免费，正常用正常）**：简单/机械活（`--complexity low`）走 `free` 免费池；正常/中等/复杂活（`--complexity medium|high`）一律走正常双主力（AGY 充裕/距重置 `<=48h` 且周余 `>=15%` 走 `AGY Helium`，否则走本机常规主力 `dsh` / `codex` DeepSeek Flash）。
+
 ---
 
 ## 2. 双窗口 + 二维动态底线路由（5h + Weekly）

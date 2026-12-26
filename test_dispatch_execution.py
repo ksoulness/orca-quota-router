@@ -525,5 +525,142 @@ class DispatchExecutionP1Tests(unittest.TestCase):
         )
 
 
+class ContinueDispatchTests(unittest.TestCase):
+    """Decoupled unit tests for --continue-dispatch using config.example.json only."""
+
+    EXAMPLE_CONFIG = Path(__file__).resolve().with_name("config.example.json")
+
+    def test_normalize_dispatch_target_accepts_plain_and_prefixed(self):
+        self.assertEqual(dispatch_execution.normalize_dispatch_target("ctx_abc123"), "dispatch:ctx_abc123")
+        self.assertEqual(dispatch_execution.normalize_dispatch_target("dispatch:ctx_abc123"), "dispatch:ctx_abc123")
+        self.assertEqual(dispatch_execution.normalize_dispatch_target("  dispatch: ctx_abc123  "), "dispatch:ctx_abc123")
+
+    def test_normalize_dispatch_target_rejects_blank_and_invalid(self):
+        for bad in ("", "   ", "dispatch:", "dispatch:   ", "ctx abc", "ctx/123", "--flag", "bad;id"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    dispatch_execution.normalize_dispatch_target(bad)
+
+    def test_build_continue_body_contains_guardrails(self):
+        body = dispatch_execution.build_continue_body("续接标题", "修一个边界条件", "只改 foo.py")
+        self.assertIn("续接指令", body)
+        self.assertIn("严禁重做已完成部分", body)
+        self.assertIn("升级模型档位", body)
+        self.assertIn("回报派发方", body)
+        self.assertIn("修一个边界条件", body)
+        self.assertIn("只改 foo.py", body)
+
+    def test_continue_dispatch_plain_and_prefixed_send_without_worker_start(self):
+        from io import StringIO
+
+        self.assertTrue(self.EXAMPLE_CONFIG.is_file())
+        for raw_id, extra_args, expected_subject in (
+            ("ctx_abc123", [], "补齐边界单测"),
+            ("dispatch:ctx_abc123", ["--subject", "返工：补齐边界单测"], "返工：补齐边界单测"),
+        ):
+            with self.subTest(raw_id=raw_id):
+                fake_proc = mock.Mock(stdout=json.dumps({"ok": True, "messageId": "msg_1"}))
+                argv = [
+                    "dispatch_execution.py",
+                    "--config",
+                    str(self.EXAMPLE_CONFIG),
+                    "--continue-dispatch",
+                    raw_id,
+                    "--task",
+                    "补齐边界单测\n第二行细节",
+                    "--handoff",
+                    "只补 test_foo.py",
+                    *extra_args,
+                ]
+                buf = StringIO()
+                with (
+                    mock.patch.object(sys, "argv", argv),
+                    mock.patch.object(dispatch_execution, "resolve_orca_bin", return_value="orca"),
+                    mock.patch.object(dispatch_execution.subprocess, "run", return_value=fake_proc) as mock_run,
+                    mock.patch.object(dispatch_execution, "load_quota_snapshot_cached") as mock_quota,
+                    mock.patch.object(sys, "stdout", buf),
+                ):
+                    rc = dispatch_execution.main()
+                self.assertEqual(rc, 0)
+                mock_quota.assert_not_called()
+                payload = json.loads(buf.getvalue())
+                self.assertTrue(payload["dispatched"])
+                self.assertEqual(payload["mode"], "continue_dispatch")
+                self.assertEqual(payload["to"], "dispatch:ctx_abc123")
+                self.assertEqual(payload["dispatch_id"], "ctx_abc123")
+                self.assertEqual(payload["subject"], expected_subject)
+                self.assertEqual(payload["result"], {"ok": True, "messageId": "msg_1"})
+                cmd = mock_run.call_args.args[0]
+                self.assertEqual(cmd[:5], ["orca", "orchestration", "send", "--to", "dispatch:ctx_abc123"])
+                self.assertNotIn("worker-start", cmd)
+                self.assertEqual(cmd[cmd.index("--subject") + 1], expected_subject)
+                self.assertIn("--body", cmd)
+                self.assertEqual(cmd[-1], "--json")
+
+    def test_continue_dispatch_keeps_raw_stdout_when_not_json(self):
+        from io import StringIO
+
+        fake_proc = mock.Mock(stdout="sent ok (plain text)")
+        argv = [
+            "dispatch_execution.py",
+            "--config",
+            str(self.EXAMPLE_CONFIG),
+            "--continue-dispatch",
+            "ctx_plain",
+            "--task",
+            "收尾校验",
+            "--handoff",
+            "只跑校验",
+        ]
+        buf = StringIO()
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(dispatch_execution, "resolve_orca_bin", return_value="orca"),
+            mock.patch.object(dispatch_execution.subprocess, "run", return_value=fake_proc),
+            mock.patch.object(sys, "stdout", buf),
+        ):
+            rc = dispatch_execution.main()
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["result"], "sent ok (plain text)")
+
+    def test_continue_dispatch_rejects_invalid_id_safely(self):
+        for bad in ("", "   ", "dispatch:", "bad id"):
+            with self.subTest(bad=bad):
+                argv = [
+                    "dispatch_execution.py",
+                    "--config",
+                    str(self.EXAMPLE_CONFIG),
+                    "--continue-dispatch",
+                    bad,
+                    "--task",
+                    "t",
+                    "--handoff",
+                    "h",
+                ]
+                with (
+                    mock.patch.object(sys, "argv", argv),
+                    mock.patch.object(dispatch_execution.subprocess, "run") as mock_run,
+                ):
+                    with self.assertRaises(SystemExit) as ctx:
+                        dispatch_execution.main()
+                self.assertIn("非法 --continue-dispatch", str(ctx.exception))
+                mock_run.assert_not_called()
+
+    def test_example_config_auto_routing_no_regression(self):
+        # Verify routing logic using config.example.json (no production config.json dependency).
+        cfg = json.loads(self.EXAMPLE_CONFIG.read_text(encoding="utf-8"))
+        snap = _make_snapshot(neon_weekly=66.5, neon_5h=90.0, wb2api_pct=20.0)
+        self.assertEqual(dispatch_execution.resolve_auto_choice(snap, complexity="low", config=cfg)[0], "free")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(snap, complexity="medium", config=cfg)[0], "helium")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(snap, complexity="high", config=cfg)[0], "helium")
+
+        low_neon = _make_snapshot(neon_weekly=15.0, neon_5h=80.0, wb2api_pct=20.0)
+        self.assertEqual(dispatch_execution.resolve_auto_choice(low_neon, complexity="medium", config=cfg)[0], "dsh")
+        c_h, i_h = dispatch_execution.resolve_auto_choice(low_neon, complexity="high", config=cfg)
+        self.assertEqual(c_h, "dsh")
+        self.assertEqual(i_h["recommended_effort"], "high")
+
+
 if __name__ == "__main__":
     unittest.main()
