@@ -1,5 +1,7 @@
 # 系统架构详解（v3.1）
 
+> 多电脑原生自适应（`dsh` 宿主 vs `codex`-only 宿主、`detect-env`、重置前 48h 自动吃满 Helium）见 [MULTI-HOST-ADAPTATION.md](MULTI-HOST-ADAPTATION.md)。
+
 本文档说明 **Orca Quota Router v3.1** 的完整工程设计：三层职责划分、5h/周双窗口 + 二维动态底线路由决策、原地跨 Agent 切换、全服动态枚举与全聊天分级换卷、Muse 重置信号接入、0-Token 自动巡查与误报降噪，以及控制台插件侧的运行时兜底。
 
 ---

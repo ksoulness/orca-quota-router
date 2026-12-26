@@ -68,6 +68,7 @@ orca-quota-router/
 ├── config.example.json                    # 脱敏配置模板（复制为 config.json 后使用）
 ├── docs/
 │   ├── ARCHITECTURE.md                    # v3.1 三层架构、双窗口 + 二维动态底线路由、全聊天分级换卷、Muse 重置信号与自动巡查详解
+│   ├── MULTI-HOST-ADAPTATION.md           # 多电脑原生自适应部署指南（dsh 宿主 / codex-only 宿主 / detect-env / 重置前 48h Helium 冲刺）
 │   ├── ROUTER-BOT-GUIDE.md                # Router 监督 Bot 完整实现指南
 │   ├── SIDECAR-CLI.md                     # 原地跨 Agent 切模型与队列清理原理（PR #67731 旁路 CLI）
 │   ├── COST-OPTIMIZATION.md               # 动脑/机械分离：免费 group/lite 兜底 + --precheck 0-Token 实战

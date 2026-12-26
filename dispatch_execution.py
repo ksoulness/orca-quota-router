@@ -38,11 +38,67 @@ DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
     "redirect_dsh_to_helium": False,
     "prefer_helium_when_neon_weekly_min_percent": 30.0,
     "prefer_helium_when_neon_5h_min_percent": 10.0,
+    "prefer_helium_before_reset_hours": 48.0,
+    "prefer_helium_before_reset_min_weekly_percent": 15.0,
     "prefer_helium_when_wb2api_below_percent": 30.0,
     "snapshot_cache_max_age_minutes": 20,
 }
 
 DSH_ONLY_EFFORTS = frozenset({"max", "default"})
+AGENT_ALLOWED_EFFORTS: dict[str, tuple[str, ...]] = {
+    "dsh": ("default", "low", "high", "max"),
+    "antigravity": ("low", "medium", "high", "xhigh"),
+    "codex": ("low", "medium", "high", "xhigh"),
+}
+
+
+def normalize_effort_for_agent(agent: str | None, effort: str | None, fallback: str) -> str:
+    """Normalize an effort value so we never pass an unsupported effort to dsh/antigravity/codex."""
+    a = (agent or "").strip().lower()
+    e = (effort or "").strip().lower()
+    fb = (fallback or "").strip().lower()
+
+    allowed = AGENT_ALLOWED_EFFORTS.get(a)
+    if not allowed:
+        return e or fb or "medium"
+
+    if not e:
+        e = fb
+
+    if a == "dsh":
+        if e == "medium":
+            return "low"
+        if e == "xhigh":
+            return "high"
+        if e in allowed:
+            return e
+        if fb == "medium":
+            return "low"
+        if fb == "xhigh":
+            return "high"
+        return fb if fb in allowed else "low"
+
+    if a == "antigravity":
+        if e in ("default", "max"):
+            return fb if fb in allowed else "medium"
+        if e in allowed:
+            return e
+        return fb if fb in allowed else "medium"
+
+    if a == "codex":
+        if e == "default":
+            return "low"
+        if e == "max":
+            return "high"
+        if e in allowed:
+            return e
+        if fb == "default":
+            return "low"
+        if fb == "max":
+            return "high"
+        return fb if fb in allowed else "medium"
+
+    return e if e in allowed else (fb if fb in allowed else allowed[0])
 
 
 def _get_execution_routing_policy(config: dict[str, Any] | None) -> dict[str, Any]:
@@ -53,17 +109,34 @@ def _get_execution_routing_policy(config: dict[str, Any] | None) -> dict[str, An
     return policy_cfg
 
 
-def _evaluate_helium_abundant(
+def _extract_neon_hours_to_reset(snapshot: dict[str, Any] | None) -> float | None:
+    if not isinstance(snapshot, dict):
+        return None
+    routing = snapshot.get("routing") or {}
+    dynamic_budget = routing.get("dynamic_budget") or {}
+    neon_row = dynamic_budget.get("gemini-neon") if isinstance(dynamic_budget, dict) else None
+    if isinstance(neon_row, dict):
+        return _to_float(neon_row.get("hours_to_reset"))
+    return None
+
+
+def _evaluate_helium_routing(
     snapshot: dict[str, Any] | None,
     policy_cfg: dict[str, Any],
-) -> tuple[bool, bool, float | None, float | None]:
-    """Return (helium_ok, helium_abundant, neon_weekly, neon_5h)."""
+) -> dict[str, Any]:
+    """Evaluate regular abundant window and before-reset natural sprint window for Helium."""
     neon_weekly_min = _to_float(policy_cfg.get("prefer_helium_when_neon_weekly_min_percent"))
     if neon_weekly_min is None:
         neon_weekly_min = 30.0
     neon_5h_min = _to_float(policy_cfg.get("prefer_helium_when_neon_5h_min_percent"))
     if neon_5h_min is None:
         neon_5h_min = 10.0
+    before_reset_hours = _to_float(policy_cfg.get("prefer_helium_before_reset_hours"))
+    if before_reset_hours is None:
+        before_reset_hours = 48.0
+    before_reset_min_weekly = _to_float(policy_cfg.get("prefer_helium_before_reset_min_weekly_percent"))
+    if before_reset_min_weekly is None:
+        before_reset_min_weekly = 15.0
 
     routing = (snapshot or {}).get("routing") or {}
     dynamic_budget = routing.get("dynamic_budget") or {}
@@ -72,16 +145,46 @@ def _evaluate_helium_abundant(
 
     helium_ok, _ = execution_choice_allowed("helium", snapshot)
     neon_weekly, neon_5h = _extract_neon_remaining(snapshot)
+    hours_to_reset = _extract_neon_hours_to_reset(snapshot)
+
+    h5_ok = neon_5h is None or neon_5h >= neon_5h_min
 
     if not helium_ok:
-        helium_abundant = False
+        regular_abundant = False
+        before_reset_window = False
     elif neon_weekly is None and neon_5h is None:
-        helium_abundant = neon_tier not in ("conserve", "exhausted")
+        regular_abundant = neon_tier not in ("conserve", "exhausted")
+        before_reset_window = False
     else:
         weekly_ok = neon_weekly is None or neon_weekly >= neon_weekly_min
-        h5_ok = neon_5h is None or neon_5h >= neon_5h_min
-        helium_abundant = weekly_ok and h5_ok
-    return helium_ok, helium_abundant, neon_weekly, neon_5h
+        regular_abundant = weekly_ok and h5_ok
+        before_reset_window = (
+            hours_to_reset is not None
+            and hours_to_reset <= before_reset_hours
+            and neon_weekly is not None
+            and neon_weekly >= before_reset_min_weekly
+            and h5_ok
+        )
+
+    prefer_helium = helium_ok and (regular_abundant or before_reset_window)
+    return {
+        "helium_ok": helium_ok,
+        "regular_abundant": regular_abundant,
+        "before_reset_window": before_reset_window,
+        "prefer_helium": prefer_helium,
+        "neon_weekly": neon_weekly,
+        "neon_5h": neon_5h,
+        "neon_hours_to_reset": hours_to_reset,
+    }
+
+
+def _evaluate_helium_abundant(
+    snapshot: dict[str, Any] | None,
+    policy_cfg: dict[str, Any],
+) -> tuple[bool, bool, float | None, float | None]:
+    """Return (helium_ok, helium_abundant, neon_weekly, neon_5h)."""
+    res = _evaluate_helium_routing(snapshot, policy_cfg)
+    return res["helium_ok"], res["prefer_helium"], res["neon_weekly"], res["neon_5h"]
 
 
 def _to_float(value: Any) -> float | None:
@@ -160,7 +263,14 @@ def resolve_auto_choice(
             tiers[key] = row.get("budget_tier")
     provider_tier = tiers.get(provider) if provider else None
 
-    helium_ok, helium_abundant, neon_weekly, neon_5h = _evaluate_helium_abundant(snapshot, policy_cfg)
+    helium_state = _evaluate_helium_routing(snapshot, policy_cfg)
+    helium_ok = helium_state["helium_ok"]
+    regular_abundant = helium_state["regular_abundant"]
+    before_reset_window = helium_state["before_reset_window"]
+    helium_abundant = helium_state["prefer_helium"]
+    neon_weekly = helium_state["neon_weekly"]
+    neon_5h = helium_state["neon_5h"]
+    neon_hours_to_reset = helium_state["neon_hours_to_reset"]
     wb2api_pct = _to_float(((snapshot or {}).get("wb2api") or {}).get("remaining_percent"))
 
     info: dict[str, Any] = {
@@ -170,6 +280,9 @@ def resolve_auto_choice(
         "budget_tiers": tiers,
         "neon_weekly_remaining_percent": neon_weekly,
         "neon_5h_remaining_percent": neon_5h,
+        "neon_hours_to_reset": neon_hours_to_reset,
+        "before_reset_window": before_reset_window,
+        "regular_abundant": regular_abundant,
         "wb2api_remaining_percent": wb2api_pct,
         "helium_available": helium_ok,
         "helium_abundant": helium_abundant,
@@ -180,7 +293,9 @@ def resolve_auto_choice(
     if level == "low":
         choice, reason = "free", "complexity_low_free"
     elif level == "high":
-        if helium_abundant:
+        if before_reset_window:
+            choice, reason = "helium", "before_reset_prefer_helium"
+        elif regular_abundant:
             choice, reason = "helium", "complexity_high_prefer_helium"
         else:
             choice, reason = "dsh", "complexity_high_default_dsh"
@@ -192,7 +307,9 @@ def resolve_auto_choice(
         wb2api_low = wb2api_pct is not None and wb2api_pct < wb2api_below_pct
         if budget_exhausted:
             choice, reason = "free", "budget_exhausted_fallback_free"
-        elif helium_abundant and (prefer_helium_for_medium or wb2api_low):
+        elif before_reset_window:
+            choice, reason = "helium", "before_reset_prefer_helium"
+        elif regular_abundant and (prefer_helium_for_medium or wb2api_low):
             choice, reason = "helium", "wb2api_save_prefer_helium"
         else:
             choice, reason = "dsh", "complexity_medium_default_dsh"
@@ -345,10 +462,13 @@ def main() -> int:
     if choice == "auto":
         choice, auto_info = resolve_auto_choice(snapshot, complexity=args.complexity, config=config)
     elif should_redirect_dsh:
-        _, helium_abundant, _, _ = _evaluate_helium_abundant(snapshot, policy_cfg)
-        if helium_abundant:
+        helium_state = _evaluate_helium_routing(snapshot, policy_cfg)
+        if helium_state["prefer_helium"]:
             redirected_from = "dsh"
-            redirect_reason = "redirect_dsh_to_helium"
+            if helium_state["before_reset_window"] and not helium_state["regular_abundant"]:
+                redirect_reason = "before_reset_redirect_dsh_to_helium"
+            else:
+                redirect_reason = "redirect_dsh_to_helium"
             choice = "helium"
 
     allowed, reason = execution_choice_allowed(
@@ -367,7 +487,8 @@ def main() -> int:
     effective_effort_arg = args.effort
     if redirected_from == "dsh" and effective_effort_arg in DSH_ONLY_EFFORTS:
         effective_effort_arg = None
-    effort = effective_effort_arg or recommended_effort or selected.get("effort", defaults[2])
+    raw_effort = effective_effort_arg or recommended_effort or selected.get("effort", defaults[2])
+    effort = normalize_effort_for_agent(agent, raw_effort, defaults[2])
     title = args.title or args.task.splitlines()[0][:100]
     spec = build_worker_spec(title, args.task, args.handoff, choice)
 

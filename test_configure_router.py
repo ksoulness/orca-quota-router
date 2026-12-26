@@ -101,11 +101,63 @@ class ConfigureRouterTests(unittest.TestCase):
             'id="execRedirectHelium"',
             'id="execEffectiveBadge"',
             "computeEffectiveExecChoice",
+            "computeEffectiveExecMeta",
+            "syncExecChoiceLabels",
+            "重置前自动冲刺",
             "execChoiceTouched",
             "redirectDshToHelium",
             "defaultChoice",
         ):
             self.assertIn(needle, panel_html)
+
+    def test_detect_env_codex_only_host_and_apply_preserves_l1_and_analysis_chats(self):
+        import configure_router
+
+        cfg = {
+            "diy": {
+                "layers": {
+                    "router": {
+                        "default_choice": "dsh",
+                        "choices": {
+                            "dsh": {"agent": "codex", "model": "nas-magpie/group/deepseek-v4-1-flash", "effort": "low"}
+                        },
+                    },
+                    "execution": {
+                        "default_choice": "auto",
+                        "choices": {
+                            "dsh": {"agent": "codex", "model": "nas-magpie/group/deepseek-v4-1-flash", "effort": "default"},
+                            "lite": {"agent": "codex", "model": "nas-magpie/group/lite", "effort": "low"},
+                        },
+                    },
+                }
+            },
+            "execution_routing": {},
+            "analysis_chats": {"JsBot": {"session_id": "keep-me"}},
+        }
+        report = configure_router.detect_environment(
+            cfg,
+            installed_payload={"result": {"agents": [{"id": "codex"}, {"id": "antigravity"}]}},
+            models_payload={"result": {"models": ["nas-magpie/group/deepseek-v4-1-flash", "nas-magpie/group/free", "gemini-helium"]}},
+            bots_payload={"result": {"bots": [{"name": "JsBot"}, {"name": "Router"}]}},
+        )
+        self.assertEqual(report["host_type"], "codex_only_host")
+        self.assertEqual(report["detected_prefix"], "nas-magpie/group/")
+        self.assertTrue(report["has_helium"])
+        self.assertTrue(report["has_free_model"])
+        self.assertEqual(report["bot_count"], 2)
+        self.assertTrue(any("lite" in w for w in report["warnings"]))
+        self.assertTrue(any("default" in w for w in report["warnings"]))
+
+        updated, changes = configure_router.apply_detected_env(cfg, report)
+        self.assertTrue(changes)
+        # Hard guarantee: L1 router and analysis_chats are untouched
+        self.assertEqual(updated["diy"]["layers"]["router"], cfg["diy"]["layers"]["router"])
+        self.assertEqual(updated["analysis_chats"], cfg["analysis_chats"])
+        # L3 effort normalized and missing free/helium added
+        self.assertEqual(updated["diy"]["layers"]["execution"]["choices"]["dsh"]["effort"], "low")
+        self.assertIn("free", updated["diy"]["layers"]["execution"]["choices"])
+        self.assertIn("helium", updated["diy"]["layers"]["execution"]["choices"])
+        self.assertEqual(updated["execution_routing"]["prefer_helium_before_reset_hours"], 48.0)
 
 
 if __name__ == "__main__":

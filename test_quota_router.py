@@ -983,8 +983,9 @@ class PanelFallbackContractTests(unittest.TestCase):
         self.assertIn("function renderWb2apiRow(list, wb, lastKnown)", self.html)
         self.assertIn("quota?.last_known?.wb2api", self.html)
         self.assertIn("上次 ${formatCredits(last.credits_remaining)} / ${formatCredits(last.credits_total)}", self.html)
-        # 只要配置启用或历史存在就渲染（不再依赖 quota.wb2api 存在）
-        self.assertIn("state?.config?.wb2api?.enabled === true || Boolean(lastWb2api)", self.html)
+        # 只要配置未显式禁用且启用或历史存在就渲染（不再依赖 quota.wb2api 存在）
+        self.assertIn("wbCfgEnabled === false", self.html)
+        self.assertIn("wbCfgEnabled === true || Boolean(lastWb2api)", self.html)
 
 
 class SshEnvBackfillTests(unittest.TestCase):

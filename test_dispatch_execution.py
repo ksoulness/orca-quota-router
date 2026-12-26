@@ -332,6 +332,74 @@ class DispatchExecutionP1Tests(unittest.TestCase):
         self.assertEqual(payload["redirect_reason"], "lite_retired_use_free")
         self.assertEqual(cmd[cmd.index("--model") + 1], "nas/group/free")
 
+    def test_normalize_effort_for_agent_across_hosts(self):
+        self.assertEqual(dispatch_execution.normalize_effort_for_agent("dsh", "medium", "low"), "low")
+        self.assertEqual(dispatch_execution.normalize_effort_for_agent("dsh", "xhigh", "low"), "high")
+        self.assertEqual(dispatch_execution.normalize_effort_for_agent("dsh", "default", "low"), "default")
+        self.assertEqual(dispatch_execution.normalize_effort_for_agent("antigravity", "default", "medium"), "medium")
+        self.assertEqual(dispatch_execution.normalize_effort_for_agent("antigravity", "max", "medium"), "medium")
+        self.assertEqual(dispatch_execution.normalize_effort_for_agent("antigravity", "high", "medium"), "high")
+        self.assertEqual(dispatch_execution.normalize_effort_for_agent("codex", "default", "medium"), "low")
+        self.assertEqual(dispatch_execution.normalize_effort_for_agent("codex", "max", "medium"), "high")
+        self.assertEqual(dispatch_execution.normalize_effort_for_agent("codex", "xhigh", "medium"), "xhigh")
+
+    def test_before_reset_window_prefers_helium_even_when_wb2api_disabled(self):
+        # js host scenario: weekly=22% (<30% regular threshold), hours_to_reset=22h (<=48h), wb2api disabled
+        snap = _make_snapshot(neon_weekly=22.0, neon_5h=80.0, wb2api_pct=None)
+        snap["routing"]["dynamic_budget"]["gemini-neon"]["hours_to_reset"] = 22.0
+        choice_m, info_m = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
+        self.assertEqual(choice_m, "helium")
+        self.assertEqual(info_m["reason"], "before_reset_prefer_helium")
+        self.assertTrue(info_m["before_reset_window"])
+        self.assertFalse(info_m["regular_abundant"])
+        self.assertEqual(info_m["neon_hours_to_reset"], 22.0)
+
+        choice_h, info_h = dispatch_execution.resolve_auto_choice(snap, complexity="high")
+        self.assertEqual(choice_h, "helium")
+        self.assertEqual(info_h["reason"], "before_reset_prefer_helium")
+
+        # Beyond 48h and below 30% -> falls back to host primary channel (dsh bucket)
+        snap["routing"]["dynamic_budget"]["gemini-neon"]["hours_to_reset"] = 72.0
+        choice_far, info_far = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
+        self.assertEqual(choice_far, "dsh")
+        self.assertFalse(info_far["before_reset_window"])
+
+    def test_codex_only_host_normalizes_effort_and_uses_before_reset_redirect(self):
+        cfg = {
+            "diy": {
+                "layers": {
+                    "execution": {
+                        "default_choice": "auto",
+                        "choices": {
+                            "dsh": {"agent": "codex", "model": "nas-magpie/group/deepseek-v4-1-flash", "effort": "default"},
+                            "free": {"agent": "codex", "model": "nas-magpie/group/free", "effort": "default"},
+                            "helium": {"agent": "antigravity", "model": "gemini-helium", "effort": "medium"},
+                        },
+                    }
+                }
+            },
+            "execution_routing": {
+                "redirect_dsh_to_helium": True,
+                "prefer_helium_when_neon_weekly_min_percent": 30.0,
+                "prefer_helium_when_neon_5h_min_percent": 10.0,
+                "prefer_helium_before_reset_hours": 48.0,
+                "prefer_helium_before_reset_min_weekly_percent": 15.0,
+                "snapshot_cache_max_age_minutes": 20,
+            },
+        }
+        snap_before_reset = _make_snapshot(neon_weekly=22.0, neon_5h=90.0, wb2api_pct=None)
+        snap_before_reset["routing"]["dynamic_budget"]["gemini-neon"]["hours_to_reset"] = 22.0
+        payload_r, _ = self._run_main_with_config(cfg, snap_before_reset, ["--choice", "dsh"])
+        self.assertEqual(payload_r["choice"], "helium")
+        self.assertEqual(payload_r["redirect_reason"], "before_reset_redirect_dsh_to_helium")
+
+        # Strict fallback on codex host normalizes `default` -> `low`
+        payload_c, cmd_c = self._run_main_with_config(cfg, snap_before_reset, ["--choice", "dsh", "--strict-choice"])
+        self.assertEqual(payload_c["agent"], "codex")
+        self.assertEqual(payload_c["model"], "nas-magpie/group/deepseek-v4-1-flash")
+        self.assertEqual(payload_c["effort"], "low")
+        self.assertEqual(cmd_c[cmd_c.index("--effort") + 1], "low")
+
 
 if __name__ == "__main__":
     unittest.main()

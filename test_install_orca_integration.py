@@ -347,6 +347,53 @@ class InstallOrcaIntegrationTests(unittest.TestCase):
             self.assertEqual(soul.count(inst.TOP_GUARD_MARKER), 1)
             self.assertEqual(soul.count(inst.MARKER), 1)
 
+    def test_describe_host_profile_and_dynamic_render_win_vs_codex_host(self):
+        win_cfg = {
+            "diy": {
+                "layers": {
+                    "router": {"default_choice": "dsh", "choices": {"dsh": {"agent": "dsh", "model": "nas/group/deepseek-v4-1-flash", "effort": "low"}}},
+                    "execution": {
+                        "choices": {
+                            "dsh": {"agent": "dsh", "model": "nas/group/deepseek-v4-1-flash", "effort": "low"},
+                            "free": {"agent": "dsh", "model": "nas/group/free", "effort": "default"},
+                            "helium": {"agent": "antigravity", "model": "gemini-helium", "effort": "medium"},
+                        }
+                    },
+                }
+            }
+        }
+        js_cfg = {
+            "diy": {
+                "layers": {
+                    "router": {"default_choice": "dsh", "choices": {"dsh": {"agent": "codex", "model": "nas-magpie/group/deepseek-v4-1-flash", "effort": "low"}}},
+                    "execution": {
+                        "choices": {
+                            "dsh": {"agent": "codex", "model": "nas-magpie/group/deepseek-v4-1-flash", "effort": "low"},
+                            "free": {"agent": "codex", "model": "nas-magpie/group/free", "effort": "low"},
+                            "helium": {"agent": "antigravity", "model": "gemini-helium", "effort": "medium"},
+                        }
+                    },
+                }
+            }
+        }
+
+        win_guard = inst.build_top_guard("Win", win_cfg)
+        win_policy = inst.build_policy("Win", win_cfg)
+        self.assertIn("`dsh` (`nas/group/deepseek-v4-1-flash`)", win_guard)
+        self.assertIn("2.0MB", win_policy)
+        self.assertIn("nas/group/", win_policy)
+
+        js_profile = inst.describe_host_profile(js_cfg)
+        self.assertEqual(js_profile["l1_agent"], "codex")
+        self.assertEqual(js_profile["home_dsh_mb_note"], "")
+        js_guard = inst.build_top_guard("JsBot", js_cfg)
+        js_policy = inst.build_policy("JsBot", js_cfg)
+        self.assertIn("`codex` (`nas-magpie/group/deepseek-v4-1-flash`)", js_guard)
+        self.assertNotIn("2.0MB", js_policy)
+        self.assertNotIn("3.5MB", js_policy)
+        self.assertNotIn("nas/group/", js_policy)
+        self.assertIn("重置前 `<=48h` 且周余 `>=15%`", js_policy)
+
 
 if __name__ == "__main__":
     unittest.main()

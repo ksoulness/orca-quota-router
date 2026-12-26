@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from quota_router import CONFIG_PATH, load_config, utc_now_iso, resolve_orca_bin
+from quota_router import CONFIG_PATH, load_config, utc_now_iso, resolve_orca_bin, sol_plan_allowed
 from switch_chat import (
     DEFAULT_ANALYSIS_BASE_TITLE,
     format_analysis_title,
@@ -263,7 +263,7 @@ def _default_branch_spec(route: dict[str, Any], config: dict[str, Any]) -> tuple
             choice.get("model", "gemini-4-neon"),
             choice.get("effort", "high"),
         )
-    if route.get("provider") == "gpt-sol" and route.get("plan") == "pro":
+    if route.get("provider") == "gpt-sol" and sol_plan_allowed(route.get("plan"), config):
         choice = choices.get("sol", {})
         return (
             choice.get("agent", "codex"),
@@ -658,7 +658,7 @@ def main() -> int:
             and entry["window"] == "weekly"
             and entry["status"] == "ok"
             and (
-                (entry["provider"] == "gpt-sol" and entry.get("plan") == "pro")
+                (entry["provider"] == "gpt-sol" and sol_plan_allowed(entry.get("plan"), config))
                 or (entry["provider"] == "gemini-neon" and entry["account"] == main_account and entry.get("active"))
             )
         ), None)

@@ -75,6 +75,25 @@ _DEFAULT_WINDOW_ALIASES = {
 # --------------------------------------------------------------------------- #
 # 基础工具
 # --------------------------------------------------------------------------- #
+def sol_plan_allowed(plan: Any, config: dict[str, Any] | None = None) -> bool:
+    """Whether a magpie plan may represent the GPT Sol channel (config policy).
+
+    Defaults to only "pro" (and strips "plus" when plus_disabled is true).
+    A host may widen this in local config.json with
+    routing_policy.sol_allowed_plans = ["pro", "plus"] and plus_disabled = false.
+    """
+    cfg = config or {}
+    policy = cfg.get("routing_policy") or {}
+    sol_cfg = cfg.get("sol") or {}
+    allowed = policy.get("sol_allowed_plans", sol_cfg.get("enabled_plans", ["pro"]))
+    if not isinstance(allowed, (list, tuple, set)):
+        allowed = ["pro"]
+    allowed_set = {str(x).strip().lower() for x in allowed}
+    if policy.get("plus_disabled"):
+        allowed_set.discard("plus")
+    return str(plan or "").strip().lower() in allowed_set
+
+
 def utc_now_iso() -> str:
     """当前 UTC 时间，秒级 ISO-8601 + Z。"""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -704,7 +723,7 @@ def recommend_force_or_schedule(
                 }
             )
     for candidate in sol_candidates:
-        if candidate.get("plan") != "pro":
+        if not sol_plan_allowed(candidate.get("plan"), config):
             continue
         remaining = candidate.get("weekly_remaining_percent")
         reason = str(candidate.get("reason") or "")
@@ -760,11 +779,11 @@ def recommend_force_or_schedule(
     }
 
 
-def build_owner_decision_report(routing: dict[str, Any]) -> dict[str, Any]:
+def build_owner_decision_report(routing: dict[str, Any], config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Create the stable payload that the main chat can render verbatim."""
     steps = routing.get("steps", [])
     main = next((step for step in steps if step.get("stage") == "neon_main"), {})
-    sol = next((candidate for candidate in routing.get("sol_candidates", []) if candidate.get("plan") == "pro"), {})
+    sol = next((candidate for candidate in routing.get("sol_candidates", []) if sol_plan_allowed(candidate.get("plan"), config)), {})
     return {
         "status": routing.get("decision", {}).get("status"),
         "message": "当前没有符合自动路由条件的额度",
@@ -1440,7 +1459,7 @@ def decide_route(
         steps=steps,
         sol_candidates=sol_candidates,
     )
-    result["owner_decision_report"] = build_owner_decision_report(result)
+    result["owner_decision_report"] = build_owner_decision_report(result, config)
     return result
 
 

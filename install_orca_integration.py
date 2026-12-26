@@ -8,6 +8,7 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 
 BOT_ROOT = Path(os.environ.get("ORCA_BOTS_ROOT", str(Path.home() / ".orca" / "bots")))
@@ -45,27 +46,101 @@ def render_patrol_prompt(root: Path, *, write: bool = True) -> str | None:
     return str(out_path)
 
 
-def load_exempt_bots() -> set[str]:
-    if not CONFIG_PATH.is_file():
-        return set(DEFAULT_EXEMPT_BOTS)
+def load_config_safe(config_path: Path | None = None) -> dict[str, Any]:
+    target = config_path if config_path is not None else CONFIG_PATH
+    if not target.is_file():
+        return {}
     try:
-        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        raw = cfg.get("three_layer_exempt_bots")
-        if isinstance(raw, list):
-            return {str(x).strip().lower() for x in raw if str(x).strip()}
+        data = json.loads(target.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except Exception:
-        pass
+        return {}
+
+
+def load_exempt_bots(config: dict[str, Any] | None = None) -> set[str]:
+    cfg = config if config is not None else load_config_safe()
+    raw = cfg.get("three_layer_exempt_bots")
+    if isinstance(raw, list):
+        return {str(x).strip().lower() for x in raw if str(x).strip()}
     return set(DEFAULT_EXEMPT_BOTS)
 
 
-def build_top_guard(bot_name: str) -> str:
+def describe_host_profile(config: dict[str, Any] | None = None) -> dict[str, str]:
+    """Summarize this host's L1/L2/L3 model profile strictly from config.json."""
+    cfg = config if isinstance(config, dict) else {}
+    layers = (cfg.get("diy") or {}).get("layers") or {}
+
+    router_choices = (layers.get("router") or {}).get("choices") or {}
+    router_default_key = (layers.get("router") or {}).get("default_choice") or "dsh"
+    l1 = router_choices.get(router_default_key) or (next(iter(router_choices.values()), {}) if isinstance(router_choices, dict) else {})
+    l1_agent = str(l1.get("agent") or "dsh").strip()
+    l1_model = str(l1.get("model") or "nas/group/deepseek-v4-1-flash").strip()
+    l1_effort = str(l1.get("effort") or "low").strip()
+    l1_label = f"`{l1_agent}` (`{l1_model}`)"
+
+    analysis_choices = (layers.get("analysis") or {}).get("choices") or {}
+    l2_neon_model = str((analysis_choices.get("neon") or {}).get("model") or "gemini-4-neon").strip()
+    l2_sol_model = str((analysis_choices.get("sol") or {}).get("model") or "nas/group/gpt-6-2-sol").strip()
+
+    exec_choices = (layers.get("execution") or {}).get("choices") or {}
+    l3_primary = exec_choices.get("dsh") or {}
+    l3_primary_agent = str(l3_primary.get("agent") or l1_agent).strip()
+    l3_primary_model = str(l3_primary.get("model") or l1_model).strip()
+    l3_primary_effort = str(l3_primary.get("effort") or "low").strip()
+
+    l3_free = exec_choices.get("free") or {}
+    l3_free_agent = str(l3_free.get("agent") or l3_primary_agent).strip()
+    l3_free_model = str(l3_free.get("model") or ("nas/group/free" if l3_free_agent == "dsh" else "nas-magpie/group/free")).strip()
+
+    l3_helium = exec_choices.get("helium") or {}
+    l3_helium_model = str(l3_helium.get("model") or "gemini-helium").strip()
+
+    exec_routing = cfg.get("execution_routing") or {}
+    before_reset_hours = exec_routing.get("prefer_helium_before_reset_hours", 48)
+    before_reset_min_weekly = exec_routing.get("prefer_helium_before_reset_min_weekly_percent", 15)
+
+    home_rollover = cfg.get("home_rollover") or {}
+    warn_mb = home_rollover.get("warn_dsh_mb", 2.0)
+    max_mb = home_rollover.get("max_dsh_mb", 3.5)
+    if l1_agent.lower() == "dsh":
+        home_dsh_mb_note = f"，`dsh` Home 额外看 `{warn_mb}MB` 预警 / `{max_mb}MB` 换卷"
+    else:
+        home_dsh_mb_note = ""
+
+    if l1_agent.lower() == "dsh" and "nas/group/" in l1_model:
+        dsh_prefix_note = "DSH 模型 ID 必须带 `nas/group/` 前缀"
+    else:
+        dsh_prefix_note = "本机模型 ID 以 `config.json -> diy.layers` 为准"
+
+    return {
+        "l1_agent": l1_agent,
+        "l1_model": l1_model,
+        "l1_effort": l1_effort,
+        "l1_label": l1_label,
+        "l3_primary_agent": l3_primary_agent,
+        "l3_primary_model": l3_primary_model,
+        "l3_primary_effort": l3_primary_effort,
+        "l3_free_agent": l3_free_agent,
+        "l3_free_model": l3_free_model,
+        "l3_helium_model": l3_helium_model,
+        "l2_neon_model": l2_neon_model,
+        "l2_sol_model": l2_sol_model,
+        "home_dsh_mb_note": home_dsh_mb_note,
+        "dsh_prefix_note": dsh_prefix_note,
+        "before_reset_hours": str(int(before_reset_hours) if float(before_reset_hours).is_integer() else before_reset_hours),
+        "before_reset_min_weekly": str(int(before_reset_min_weekly) if float(before_reset_min_weekly).is_integer() else before_reset_min_weekly),
+    }
+
+
+def build_top_guard(bot_name: str, config: dict[str, Any] | None = None) -> str:
+    p = describe_host_profile(config)
     return f"""{TOP_GUARD_MARKER}
 
 **作用域边界（先判自己在哪条聊天）**：
 - 本禁令与自动换卷**仅对本 Bot 的「主聊天（Home，`home: true`）」和「`0.🧭主控：分析与规划`」两条聊天生效**。
 - **凡老大在本 Bot 下手动新建的其他独立特殊聊天**（既非 `Home` 主聊天、也非 `0.🧭主控`，且非编号定时聊天；拿不准时可 0.2 秒跑 `orca bot chats --json` 看 `self: true` 那条的 `home` 与 `title` 实锤）：**自动豁免三层分流限制**，可直接按老大要求在该专项聊天内亲自查库、跑命令、改配置并一步闭环（仍遵守付费审批、回收站与不泄密底线；若撞限仍享受 Router 30m 自动切模型兜底）；但**不再豁免全服换卷**——非自动化的普通支线聊天仅在超 `80` 条 / `11 万字` 高安全线时才纳入全服换卷提醒并在超线空闲时续接（`rollover_analysis.py rollover-branch`）防卡死，**绑定定时自动化的固定子聊只告警不盲换**（超 `120` 条 / `18 万字` 提醒人工原子迁绑）。
 
-当且仅当你当前运行在 **第一层主聊天（Home · `dsh` Flash，纯前台总控）** 时，**你不是业务执行终端**：
+当且仅当你当前运行在 **第一层主聊天（Home · {p['l1_label']}，纯前台总控）** 时，**你不是业务执行终端**：
 - **仅允许在主聊天直接调用的工具**：极简纯文字问答 + 路由/换卷/回执/建单（`dispatch_branch.py`、`dispatch_execution.py`、`rollover_analysis.py`、`orca orchestration reply/send`、`orca bot item/new-chat`、`orca bot chats`）。
 - **绝对禁止在第一层主聊天里亲自运行**：任何业务 `pwsh`/`ssh`/`curl`、查 SQLite/账本/日志、跑回测/数据分析、改配置文件、杀进程/重启服务、写业务脚本或代码！
   - 凡涉及**故障排查、数据分析、策略/参数评估、配置/架构方案或需要多步判断**，**严禁自己查数或直接干**，必须立刻跑 `python {HERE}\\dispatch_branch.py --bot "{bot_name}" --workspace current --task "<原始任务>"` 交给 **`0.🧭主控：分析与规划`**。
@@ -80,42 +155,43 @@ def build_top_guard(bot_name: str) -> str:
 - 下文若出现「一步闭环免问直做」「当轮实查」等表述，**在主聊天内仅指由你往下派给 `0.🧭主控` 或第三层 `[工作者]` 一步闭环完成**（仅老大手动新建的独立特殊聊天可直接亲自执行）！"""
 
 
-def build_policy(bot_name: str) -> str:
+def build_policy(bot_name: str, config: dict[str, Any] | None = None) -> str:
+    p = describe_host_profile(config)
     return f"""
 
 {MARKER}
 
 本规则高于通用多 worker 续派习惯；**仅作用于本 Bot 的「主聊天（Home）」与「`0.🧭主控：分析与规划`」两条聊天**（老大在本 Bot 下手动新建的独立特殊聊天自动豁免三层分流限制，仅保留 30m 没额度自动切模型兜底；但不再豁免全服换卷——仅在超 `80` 条 / `11 万字` 高安全线时纳入全服换卷提醒防卡死，绑定自动化的固定子聊只告警不盲换）。在主聊天与 `0.🧭主控` 中，每轮接单前必须先判断任务属于哪一类：
 
-1. **第一层（你的主聊天 · `dsh` Flash）——唯一入口 + 额度/切换/换卷控制权**：
+1. **第一层（你的主聊天 · {p['l1_label']}）——唯一入口 + 额度/切换/换卷控制权**：
    - **极简一句话问答**（`hi`、问当前模型、问天气、不用查库就能直接答的小问题）：直接在主聊天回答，不惊动第二层，也不开子聊天。
    - **严禁越级绕过 `0.🧭主控`**：凡涉及**故障排查、原因定位（如“为什么模拟有单实盘为 0”）、日志/配置深查、策略分析、架构/代码改造规划或需要多步判断的事项**，第一层主聊天**绝对禁止自己动手查、也绝对禁止直接 reopen/续派旧 worker 绕过第二层**！必须立即运行下面命令路由给本 Bot 唯一的固定第二层 **`0.🧭主控：分析与规划`**（自动按实时额度原地切换 Gemini/GPT 并联动改名）：
      `python {HERE}\\dispatch_branch.py --bot "{bot_name}" --workspace current --task "<原始任务>"`
    - **严禁对 `handoff` 直接 `NO_REPLY` 吞单**：收到子聊（如 `1.🧠 进化主控`）、定时任务或其他 Bot 发来的 `handoff`（带 `[Payload: {{"botRequest": ...}}]`），**哪怕正文末尾写了“无需回复致谢”也严禁直接回 `NO_REPLY` 吞掉**！凡涉及故障根因、排查或需立项/决策的事项，先按上面规则转交 `0.🧭主控` 或记入 Item/汇报老大，并**必须执行一次 `orca orchestration reply --id <原消息ID> --body '已收悉并转交处理'` 关掉原 `handoff` 单**（否则 Orca 会判拒收并向发送方弹「无法接收此请求」红框），之后再静音。
    - **跨 Bot 单口出卡（防重复事项与双弹窗）**：谁直接从主人手里接单，谁就是这单唯一建单并出右侧 `Needs you` 卡片的业主；收到其他 Bot 发来的跨 Bot `handoff` 时**严禁为同一件事重复新建本 Bot 事项、严禁另挂 `Needs you` 卡片**，需拍板的节点一律用 `orca orchestration reply` 把方案选项与证据回传发起方 Bot，由发起方在其唯一事项上单口出卡、获批后再下发；给其他 Bot 发 `handoff` 时顺带注明「【单口出卡：本台已建单跟踪，请勿重复建单或另挂 Needs you，需拍板请回传本台统一出卡】」。仅主人直接在本 Bot 发起、或本 Bot 自身定时巡检独立发现（未走上游总控）时才由本 Bot 建单出卡。
-   - **明确且无需任何分析的纯机械小活**：仅当老大明确给出确定步骤、无需排查分析时，才由第一层直接 `dispatch_execution.py --choice auto --complexity low|medium|high`（机械只读活直接 `--choice free`，`group/lite` 已永久退役）派第三层 `[工作者]`；**派完 `[工作者]` 立即一句话收尾，严禁原地轮询等待**（等 Orca 自动唤醒）。机械定时任务优先「确定性脚本 + 短 SKILL + Orca `--precheck` 0-Token 门控 + `dsh / nas/group/free`」；DSH 模型 ID 必须带 `nas/group/` 前缀。
+   - **明确且无需任何分析的纯机械小活**：仅当老大明确给出确定步骤、无需排查分析时，才由第一层直接 `dispatch_execution.py --choice auto --complexity low|medium|high`（机械只读活直接 `--choice free`，`group/lite` 已永久退役）派第三层 `[工作者]`；**派完 `[工作者]` 立即一句话收尾，严禁原地轮询等待**（等 Orca 自动唤醒）。机械定时任务优先「确定性脚本 + 短 SKILL + Orca `--precheck` 0-Token 门控 + `{p['l3_free_agent']} / {p['l3_free_model']}`」；{p['dsh_prefix_note']}。
    - **二维动态底线（取代静态 10%）**：`5h > 2%` 硬门控不变；周余量底线随「距有效周重置剩余小时」动态放低（`config.json -> dynamic_budget`：`> 48h` → `10%`，`24~48h` → `6%`，`12~24h` → `3%`，`<= 12h` 或冲刺期 → `1%`）；日常 Gemini 周余量高于自身动态底线且 `5h > 2%` 优先，其次 GPT Pro 周余量达到自身动态底线且 `5h > 2%` 接管；**Codex/GPT 精确时间直接重置时自动优先切 Sol 冲刺**（Gemini 精确时间重置则锁 Neon 冲刺），冲刺结束后回落常规顺序；全不满足返回 `owner_decision_required`，汇报余量与重置时间等老大拍板。
-   - **双水位换卷**：主聊天超线（`100` 条/`14 万` 字，`dsh` Home 额外看 `2.0MB` 预警 / `3.5MB` 换卷）时先落盘 `memory/handover-YYYY-MM-DD.md`，**务必把交接文件路径与核心未完事项置顶写入 `MEMORY.md`**（新卷第一轮即可读回旧上下文），再自跑 `orca bot new-chat --json`；第二层超线（`40` 条/`6 万` 字）时等其空闲后提炼 <=500 字摘要并跑 `rollover_analysis.py rebuild --bot "{bot_name}" --summary-file <文件>`（自动新建 `0.🧭主控` 并把旧聊改名归档）；普通支线长聊超 `80` 条/`11 万` 字时走 `rollover_analysis.py rollover-branch` 摘要归档并同名续接，绑定自动化的固定子聊（`120` 条/`18 万` 字）只告警不盲换。
+   - **双水位换卷**：主聊天超线（`100` 条/`14 万` 字{p['home_dsh_mb_note']}）时先落盘 `memory/handover-YYYY-MM-DD.md`，**务必把交接文件路径与核心未完事项置顶写入 `MEMORY.md`**（新卷第一轮即可读回旧上下文），再自跑 `orca bot new-chat --json`；第二层超线（`40` 条/`6 万` 字）时等其空闲后提炼 <=500 字摘要并跑 `rollover_analysis.py rebuild --bot "{bot_name}" --summary-file <文件>`（自动新建 `0.🧭主控` 并把旧聊改名归档）；普通支线长聊超 `80` 条/`11 万` 字时走 `rollover_analysis.py rollover-branch` 摘要归档并同名续接，绑定自动化的固定子聊（`120` 条/`18 万` 字）只告警不盲换。
 
 2. **第二层（固定 `0.🧭主控：分析与规划，Neon/Sol`）——只分析规划，绝对不亲自 work**：
    - 严禁在 `0.🧭主控` 里直接写代码、跑长命令或改线上，也不自己切模型。
-   - 分析出方案后，**由 `0.🧭主控` 直接拍板调用 `dispatch_execution.py`**（底层 `orca orchestration worker-start`，完成后 2 分钟自动关闭归档）派发第三层 `[工作者]`：**全服所有 Bot 第三层工作者默认走 `--choice auto`**（当前 Gemini Neon 周余 `>=30%` 且 5h `>=10%` / wb2api 紧张时自动切 AGY `helium`，且 `redirect_dsh_to_helium=true` 时会拦截未加 `--strict-choice` 的 `--choice dsh` 重定向至 `helium`；机械只读活与双枯竭兜底走 `--choice free`，`group/lite` 已永久退役；常规 `dsh` 默认 `low` 而非 `high`；单工人精简步数防长上下文滚雪球）；**严禁绕开脚本直接裸调 `orca orchestration worker-start --agent dsh`**；仅老大明确授权“用 Neon/Sol 自己干”时，才用 `--choice self-neon|self-sol --owner-approved` 开第三层 `[工作者]`。
+   - 分析出方案后，**由 `0.🧭主控` 直接拍板调用 `dispatch_execution.py`**（底层 `orca orchestration worker-start`，完成后 2 分钟自动关闭归档）派发第三层 `[工作者]`：**全服所有 Bot 第三层工作者默认走 `--choice auto`**（当前 Gemini Neon 周余 `>=30%` 且 5h `>=10%`、或重置前 `<={p['before_reset_hours']}h` 且周余 `>={p['before_reset_min_weekly']}%` 时第三层自动优先吃满 AGY Helium（`{p['l3_helium_model']}`），且 `redirect_dsh_to_helium=true` 时会拦截未加 `--strict-choice` 的 `--choice dsh` 重定向至 `helium`；机械只读活与双枯竭兜底走 `--choice free`（`{p['l3_free_agent']} / {p['l3_free_model']}`），`group/lite` 已永久退役；常规通道 `{p['l3_primary_agent']} / {p['l3_primary_model']}` 默认 `{p['l3_primary_effort']}`；单工人精简步数防长上下文滚雪球）；**严禁绕开 `dispatch_execution.py` 裸起高耗第三层工人**；仅老大明确授权“用 Neon/Sol 自己干”时，才用 `--choice self-neon|self-sol --owner-approved` 开第三层 `[工作者]`。
    - **完成后必须回传第一层主聊天（铁律，两道硬保险）**：**严禁只在 `0.🧭主控` 聊天窗口里输出完事而不回传第一层**（那样第一层主聊天永远收不到结论、老大也看不到回报，等于断链）；若本任务派了第三层 `[工作者]`，必须等全部工作者 `worker_done` 验收汇总后**一次性**回传，半截派发中不要提前静默结案；回传优先用原消息自带的 `[Reply: orca orchestration reply --id <msg_id> ...]` 句柄执行 `orca orchestration reply --id <msg_id> --body-file <精炼结论文件>` 原路唤醒第一层，若没有句柄（新建聊天、切模型重发，或 reply 因 Home 换卷报 `terminal_not_found`）则执行 `orca orchestration send --to bot:<BotName> --type handoff --subject '0.🧭主控结论：<任务简题>' --body-file <精炼结论文件>` 主动推回该 Bot 当前最新第一层主聊天；回传保持精炼、结论先行，需老大拍板的选项一并标明，交由第一层回复老大并挂右侧 `Needs you` 卡片。
 
 3. **第三层（`[工作者]` · `orca orchestration worker-start`）**：
    - 全部具体执行、授权贵模型自干、双/三方会审（`dispatch_review.py`）和 `pjdsh`/`pjpi`（`dispatch_worker.py`）一律以自动关闭归档的 `[工作者]` 运行，严禁裸跑 `orca agent launch` 在侧边栏堆永久聊天。
-   - **⛔ 主人铁律（Win 事项 433）**：**凡会耗 Token 的增强功能（`@verifier` 盲审 `dispatch_review.py --reviewer dsh|lite`、`--effort xhigh` 等）默认绝不自动触发** —— 只能由主人明确手动点名，或在改线上配置 / 核心代码 / 复杂脚本等高危交付时由上层建议主人触发；省流 `conserve` 档只在新建/换卷定档时把 `high` 降 `medium`，热聊中途绝不横跳；急刹车转向 `dispatch_branch.py --steer` 只对第二层 `0.🧭主控` 生效（实测 `--interrupt` 对 `dsh` 工人无效）；0-Token `@monitor` 看门狗（`worker_monitor`：`waitingOnHuman` 立刻告警 + 无活动 `>= 25m` 停滞告警）常开。
+   - **⛔ 主人铁律（Win 事项 433）**：**凡会耗 Token 的增强功能（`@verifier` 盲审 `dispatch_review.py --reviewer dsh|free`、`--effort xhigh` 等）默认绝不自动触发** —— 只能由主人明确手动点名，或在改线上配置 / 核心代码 / 复杂脚本等高危交付时由上层建议主人触发；省流 `conserve` 档只在新建/换卷定档时把 `high` 降 `medium`，热聊中途绝不横跳；急刹车转向 `dispatch_branch.py --steer` 只对第二层 `0.🧭主控` 生效（实测 `--interrupt` 对 `dsh` 工人无效）；0-Token `@monitor` 看门狗（`worker_monitor`：`waitingOnHuman` 立刻告警 + 无活动 `>= 25m` 停滞告警）常开。
 """
 
 
-def strip_top_guard(text: str, bot_name: str | None = None) -> str:
+def strip_top_guard(text: str, bot_name: str | None = None, config: dict[str, Any] | None = None) -> str:
     """Remove a previously injected ⛔ hard-ban block, never touching the Bot's own SOUL prose.
 
     Exact block match comes first: the legacy `(?=^## )` regex also swallowed any body text sitting
     between the block and the next heading, so re-running the installer could delete a SOUL's own prose.
     """
     if bot_name:
-        block = build_top_guard(bot_name).strip()
+        block = build_top_guard(bot_name, config).strip()
         if block and block in text:
             if f"{block}\n\n" in text:
                 return text.replace(f"{block}\n\n", "", 1)
@@ -123,16 +199,16 @@ def strip_top_guard(text: str, bot_name: str | None = None) -> str:
     return re.sub(rf"(?ms)\n*^{re.escape(TOP_GUARD_MARKER)}\n.*?(?=^## |\Z)", "\n\n", text)
 
 
-def update_policy_section(path: Path, bot_name: str, *, write: bool = True) -> bool:
+def update_policy_section(path: Path, bot_name: str, *, write: bool = True, config: dict[str, Any] | None = None) -> bool:
     if not path.exists():
         return False
     text = path.read_text(encoding="utf-8")
-    top_block = build_top_guard(bot_name).strip()
-    policy_block = build_policy(bot_name).strip() + "\n\n"
+    top_block = build_top_guard(bot_name, config).strip()
+    policy_block = build_policy(bot_name, config).strip() + "\n\n"
     updated = text
 
     # 1. Remove any existing top guard so we can place it cleanly right after the `# Title` line.
-    updated = strip_top_guard(updated, bot_name)
+    updated = strip_top_guard(updated, bot_name, config)
 
     # Insert top guard immediately after first `# ...` heading (or at file top if none).
     m_title = re.match(r"^(# [^\r\n]*\r?\n)", updated)
@@ -240,7 +316,8 @@ def main(argv: list[str] | None = None) -> int:
     render_root = Path(args.render_root)
     skill_text = render_quota_router_dir(SOURCE_SKILL.read_text(encoding="utf-8"), render_root)
     supervisor_text = render_quota_router_dir(SOURCE_SUPERVISOR_SKILL.read_text(encoding="utf-8"), render_root)
-    exempt_bots = load_exempt_bots()
+    config = load_config_safe()
+    exempt_bots = load_exempt_bots(config)
     synced: list[str] = []
     changed: list[str] = []
     bot_id_to_name: dict[str, str] = {}
@@ -288,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
                 if not dry_run:
                     skill_dir.mkdir(parents=True, exist_ok=True)
                     target.write_text(skill_text, encoding="utf-8", newline="\n")
-        if update_policy_section(bot_dir / "SOUL.md", name, write=not dry_run):
+        if update_policy_section(bot_dir / "SOUL.md", name, write=not dry_run, config=config):
             changed.append(str(bot_dir / "SOUL.md"))
         synced.append(name)
 

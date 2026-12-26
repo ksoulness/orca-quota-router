@@ -369,6 +369,60 @@ class SwitchChatAndV3Tests(unittest.TestCase):
         self.assertEqual(m_upd.call_args.args[0], "双平台-9996")
         self.assertEqual(m_upd.call_args.kwargs["remove_old_key"], "Poly-9996")
 
+    def test_normalize_model_for_agent_handles_dsh_and_codex_hosts(self):
+        self.assertEqual(
+            switch_chat.normalize_model_for_agent("dsh", "nas/group/deepseek-v4-1-flash"),
+            '["magpie","nas/group/deepseek-v4-1-flash"]',
+        )
+        self.assertEqual(
+            switch_chat.normalize_model_for_agent("dsh", "nas-magpie/group/free"),
+            '["magpie","nas-magpie/group/free"]',
+        )
+        self.assertEqual(
+            switch_chat.normalize_model_for_agent("codex", "nas-magpie/group/deepseek-v4-1-flash"),
+            "nas-magpie/group/deepseek-v4-1-flash",
+        )
+        self.assertEqual(
+            switch_chat.normalize_model_for_agent("codex", "gpt-6.2-sol"),
+            "gpt-6.2-sol",
+        )
+
+    def test_resolve_preset_lite_alias_and_codex_only_config(self):
+        js_cfg = {
+            "diy": {
+                "layers": {
+                    "analysis": {
+                        "choices": {
+                            "sol": {"agent": "codex", "model": "gpt-6.2-sol", "effort": "medium"},
+                            "neon": {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high"},
+                        }
+                    },
+                    "execution": {
+                        "choices": {
+                            "dsh": {"agent": "codex", "model": "nas-magpie/group/deepseek-v4-1-flash", "effort": "default"},
+                            "free": {"agent": "codex", "model": "nas-magpie/group/free", "effort": "default"},
+                            "helium": {"agent": "antigravity", "model": "gemini-helium", "effort": "medium"},
+                        }
+                    },
+                }
+            }
+        }
+        lite = switch_chat.resolve_preset("lite", js_cfg)
+        self.assertTrue(lite["ok"])
+        self.assertEqual(lite["preset"], "free")
+        self.assertEqual(lite["deprecated_alias"], "lite->free")
+        self.assertEqual(lite["agent"], "codex")
+        self.assertEqual(lite["model"], "nas-magpie/group/free")
+        self.assertEqual(lite["effort"], "low")
+
+        dsh_res = switch_chat.resolve_preset("dsh", js_cfg)
+        self.assertEqual(dsh_res["agent"], "codex")
+        self.assertEqual(dsh_res["model"], "nas-magpie/group/deepseek-v4-1-flash")
+        self.assertEqual(dsh_res["effort"], "low")
+
+        sol_res = switch_chat.resolve_preset("sol", js_cfg)
+        self.assertEqual(sol_res["model"], "gpt-6.2-sol")
+
 
 if __name__ == "__main__":
     unittest.main()

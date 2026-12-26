@@ -39,6 +39,7 @@ from quota_router import (  # noqa: E402
     resolve_orca_bin,
     summarize_wb2api_overview,
     utc_now_iso,
+    sol_plan_allowed,
     validate_entry,
 )
 import reset_signals as reset_signal_engine  # noqa: E402
@@ -388,7 +389,7 @@ def build_weekly_snapshot(entries: list[dict[str, Any]], config: dict[str, Any])
         if e.get("provider") == sol_provider
         and e.get("window") == "weekly"
         and e.get("remaining_percent") is not None
-        and str(e.get("plan") or "").lower() == "pro"
+        and sol_plan_allowed(e.get("plan"), config)
     ]
     if sol_rows:
         best = max(sol_rows, key=lambda e: float(e["remaining_percent"]))
@@ -531,10 +532,19 @@ def collect(
                 }
             except Exception as exc:  # noqa: BLE001
                 return None, {"name": "magpie.quota", "ok": False, "mode": "fixture", "error": type(exc).__name__}
+        sol_cfg = config["sol"]
+        local_command = sol_cfg.get("local_command")
+        if isinstance(local_command, list) and local_command:
+            argv = [str(x) for x in local_command]
+            data, st = _run_json(argv, timeout)
+            return data, {
+                "name": "magpie.quota",
+                "command": " ".join(argv),
+                **st,
+            }
         ssh = _first_existing(shutil.which("ssh"), SSH_FALLBACK)
         if not ssh:
             return None, {"name": "magpie.quota", "ok": False, "error": "ssh_cli_not_found"}
-        sol_cfg = config["sol"]
         argv = [
             *build_ssh_common_argv(ssh, int(sol_cfg.get("ssh_connect_timeout_seconds", 8))),
             str(sol_cfg["ssh_host"]),

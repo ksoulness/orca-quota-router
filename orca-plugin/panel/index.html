@@ -274,7 +274,7 @@
         <button id="btnSwitchSelGemini" class="small">勾选切 Gemini</button>
         <button id="btnSwitchSelGpt" class="secondary small">勾选切 GPT</button>
         <button id="btnSwitchSelFree" class="secondary small">勾选切 Free(免)</button>
-        <button id="btnSwitchSelDsh" class="secondary small">勾选切 DSH</button>
+        <button id="btnSwitchSelDsh" class="secondary small">勾选切 Flash/DSH</button>
         <button id="btnAllGptToGemini" class="secondary small">全换 GPT→Gemini</button>
         <button id="btnAllGeminiToGpt" class="secondary small">全换 Gemini→GPT</button>
       </div>
@@ -386,7 +386,7 @@
               </select>
               <label style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; cursor:pointer; color:inherit;">
                 <input id="execRedirectHelium" type="checkbox" style="width:auto; margin:0;" />
-                拦截全服 --choice dsh → AGY Helium
+                拦截常规通道 --choice dsh → AGY Helium
               </label>
               <span id="execEffectiveBadge" class="badge ok">当前生效：—</span>
             </div>
@@ -414,7 +414,7 @@
         if (family === 'gemini') return { text: 'Gemini', cls: 'cyan' }
         if (family === 'lite') return { text: 'Lite(免)', cls: 'ok' }
         if (family === 'free') return { text: 'Free(免)', cls: 'ok' }
-        if (family === 'dsh') return { text: 'DSH', cls: 'cyan' }
+        if (family === 'dsh') return { text: 'Flash/DSH', cls: 'cyan' }
         if (family === 'claude') return { text: 'Claude', cls: '' }
         return { text: '其他', cls: '' }
       }
@@ -552,7 +552,7 @@
         $('modelScanTime').textContent = formatLocalTime(mc.scanned_at)
         const liteCount = counts.lite || 0
         $('modelScanSummary').textContent =
-          `共 ${counts.total_bots || 0} Bot / ${counts.total_live_chats || 0} 在线聊 · GPT ${counts.gpt || 0} · Gemini ${counts.gemini || 0}${liteCount > 0 ? ` · Lite(停用) ${liteCount}` : ''} · Free(免) ${counts.free || 0} · DSH ${counts.dsh || 0} · Claude ${counts.claude || 0}`
+          `共 ${counts.total_bots || 0} Bot / ${counts.total_live_chats || 0} 在线聊 · GPT ${counts.gpt || 0} · Gemini ${counts.gemini || 0}${liteCount > 0 ? ` · Lite(停用) ${liteCount}` : ''} · Free(免) ${counts.free || 0} · Flash/DSH ${counts.dsh || 0} · Claude ${counts.claude || 0}`
 
         // Prune selected IDs that are no longer live or became busy.
         const liveIdleIds = new Set(mc.chats.filter((c) => !c.busy).map((c) => c.session_id))
@@ -565,7 +565,7 @@
           { id: 'gemini', label: `Gemini (${counts.gemini || 0})` },
           ...(liteCount > 0 ? [{ id: 'lite', label: `Lite停用 (${liteCount})` }] : []),
           { id: 'free', label: `Free免 (${counts.free || 0})` },
-          { id: 'dsh', label: `DSH (${counts.dsh || 0})` },
+          { id: 'dsh', label: `Flash/DSH (${counts.dsh || 0})` },
           { id: 'claude', label: `Claude (${counts.claude || 0})` },
           { id: 'other', label: `其他 (${counts.other || 0})` },
           { id: 'all', label: `全部 (${counts.total_live_chats || 0})` }
@@ -585,7 +585,7 @@
         $('btnSwitchSelGemini').textContent = selCount > 0 ? `勾选切 Gemini (${selCount})` : '勾选切 Gemini'
         $('btnSwitchSelGpt').textContent = selCount > 0 ? `勾选切 GPT (${selCount})` : '勾选切 GPT'
         $('btnSwitchSelFree').textContent = selCount > 0 ? `勾选切 Free(免) (${selCount})` : '勾选切 Free(免)'
-        $('btnSwitchSelDsh').textContent = selCount > 0 ? `勾选切 DSH (${selCount})` : '勾选切 DSH'
+        $('btnSwitchSelDsh').textContent = selCount > 0 ? `勾选切 Flash/DSH (${selCount})` : '勾选切 Flash/DSH'
         $('btnAllGptToGemini').textContent = `全换 GPT→Gemini (${counts.gpt_idle || 0})`
         $('btnAllGeminiToGpt').textContent = `全换 Gemini→GPT (${counts.gemini_idle || 0})`
 
@@ -727,33 +727,80 @@
         return `${e.model} · ${e.window}`
       }
 
-      function computeEffectiveExecChoice(cfg, quota) {
+      function computeEffectiveExecMeta(cfg, quota) {
         const execCfg = cfg?.diy?.layers?.execution || {}
         const choices = execCfg.choices || {}
         const defaultChoice = execCfg.default_choice || 'auto'
         const execRouting = cfg?.execution_routing || {}
         const redirect = execRouting.redirect_dsh_to_helium === true
-        if (defaultChoice === 'helium' || redirect) return 'helium'
-        if (defaultChoice === 'auto') {
-          const decision = quota?.routing?.decision || {}
-          const neonWeeklyMin = Number(execRouting.prefer_helium_when_neon_weekly_min_percent ?? 30)
-          const neon5hMin = Number(execRouting.prefer_helium_when_neon_5h_min_percent ?? 10)
-          const neonDb = quota?.routing?.dynamic_budget?.['gemini-neon']
-          const neonWeekly = neonDb?.remaining_percent ?? decision?.weekly_remaining_percent
-          const neon5h = decision?.short_window?.window === '5h' ? decision.short_window.remaining_percent : null
-          const neonEligible = decision.provider === 'gemini-neon'
-          const weeklyOk = neonWeekly == null || Number(neonWeekly) >= neonWeeklyMin
-          const h5Ok = neon5h == null || Number(neon5h) >= neon5hMin
-          return (neonEligible && weeklyOk && h5Ok) ? 'helium' : 'dsh'
+        const decision = quota?.routing?.decision || {}
+        const neonWeeklyMin = Number(execRouting.prefer_helium_when_neon_weekly_min_percent ?? 30)
+        const neon5hMin = Number(execRouting.prefer_helium_when_neon_5h_min_percent ?? 10)
+        const beforeResetHours = Number(execRouting.prefer_helium_before_reset_hours ?? 48)
+        const beforeResetMinWeekly = Number(execRouting.prefer_helium_before_reset_min_weekly_percent ?? 15)
+        const neonDb = quota?.routing?.dynamic_budget?.['gemini-neon']
+        const neonWeekly = neonDb?.remaining_percent ?? decision?.weekly_remaining_percent
+        const neonHours = neonDb?.hours_to_reset ?? null
+        const neon5h = decision?.short_window?.window === '5h' ? decision.short_window.remaining_percent : null
+        const neonEligible = decision.provider === 'gemini-neon'
+        const h5Ok = neon5h == null || Number(neon5h) >= neon5hMin
+        const weeklyOk = neonWeekly == null || Number(neonWeekly) >= neonWeeklyMin
+        const regularAbundant = neonEligible && weeklyOk && h5Ok
+        const beforeResetWindow = (
+          neonEligible
+          && neonHours != null
+          && Number(neonHours) <= beforeResetHours
+          && neonWeekly != null
+          && Number(neonWeekly) >= beforeResetMinWeekly
+          && h5Ok
+        )
+        const reasonTag = beforeResetWindow
+          ? `距重置 ${Number(neonHours).toFixed(1)}h · 重置前自动冲刺`
+          : (regularAbundant && neonWeekly != null ? `周余 ${Number(neonWeekly).toFixed(1)}% · 充裕` : '')
+
+        if (defaultChoice === 'helium' || redirect) {
+          return { choice: 'helium', reasonTag, beforeResetWindow, regularAbundant }
         }
-        return choices[defaultChoice] ? defaultChoice : 'dsh'
+        if (defaultChoice === 'auto') {
+          if (beforeResetWindow || regularAbundant) {
+            return { choice: 'helium', reasonTag, beforeResetWindow, regularAbundant }
+          }
+          return { choice: 'dsh', reasonTag: '', beforeResetWindow: false, regularAbundant: false }
+        }
+        return {
+          choice: choices[defaultChoice] ? defaultChoice : 'dsh',
+          reasonTag: '',
+          beforeResetWindow: false,
+          regularAbundant: false
+        }
       }
 
-      function effectiveExecBadgeLabel(choice) {
-        if (choice === 'helium') return { text: '当前生效：AGY Helium', cls: 'badge ok' }
+      function computeEffectiveExecChoice(cfg, quota) {
+        return computeEffectiveExecMeta(cfg, quota).choice
+      }
+
+      function syncExecChoiceLabels(cfg) {
+        const choices = cfg?.diy?.layers?.execution?.choices || {}
+        for (const opt of $('execChoice').options) {
+          const item = choices[opt.value]
+          if (!item) continue
+          opt.textContent = item.display || `${item.agent || opt.value} · ${item.model || ''}`.trim()
+        }
+      }
+
+      function effectiveExecBadgeLabel(choice, cfg, meta) {
+        const choices = cfg?.diy?.layers?.execution?.choices || {}
+        if (choice === 'helium') {
+          const suffix = meta?.reasonTag ? `（${meta.reasonTag}）` : ''
+          return { text: `当前生效：AGY Helium${suffix}`, cls: 'badge ok' }
+        }
         if (choice === 'lite') return { text: '当前生效：Lite 免费池', cls: 'badge ok' }
-        if (choice === 'free') return { text: '当前生效：Free 轮询池', cls: 'badge ok' }
-        return { text: '当前生效：DSH DeepSeek', cls: 'badge cyan' }
+        if (choice === 'free') {
+          const disp = choices.free?.display || 'Free 轮询池'
+          return { text: `当前生效：${disp}`, cls: 'badge ok' }
+        }
+        const disp = choices.dsh?.display || 'Flash/DSH'
+        return { text: `当前生效：${disp}`, cls: 'badge cyan' }
       }
 
       function renderExecFields(choice) {
@@ -995,11 +1042,13 @@
           list.appendChild(div)
         }
 
-        // 兜底 2（常驻）：wb2api 行不看 gpt-sol、不看是否 error —— 只要配置启用或历史存在就渲染；
-        // ok 显积分、error 显「不可用 + 上次读数」、未加载显「待刷新」。
+        // 兜底 2（常驻）：wb2api 仅在配置启用时渲染，未启用（如 codex-only 宿主）不占版面。
         const lastWb2api = quota?.last_known?.wb2api || null
         const wbSummary = quota?.wb2api || null
-        const wbEnabled = wbSummary ? wbSummary.enabled !== false : (state?.config?.wb2api?.enabled === true || Boolean(lastWb2api))
+        const wbCfgEnabled = state?.config?.wb2api?.enabled
+        const wbEnabled = wbCfgEnabled === false
+          ? false
+          : (wbSummary ? wbSummary.enabled !== false : (wbCfgEnabled === true || Boolean(lastWb2api)))
         if (!wb2apiShown && wbEnabled) {
           renderWb2apiRow(list, wbSummary, lastWb2api)
           wb2apiShown = true
@@ -1008,6 +1057,7 @@
         // Config DIY fields
         const cfg = state?.config
         if (cfg) {
+          syncExecChoiceLabels(cfg)
           const qf = cfg.diy?.quota_fields || {}
           if (qf.neon_20x_weekly_min_remaining_percent != null) $('mainQuota').value = qf.neon_20x_weekly_min_remaining_percent
           if (qf.gpt_pro_weekly_min_remaining_percent != null) $('solQuota').value = qf.gpt_pro_weekly_min_remaining_percent
@@ -1023,7 +1073,8 @@
           $('solAgent').value = s.agent || 'codex'
           $('solModel').value = s.model || 'nas/group/gpt-6-2-sol'
           $('solEffort').value = s.effort || 'medium'
-          const effectiveExec = computeEffectiveExecChoice(cfg, quota)
+          const execMeta = computeEffectiveExecMeta(cfg, quota)
+          const effectiveExec = execMeta.choice
           if (!execChoiceTouched && $('execChoice').querySelector(`option[value="${effectiveExec}"]`)) {
             $('execChoice').value = effectiveExec
           }
@@ -1035,7 +1086,7 @@
             }
             $('execRedirectHelium').checked = cfg.execution_routing?.redirect_dsh_to_helium === true
           }
-          const badgeInfo = effectiveExecBadgeLabel(effectiveExec)
+          const badgeInfo = effectiveExecBadgeLabel(effectiveExec, cfg, execMeta)
           const badgeEl = $('execEffectiveBadge')
           badgeEl.textContent = badgeInfo.text
           badgeEl.className = badgeInfo.cls

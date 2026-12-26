@@ -269,9 +269,11 @@
     "redirect_dsh_to_helium": false,
     "prefer_helium_when_neon_weekly_min_percent": 30.0,
     "prefer_helium_when_neon_5h_min_percent": 10.0,
+    "prefer_helium_before_reset_hours": 48.0,
+    "prefer_helium_before_reset_min_weekly_percent": 15.0,
     "prefer_helium_when_wb2api_below_percent": 30.0,
     "snapshot_cache_max_age_minutes": 20,
-    "note": "第三层 --choice auto 智能分流：low 与双枯竭兜底一律走免费 free 组（group/lite 已永久退役）；medium/high 在 Gemini Neon 周余>=30% 且 5h>=10% 时优先分流 AGY helium（省 wb2api 积分）；redirect_dsh_to_helium=true 时拦截全服未加 --strict-choice 的 --choice dsh 重定向至 helium。"
+    "note": "第三层 --choice auto 智能分流：low 与双枯竭兜底一律走免费 free 组（group/lite 已永久退役）；medium/high 在 Gemini Neon 常规充裕（周余>=30% 且 5h>=10%）或重置前自然冲刺窗口（距重置<=48h 且周余>=15% 且 5h>=10%）时优先分流 AGY helium（吃满额度、省积分）；redirect_dsh_to_helium=true 时拦截全服未加 --strict-choice 的 --choice dsh 重定向至 helium。"
   },
   "automation_rollover": {
     "warn_messages": 80,

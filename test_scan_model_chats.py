@@ -17,6 +17,13 @@ class ScanModelChatsTests(unittest.TestCase):
         self.assertEqual(scan_model_chats.classify_family("dsh", "nas/group/deepseek-v4-1-flash"), "dsh")
         self.assertEqual(scan_model_chats.classify_family("dsh", "qwen3-coder"), "other")
 
+    def test_classify_family_codex_only_js_host_models(self):
+        self.assertEqual(scan_model_chats.classify_family("codex", "nas-magpie/group/deepseek-v4-1-flash"), "dsh")
+        self.assertEqual(scan_model_chats.classify_family("codex", "nas-magpie/group/free"), "free")
+        self.assertEqual(scan_model_chats.classify_family("codex", "gpt-6.2-sol"), "gpt")
+        self.assertEqual(scan_model_chats.classify_family("antigravity", "gemini-4-neon"), "gemini")
+        self.assertEqual(scan_model_chats.classify_family("antigravity", "gemini-helium"), "gemini")
+
     def test_scan_includes_hub_and_router_and_maps_automations(self):
         fake_bots = [
             {"id": "b1", "name": "Hub"},

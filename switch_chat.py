@@ -14,7 +14,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
+from dispatch_execution import normalize_effort_for_agent
+from quota_router import CONFIG_PATH, load_config, resolve_orca_bin, sol_plan_allowed
 
 HERE = Path(__file__).resolve().parent
 COLLECTOR = HERE / "collect_quota.py"
@@ -223,7 +224,7 @@ def resolve_preset(
             resolved["route"] = decision
             resolved["reason"] = "auto_selected_neon"
             return resolved
-        if provider == "gpt-sol" and decision.get("plan") == "pro":
+        if provider == "gpt-sol" and sol_plan_allowed(decision.get("plan"), config):
             resolved = resolve_preset("sol", config, snapshot=snap)
             resolved["route"] = decision
             resolved["reason"] = "auto_selected_sol"
@@ -241,17 +242,25 @@ def resolve_preset(
             "neon": ("antigravity", "gemini-4-neon", "high"),
             "sol": ("codex", "nas/group/gpt-6-2-sol", "medium"),
         }[name]
+        agent = choice.get("agent", defaults[0])
+        model = choice.get("model", defaults[1])
+        effort = normalize_effort_for_agent(agent, choice.get("effort", defaults[2]), defaults[2])
         return {
             "ok": True,
             "preset": name,
-            "agent": choice.get("agent", defaults[0]),
-            "model": choice.get("model", defaults[1]),
-            "effort": choice.get("effort", defaults[2]),
+            "agent": agent,
+            "model": model,
+            "effort": effort,
             "reason": f"preset_{name}",
         }
 
     if name in ("dsh", "lite", "free", "helium"):
-        if name == "helium":
+        deprecated_alias: str | None = None
+        effective_name = name
+        if name == "lite":
+            effective_name = "free"
+            deprecated_alias = "lite->free"
+        if effective_name == "helium":
             snap = snapshot if snapshot is not None else run_collector()
             decision = snap.get("routing", {}).get("decision", {})
             if decision.get("provider") != "gemini-neon":
@@ -261,21 +270,29 @@ def resolve_preset(
                     "route": decision,
                     "reason": "helium_requires_neon_eligible_agy_quota",
                 }
-        choice = layers.get("execution", {}).get("choices", {}).get(name, {})
+        exec_choices = layers.get("execution", {}).get("choices", {})
+        choice = exec_choices.get(effective_name, {})
+        if not choice and effective_name == "free":
+            choice = exec_choices.get("lite", {})
         defaults = {
-            "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "high"),
-            "lite": ("dsh", "nas/group/lite", "high"),
+            "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "low"),
             "free": ("dsh", "nas/group/free", "default"),
             "helium": ("antigravity", "gemini-helium", "medium"),
-        }[name]
-        return {
+        }[effective_name]
+        agent = choice.get("agent", defaults[0])
+        model = choice.get("model", defaults[1])
+        effort = normalize_effort_for_agent(agent, choice.get("effort", defaults[2]), defaults[2])
+        out: dict[str, Any] = {
             "ok": True,
-            "preset": name,
-            "agent": choice.get("agent", defaults[0]),
-            "model": choice.get("model", defaults[1]),
-            "effort": choice.get("effort", defaults[2]),
-            "reason": f"preset_{name}",
+            "preset": effective_name,
+            "agent": agent,
+            "model": model,
+            "effort": effort,
+            "reason": f"preset_{effective_name}",
         }
+        if deprecated_alias:
+            out["deprecated_alias"] = deprecated_alias
+        return out
 
     if name in ("carbon", "astra", "opus"):
         reviewers = (
@@ -357,14 +374,20 @@ def inspect_chat(
 
 
 def normalize_cli_model_id(target_agent: str | None, target_model: str) -> str:
-    """Convert shorthand `nas/group/...` into `["magpie","nas/group/..."]` for `dsh` chat model RPC."""
+    """Convert shorthand gateway model IDs (`nas/group/...` or `nas-magpie/group/...`) for `dsh` chat model RPC.
+
+    For `codex` (and other agents), model IDs are passed through verbatim.
+    """
     m = (target_model or "").strip()
     a = (target_agent or "").strip().lower()
     if a == "dsh" and m and not m.startswith("["):
-        if m.startswith("nas/group/gpt-") or m.startswith("codex/"):
+        if m.startswith("nas/group/gpt-") or m.startswith("nas-magpie/group/gpt-") or m.startswith("codex/"):
             return json.dumps(["magpie-responses", m], separators=(",", ":"))
         return json.dumps(["magpie", m], separators=(",", ":"))
     return m
+
+
+normalize_model_for_agent = normalize_cli_model_id
 
 
 def switch_chat(
@@ -587,13 +610,18 @@ def main() -> int:
             return 0
         target_agent = args.agent or resolved["agent"]
         target_model = args.model or resolved["model"]
-        target_effort = args.effort or resolved["effort"]
+        raw_effort = args.effort or resolved["effort"]
+        target_effort = normalize_effort_for_agent(target_agent, raw_effort, resolved["effort"])
     else:
         if not args.model:
             parser.error("必须指定 --to <预设> 或显式指定 --model")
         target_agent = args.agent or ""
         target_model = args.model
-        target_effort = args.effort
+        target_effort = (
+            normalize_effort_for_agent(target_agent, args.effort, args.effort)
+            if args.effort and target_agent
+            else args.effort
+        )
 
     result = switch_chat(
         args.session,

@@ -19,7 +19,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
-from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
+from quota_router import CONFIG_PATH, load_config, resolve_orca_bin, sol_plan_allowed
 import collect_quota
 import manage_queues
 import reset_signals as reset_signal_engine
@@ -313,7 +313,7 @@ def gpt_sol_available(quota: dict[str, Any], config: dict[str, Any]) -> bool:
         (
             e
             for e in entries
-            if e.get("provider") == "gpt-sol" and e.get("window") == "weekly" and e.get("plan") == "pro"
+            if e.get("provider") == "gpt-sol" and e.get("window") == "weekly" and sol_plan_allowed(e.get("plan"), config)
         ),
         None,
     )
@@ -323,7 +323,7 @@ def gpt_sol_available(quota: dict[str, Any], config: dict[str, Any]) -> bool:
             for e in entries
             if e.get("provider") == "gpt-sol"
             and e.get("window") == "5h"
-            and e.get("plan") == "pro"
+            and sol_plan_allowed(e.get("plan"), config)
             and e.get("status") == "ok"
         ),
         None,
@@ -378,6 +378,7 @@ def classify_patrol(
     sprint_family = PRESET_FAMILY.get(sprint_preset or "")
 
     by_sid = {c["session_id"]: c for c in (model_chats.get("chats") or [])}
+    exempt_switch_sids = {str(x) for x in ((config.get("chat_switch") or {}).get("exempt_sessions") or [])}
     auto_switchable: list[dict[str, Any]] = []
     auto_retryable: list[dict[str, Any]] = []
     skipped_soon_automation_retry: list[dict[str, Any]] = []
@@ -403,6 +404,8 @@ def classify_patrol(
     for issue in supervise.get("issues") or []:
         kind = str(issue.get("kind") or "")
         sid = str(issue.get("chat_id") or issue.get("session_id") or "").strip()
+        if sid in exempt_switch_sids:
+            continue
         bot = str(issue.get("bot") or issue.get("workspace") or "")
         title = str(issue.get("title") or sid[:8])
         if kind != "model_or_quota_failure" or not sid:
@@ -617,8 +620,8 @@ def classify_patrol(
     entries = quota.get("entries") or []
     neon_weekly = next((e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "weekly"), None)
     neon_5h = next((e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "5h" and e.get("status") == "ok"), None)
-    gpt_weekly = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "weekly" and e.get("plan") == "pro"), None)
-    gpt_5h = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "5h" and e.get("plan") == "pro" and e.get("status") == "ok"), None)
+    gpt_weekly = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "weekly" and sol_plan_allowed(e.get("plan"), config)), None)
+    gpt_5h = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "5h" and sol_plan_allowed(e.get("plan"), config) and e.get("status") == "ok"), None)
     qf = (config.get("diy") or {}).get("quota_fields") or {}
     rp = config.get("routing_policy") or {}
     neon_min = float(qf.get("neon_20x_weekly_min_remaining_percent", 10.0))
@@ -648,6 +651,8 @@ def classify_patrol(
 
     for c in model_chats.get("chats") or []:
         sid = c["session_id"]
+        if sid in exempt_switch_sids:
+            continue
         if sid in seen_sids or in_cooldown(state, sid, ref):
             continue
         if c["bot"] == "Router":
@@ -856,6 +861,41 @@ def classify_patrol(
         })
         needs_owner_items = others
 
+    # 群会话（bot-group-*）巡查口径（主人 2026-12-25 拍板）：
+    #   - 同 agent -> 走 sidecar setOption 改模型（switch_chat 同 agent 分支只跑 `chat model`，不发消息）-> 仍可 auto_switchable
+    #   - 跨 agent -> Orca 拒绝对 bot-group-* 走单聊 send 发 handoff -> 不重试，直接挂 Needs you
+    kept_switchable: list[dict[str, Any]] = []
+    for item in auto_switchable:
+        sid = str(item.get("session_id") or "")
+        if not sid.startswith("bot-group-"):
+            kept_switchable.append(item)
+            continue
+        cur_agent = str((by_sid.get(sid) or {}).get("agent") or "").lower()
+        try:
+            tgt = switch_chat.resolve_preset(str(item.get("to_preset") or ""), config) or {}
+            target_agent = str(tgt.get("agent") or "").lower()
+        except Exception:
+            target_agent = ""
+        if cur_agent and target_agent and cur_agent == target_agent:
+            item["group_same_agent_sidecar"] = True
+            kept_switchable.append(item)
+            continue
+        needs_owner_items.append({
+            "category": "group_session_cross_agent_needs_owner",
+            "bot": item.get("bot"),
+            "session_id": sid,
+            "title": item.get("title"),
+            "model": item.get("from_model"),
+            "to_preset": item.get("to_preset"),
+            "reason": (
+                f"群会话（bot-group-*）需跨 agent 切换（{cur_agent or '未知'} -> "
+                f"{item.get('to_preset')}/{target_agent or '?'}），Orca 不允许经单聊通道发 handoff"
+                "（要求走群会话通道）。按主人 2026-12-25 口径：同 agent 才用 sidecar 改模型，"
+                "跨 agent 不重试、直接挂 Needs you。"
+            ),
+        })
+    auto_switchable = kept_switchable
+
     has_action = bool(
         auto_switchable or auto_retryable or auto_clearable_queues or auto_resend_queue or needs_owner_items
     )
@@ -895,8 +935,8 @@ def _scan_runs_in_new_automations(quota: dict[str, Any], config: dict[str, Any])
 
     neon_w = next((e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "weekly"), None)
     neon_5h = next((e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "5h" and e.get("status") == "ok"), None)
-    gpt_w = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "weekly" and e.get("plan") == "pro"), None)
-    gpt_5h = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "5h" and e.get("plan") == "pro" and e.get("status") == "ok"), None)
+    gpt_w = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "weekly" and sol_plan_allowed(e.get("plan"), config)), None)
+    gpt_5h = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "5h" and sol_plan_allowed(e.get("plan"), config) and e.get("status") == "ok"), None)
 
     neon_bad = (
         (neon_w is not None and neon_w.get("remaining_percent") is not None and float(neon_w["remaining_percent"]) <= neon_min)

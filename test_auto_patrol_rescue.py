@@ -1351,5 +1351,103 @@ class WorkerMonitorTests(unittest.TestCase):
         self.assertTrue(findings["should_wake"])
 
 
+class GroupSessionPatrolTests(unittest.TestCase):
+    """群会话（bot-group-*）巡查口径（主人 2026-12-25 拍板）：
+    同 agent -> sidecar 改模型；跨 agent -> 不重试，直接挂 Needs you。"""
+
+    def setUp(self):
+        self.cfg = quota_router.load_config()
+
+    def _quota(self, provider, neon_weekly, gpt_weekly):
+        return {
+            "routing": {"decision": {"status": "ok", "provider": provider}},
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": neon_weekly, "status": "ok"},
+                {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": gpt_weekly, "status": "ok"},
+            ],
+        }
+
+    def test_group_cross_agent_goes_to_needs_owner_not_auto_switch(self):
+        sid = "bot-group-member-aaaa"
+        chat = {"bot": "维护bot", "session_id": sid, "title": "相亲相爱一家人", "family": "dsh",
+                "agent": "codex", "model": "nas-magpie/group/deepseek-v4-1-flash",
+                "model_short": "deepseek-v4-1-flash (low)", "busy": False}
+        issue = {"kind": "model_or_quota_failure", "bot": "维护bot", "chat_id": sid,
+                 "title": "相亲相爱一家人", "snippet": "429 rate limit exceeded"}
+        res = auto_patrol_rescue.classify_patrol(
+            quota=self._quota("gemini-neon", 90.0, 50.0),
+            supervise={"issues": [issue]},
+            model_chats={"chats": [chat]},
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=self.cfg,
+        )
+        self.assertEqual(res["auto_switchable"], [], "群会话跨 agent 绝不自动切换（不重试）")
+        cats = [x["category"] for x in res["needs_owner_items"]]
+        self.assertIn("group_session_cross_agent_needs_owner", cats)
+
+    def test_group_same_agent_switch_stays_auto_switchable(self):
+        sid = "bot-group-member-bbbb"
+        chat = {"bot": "维护bot", "session_id": sid, "title": "相亲相爱一家人", "family": "gemini",
+                "agent": "codex", "model": "gemini-4-neon",
+                "model_short": "gemini-4-neon (high)", "busy": False}
+        res = auto_patrol_rescue.classify_patrol(
+            quota=self._quota("gpt-sol", 5.0, 50.0),
+            supervise={"issues": []},
+            model_chats={"chats": [chat]},
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=self.cfg,
+        )
+        self.assertEqual(len(res["auto_switchable"]), 1)
+        self.assertTrue(res["auto_switchable"][0].get("group_same_agent_sidecar"))
+        self.assertEqual([x for x in res["needs_owner_items"]
+                          if x["category"] == "group_session_cross_agent_needs_owner"], [])
+
+
+class MultiHostPatrolPolicyTests(unittest.TestCase):
+    def test_sol_plan_allowed_respects_plus_disabled_and_opt_in(self):
+        win_cfg = {"routing_policy": {"sol_allowed_plans": ["pro"], "plus_disabled": True}}
+        self.assertTrue(quota_router.sol_plan_allowed("pro", win_cfg))
+        self.assertFalse(quota_router.sol_plan_allowed("plus", win_cfg))
+
+        guarded_cfg = {"routing_policy": {"sol_allowed_plans": ["pro", "plus"], "plus_disabled": True}}
+        self.assertFalse(quota_router.sol_plan_allowed("plus", guarded_cfg))
+
+        js_cfg = {"routing_policy": {"sol_allowed_plans": ["pro", "plus"], "plus_disabled": False}}
+        self.assertTrue(quota_router.sol_plan_allowed("pro", js_cfg))
+        self.assertTrue(quota_router.sol_plan_allowed("plus", js_cfg))
+        self.assertFalse(quota_router.sol_plan_allowed("free", js_cfg))
+
+    def test_chat_switch_exempt_sessions_skips_issue_and_model_chat(self):
+        cfg = json.loads(json.dumps(quota_router.load_config()))
+        cfg.setdefault("chat_switch", {})["exempt_sessions"] = ["exempt-sid-1"]
+        chat = {
+            "bot": "JsBot", "session_id": "exempt-sid-1", "title": "Pinned", "family": "gemini",
+            "agent": "antigravity", "model": "gemini-4-neon", "model_short": "gemini-4-neon (high)", "busy": False,
+        }
+        issue = {
+            "kind": "model_or_quota_failure", "bot": "JsBot", "chat_id": "exempt-sid-1",
+            "title": "Pinned", "snippet": "429 rate limit exceeded",
+        }
+        quota = {
+            "routing": {"decision": {"status": "ok", "provider": "gpt-sol"}},
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 2.0, "status": "ok"},
+                {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 80.0, "status": "ok"},
+            ],
+        }
+        res = auto_patrol_rescue.classify_patrol(
+            quota=quota,
+            supervise={"issues": [issue]},
+            model_chats={"chats": [chat]},
+            failed_queues={"chats": []},
+            state={"rescued": {}},
+            config=cfg,
+        )
+        self.assertEqual(res["auto_switchable"], [])
+        self.assertEqual(res["needs_owner_items"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
