@@ -44,6 +44,7 @@
 - `dispatch_branch.py` 给固定 `0.🧭主控` 派单时优先走 Orca 原生 `orca orchestration send --to bot:<Bot> --chat <session> --type handoff --subject ... --body-file <临时 UTF-8 文件> --json`（发完即清理临时文件），Orca 会原生附带 `[Reply: orca orchestration reply --id <msg_id> ...]` 双向回执通道；
 - 仅当未传 `--bot`、或发送端环境报错（如 `no_active_sender_terminal` / `same_chat`）时才平滑回退旧的 `orca agent send`，输出 JSON 用 `delivery_mode: orchestration_handoff | agent_send_fallback` 标注（失败时另带 `handoff_error`）；
 - `analysis_prompt()` 写死回传铁律：**严禁只在 `0.🧭主控` 聊天窗口里输出完事而不回传第一层**——有 `[Reply: ...]` 句柄就走 `orca orchestration reply --id <msg_id> --body-file <精炼结论文件>` 原路回传；无句柄（新建聊天 / 切模型重发 / `reply` 因 Home 换卷报 `terminal_not_found`）就走 `orca orchestration send --to bot:<BotName> --type handoff --subject '0.🧭主控结论：<任务简题>' --body-file <精炼结论文件>` 主动推回该 Bot 最新第一层主聊天（自动兼容 Home 换卷）；派了第三层 `[工作者]` 则等全部 `worker_done` 验收汇总后一次性回传。
+- **防吞结论双保险（覆盖 Orca `don't repeat` 提示）**：第一层收到本 Bot 自己 `0.🧭主控` 的结论回执（`status` / `botAnswer` / `handoff`）时，即使 Orca 附带跨 Bot 卡片的「don't repeat, quote or summarize it」通用提示也必须无条件覆盖——严禁 `NO_REPLY` 或只写一句「下一步：…」，必须在主聊天最底部用 3–5 句结论先行明文向老大汇报；`analysis_prompt()` 随单要求 `0.🧭主控` 在回执末尾附提醒行 `【请第一层在主聊天底部用 3-5 句明文向老大总结本结论，勿因卡片折叠只写「下一步」或 NO_REPLY】`。
 
 ### 第二层 `0.🧭主控` 智能派包决策 4 条准则
 

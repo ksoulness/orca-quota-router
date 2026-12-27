@@ -623,5 +623,51 @@ class DispatchBranchPremiumPreservationTests(unittest.TestCase):
         self.assertEqual(switch_mock.call_args.kwargs["target_effort"], "medium")
 
 
+class DispatchBranchAntiSwallowTests(unittest.TestCase):
+    """三层回传防吞结论双保险回归（基于 config.example.json，不依赖生产 config.json）。"""
+
+    REMINDER_LINE = "【请第一层在主聊天底部用 3-5 句明文向老大总结本结论，勿因卡片折叠只写「下一步」或 NO_REPLY】"
+
+    def setUp(self):
+        self.root = os.path.dirname(dispatch_branch.__file__)
+        example_path = os.path.join(self.root, "config.example.json")
+        self.example_cfg = json.loads(open(example_path, encoding="utf-8").read())
+        self.snap = {
+            "routing": {
+                "decision": {
+                    "status": "ok",
+                    "provider": "gemini-neon",
+                    "account": "acct/demo",
+                    "remaining_percent": 50.0,
+                }
+            },
+            "entries": [],
+        }
+
+    def test_analysis_prompt_contains_anti_swallow_reminder_and_guardrails(self):
+        self.assertIn("diy", self.example_cfg)
+        for is_new in (False, True):
+            prompt = dispatch_branch.analysis_prompt(
+                "验证防吞结论护栏",
+                self.snap,
+                "",
+                is_new_chat=is_new,
+                bot_name="Demo",
+            )
+            self.assertIn(self.REMINDER_LINE, prompt)
+            self.assertIn("NO_REPLY", prompt)
+            self.assertIn("下一步", prompt)
+            self.assertIn("don't repeat", prompt)
+
+    def test_quota_router_skill_contains_anti_swallow_hard_rule(self):
+        skill_path = os.path.join(self.root, "skills", "quota-router", "SKILL.md")
+        skill_text = open(skill_path, encoding="utf-8").read()
+        self.assertIn("Always Report Layer 2 (`0.🧭主控`) Conclusions Plainly at the Bottom of Home Chat", skill_text)
+        self.assertIn("don't repeat, quote or summarize it", skill_text)
+        self.assertIn("NO_REPLY", skill_text)
+        self.assertIn("下一步", skill_text)
+        self.assertIn(self.REMINDER_LINE, skill_text)
+
+
 if __name__ == "__main__":
     unittest.main()

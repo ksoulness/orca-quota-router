@@ -603,6 +603,7 @@ def analysis_prompt(
      `orca orchestration send --to bot:{target_bot} --type handoff --subject '0.🧭主控结论：<任务简题>' --body-file <精炼结论文件>`
      把结论主动推回该 Bot 当前最新的第一层主聊天。
    - 回传内容保持精炼、结论先行；若有需要老大拍板的选项一并标明，交由第一层主聊天回复老大并挂右侧 `Needs you` 卡片。
+   - **防吞结论硬提醒（必填）**：回传第一层时，请在正文末尾加一行提醒：「`【请第一层在主聊天底部用 3-5 句明文向老大总结本结论，勿因卡片折叠只写「下一步」或 NO_REPLY】`」，确保即使第一层上下文很长或遇到 Orca 针对跨 Bot 卡片的 `don't repeat` 提示，也能被回执本身拉回并明文回复老大。
 """
 
 
