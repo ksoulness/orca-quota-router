@@ -186,7 +186,62 @@ class DispatchReviewLegacyPanelTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(len(calls), 1)
         self.assertEqual(payload["reviewers"][0]["name"], "Opus")
+        self.assertEqual(payload["reviewers"][0]["agent"], "antigravity")
+        self.assertEqual(payload["reviewers"][0]["model"], "claude-opus-5-5")
         self.assertEqual(payload["reviewers"][0]["effort"], "high")
+        self.assertNotIn("opus_backend", payload)
+
+    def test_single_opus_backend_claude(self):
+        rc, payload, calls = self._run(
+            ["--mode", "single", "--reviewer", "opus", "--opus-backend", "claude", "--task", "Claude Opus 复审"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        cmd = calls[0]
+        self.assertEqual(cmd[cmd.index("--agent") + 1], "claude")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "claude-opus-5-6")
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
+        self.assertEqual(payload["opus_backend"], "claude")
+        reviewer = payload["reviewers"][0]
+        self.assertEqual(reviewer["name"], "Opus")
+        self.assertEqual(reviewer["agent"], "claude")
+        self.assertEqual(reviewer["model"], "claude-opus-5-6")
+        self.assertEqual(reviewer["effort"], "high")
+        self.assertEqual(reviewer["opus_backend"], "claude")
+
+    def test_single_opus_backend_agy(self):
+        rc, payload, calls = self._run(
+            ["--mode", "single", "--reviewer", "opus", "--opus-backend", "agy", "--task", "AGY Opus 复审"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        cmd = calls[0]
+        self.assertEqual(cmd[cmd.index("--agent") + 1], "antigravity")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
+        self.assertEqual(payload["opus_backend"], "agy")
+        reviewer = payload["reviewers"][0]
+        self.assertEqual(reviewer["name"], "Opus")
+        self.assertEqual(reviewer["agent"], "antigravity")
+        self.assertEqual(reviewer["model"], "claude-opus-5-5")
+        self.assertEqual(reviewer["effort"], "high")
+        self.assertEqual(reviewer["opus_backend"], "agy")
+
+    def test_trilateral_opus_backend_claude_replaces_only_opus(self):
+        rc, payload, calls = self._run(
+            ["--mode", "trilateral", "--opus-backend", "claude", "--task", "三方会审指定 Claude Opus"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(payload["opus_backend"], "claude")
+        by_name = {r["name"]: r for r in payload["reviewers"]}
+        self.assertEqual(list(by_name.keys()), ["Carbon", "Astra 6.3", "Opus"])
+        self.assertEqual((by_name["Carbon"]["agent"], by_name["Carbon"]["model"], by_name["Carbon"]["effort"]), ("antigravity", "gemini-4-carbon", "high"))
+        self.assertEqual((by_name["Astra 6.3"]["agent"], by_name["Astra 6.3"]["model"], by_name["Astra 6.3"]["effort"]), ("codex", "nas/group/gpt-6-3-astra", "medium"))
+        self.assertEqual((by_name["Opus"]["agent"], by_name["Opus"]["model"], by_name["Opus"]["effort"]), ("claude", "claude-opus-5-6", "high"))
+        self.assertEqual(by_name["Opus"]["opus_backend"], "claude")
+        self.assertNotIn("opus_backend", by_name["Carbon"])
+        self.assertNotIn("opus_backend", by_name["Astra 6.3"])
 
     def test_keep_open_flag_is_forwarded(self):
         rc, payload, calls = self._run(["--mode", "bilateral", "--task", "会审", "--keep-open"])

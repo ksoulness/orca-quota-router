@@ -33,6 +33,81 @@ BLIND_REVIEW_LABELS = {
     "free": "轻量只读盲审（free · 免费轮询池 · high）",
 }
 PANEL_REVIEWER_NAMES = {"carbon": "Carbon", "astra": "Astra 6.3", "opus": "Opus"}
+OPUS_BACKEND_CHOICES = ("claude", "agy")
+CLAUDE_OPUS_DEFAULT = {
+    "name": "Opus",
+    "agent": "claude",
+    "model": "claude-opus-5-6",
+    "effort": "high",
+}
+AGY_OPUS_DEFAULT = {
+    "name": "Opus",
+    "agent": "antigravity",
+    "model": "claude-opus-5-5",
+    "effort": "high",
+}
+
+
+def resolve_opus_reviewer(
+    config: dict[str, Any] | None,
+    opus_backend: str | None,
+) -> dict[str, Any]:
+    """Resolve the Opus seat for an explicit `--opus-backend claude|agy` override."""
+    cfg = config or {}
+    if opus_backend == "claude":
+        selected = (
+            cfg.get("diy", {})
+            .get("layers", {})
+            .get("analysis", {})
+            .get("choices", {})
+            .get("claude")
+        )
+        selected = selected if isinstance(selected, dict) else {}
+        return {
+            "name": "Opus",
+            "agent": selected.get("agent") or CLAUDE_OPUS_DEFAULT["agent"],
+            "model": selected.get("model") or CLAUDE_OPUS_DEFAULT["model"],
+            "effort": selected.get("effort") or CLAUDE_OPUS_DEFAULT["effort"],
+            "opus_backend": "claude",
+        }
+    if opus_backend == "agy":
+        all_reviewers = (
+            cfg.get("diy", {})
+            .get("layers", {})
+            .get("reviews", {})
+            .get("trilateral", {})
+            .get("reviewers", [])
+        )
+        for item in all_reviewers:
+            if (
+                isinstance(item, dict)
+                and item.get("name") == "Opus"
+                and item.get("agent") == "antigravity"
+            ):
+                return {
+                    "name": "Opus",
+                    "agent": item.get("agent") or AGY_OPUS_DEFAULT["agent"],
+                    "model": item.get("model") or AGY_OPUS_DEFAULT["model"],
+                    "effort": item.get("effort") or AGY_OPUS_DEFAULT["effort"],
+                    "opus_backend": "agy",
+                }
+        return {**AGY_OPUS_DEFAULT, "opus_backend": "agy"}
+    raise ValueError(f"未知 Opus 底座: {opus_backend}（仅 {' / '.join(OPUS_BACKEND_CHOICES)}）")
+
+
+def apply_opus_backend(
+    reviewers: list[dict[str, Any]],
+    config: dict[str, Any] | None,
+    opus_backend: str | None,
+) -> list[dict[str, Any]]:
+    """Replace Opus seat(s) only when `--opus-backend` is explicitly passed."""
+    if not opus_backend:
+        return reviewers
+    replacement = resolve_opus_reviewer(config, opus_backend)
+    return [
+        dict(replacement) if item.get("name") == "Opus" else item
+        for item in reviewers
+    ]
 
 
 def _worker_start_command(
@@ -111,7 +186,7 @@ def launch_reviewer(
         errors="replace",
         timeout=90,
     )
-    return {
+    payload = {
         "name": reviewer["name"],
         "agent": reviewer["agent"],
         "model": reviewer["model"],
@@ -120,6 +195,9 @@ def launch_reviewer(
         "surface": "supervised_worker",
         "worker": json.loads(result.stdout),
     }
+    if reviewer.get("opus_backend"):
+        payload["opus_backend"] = reviewer["opus_backend"]
+    return payload
 
 
 def blind_reviewer(key: str, config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -239,6 +317,16 @@ def main() -> int:
             "只能主人手动点名或上层在高危交付时建议主人触发。"
         ),
     )
+    parser.add_argument(
+        "--opus-backend",
+        choices=OPUS_BACKEND_CHOICES,
+        default=None,
+        help=(
+            "显式指定本轮会审/单人评审的 Opus 底座：`claude`（Claude Code · claude-opus-5-6 · high，"
+            "读 config.json -> diy.layers.analysis.choices.claude）或 `agy`（Antigravity · claude-opus-5-5 · high）。"
+            "不传则 100% 沿用既有配置。"
+        ),
+    )
     parser.add_argument("--task", required=True)
     parser.add_argument("--context", default="")
     parser.add_argument("--workspace", default="current")
@@ -295,10 +383,17 @@ def main() -> int:
         all_reviewers = config.get("diy", {}).get("layers", {}).get("reviews", {}).get("trilateral", {}).get("reviewers", [])
         reviewer_name = PANEL_REVIEWER_NAMES.get(args.reviewer or "")
         reviewers = [reviewer for reviewer in all_reviewers if reviewer.get("name") == reviewer_name]
+        if args.reviewer == "opus" and args.opus_backend:
+            reviewers = [resolve_opus_reviewer(config, args.opus_backend)]
         review = {"label": f"单独使用 {reviewer_name}", "reviewers": reviewers}
     if not review or not review.get("reviewers"):
         raise SystemExit(f"未配置会审模式: {args.mode}")
 
+    selected_reviewers = apply_opus_backend(
+        list(review.get("reviewers", [])),
+        config,
+        args.opus_backend,
+    )
     launches = [
         launch_reviewer(
             reviewer,
@@ -308,22 +403,19 @@ def main() -> int:
             title,
             keep_open=args.keep_open,
         )
-        for reviewer in review.get("reviewers", [])
+        for reviewer in selected_reviewers
     ]
-    print(
-        json.dumps(
-            {
-                "mode": args.mode,
-                "label": review.get("label"),
-                "title": title,
-                "surface": "supervised_worker",
-                "auto_close_after_done": not args.keep_open,
-                "reviewers": launches,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    )
+    output = {
+        "mode": args.mode,
+        "label": review.get("label"),
+        "title": title,
+        "surface": "supervised_worker",
+        "auto_close_after_done": not args.keep_open,
+        "reviewers": launches,
+    }
+    if args.opus_backend:
+        output["opus_backend"] = args.opus_backend
+    print(json.dumps(output, ensure_ascii=False, indent=2))
     return 0
 
 

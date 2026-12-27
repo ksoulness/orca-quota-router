@@ -56,7 +56,9 @@ python install_orca_integration.py
 orca plugin restart local.quota-router --json
 ```
 
-> **第二层原生底座推荐配对与 Claude 手动专属保护**：`detect-env` 与 `apply-onboarding` 会输出 `native_pairing_warnings`：GPT（Sol/Astra）推荐 **`codex`**、Gemini（Neon/Carbon）推荐 **`antigravity`**、Claude（`claude-opus-5-6 · high`，可选需 `--enable-claude` 或插件勾选启用）推荐 **`claude`**（Claude Code）。Claude 第二层为**仅手动切换/指定通道，绝不参与自动兜底**（Gemini/GPT 双耗尽时也不会自动切到 Claude）；一旦将某个 `0.🧭主控` 手动切至 Claude，常规 `dispatch_branch.py` 派单与 30m 巡查冲刺/回落都会自动锁定并保留该会话（`manual_model_preserved: true`），不被静默切回 Neon/Sol。若用户有意跨底座混用，工具只提示、绝不擅自改写。
+> **第二层原生底座推荐配对、Claude 手动专属保护与「点名 Opus 必先问底座」硬规**：`detect-env` 与 `apply-onboarding` 会输出 `native_pairing_warnings`：GPT（Sol/Astra）推荐 **`codex`**、Gemini（Neon/Carbon）推荐 **`antigravity`**、Claude（`claude-opus-5-6 · high`，可选需 `--enable-claude` 或插件勾选启用）推荐 **`claude`**（Claude Code）。Claude 第二层为**仅手动切换/指定通道，绝不参与自动兜底**（Gemini/GPT 双耗尽时也不会自动切到 Claude）；一旦将某个 `0.🧭主控` 手动切至 Claude，常规 `dispatch_branch.py` 派单与 30m 巡查冲刺/回落都会自动锁定并保留该会话（`manual_model_preserved: true`），不被静默切回 Neon/Sol。若用户有意跨底座混用，工具只提示、绝不擅自改写。
+>
+> **⛔ 点名 Opus 必先问底座（Opus Backend Confirmation Rule）**：严禁把 Opus 永久固定在单一底座，也禁止在 `MEMORY.md` 固化“以后一律只用某家 Opus”。凡用户点名使用 Opus（第二层分析、详设、单人/三方会审或专项 Worker）且当次未显式说清底座/版本，必须先向用户确认二选一：① **Claude Code 底座**（`claude / claude-opus-5-6 / high`，自定义 API 源，不消耗 AGY 额度）；② **Antigravity（AGY）底座**（`antigravity / claude-opus-5-5 / high`，走 AGY 订阅额度）。确认后再执行：切第二层用 `switch_chat.py switch --to claude --owner-approved` 或 `--to opus --owner-approved`；会审/单人评审用 `dispatch_review.py --mode single --reviewer opus --opus-backend claude|agy` 或 `dispatch_review.py --mode trilateral --opus-backend claude|agy`（不传 `--opus-backend` 则 100% 沿用既有配置）。
 
 ## 3. 重置前自动吃满 AGY Helium 机制
 
