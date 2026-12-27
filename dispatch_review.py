@@ -324,7 +324,7 @@ def main() -> int:
         help=(
             "显式指定本轮会审/单人评审的 Opus 底座：`claude`（Claude Code · claude-opus-5-6 · high，"
             "读 config.json -> diy.layers.analysis.choices.claude）或 `agy`（Antigravity · claude-opus-5-5 · high）。"
-            "不传则 100% 沿用既有配置。"
+            "不传则 100%% 沿用既有配置。"
         ),
     )
     parser.add_argument("--task", required=True)

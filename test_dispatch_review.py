@@ -249,6 +249,19 @@ class DispatchReviewLegacyPanelTests(unittest.TestCase):
         self.assertIn("--keep-open", calls[0])
         self.assertFalse(payload["auto_close_after_done"])
 
+    def test_cli_help_exits_zero_and_lists_opus_backend(self):
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with mock.patch("sys.argv", ["dispatch_review.py", "--help"]), redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                dispatch_review.main()
+        self.assertEqual(ctx.exception.code, 0)
+        help_text = buf.getvalue()
+        self.assertIn("--opus-backend", help_text)
+        self.assertIn("100% 沿用既有配置", help_text)
+
 
 if __name__ == "__main__":
     unittest.main()
