@@ -1348,8 +1348,15 @@
         })
         const qf = state?.config?.diy?.quota_fields || {}
         const rp = state?.config?.routing_policy || {}
+        const db = quota?.routing?.dynamic_budget || {}
         const geminiThreshold = Number(qf.neon_20x_weekly_min_remaining_percent ?? 10)
         const gptThreshold = Number(qf.gpt_pro_weekly_min_remaining_percent ?? 10)
+        const geminiFloor = db['gemini-neon']?.dynamic_floor != null && Number.isFinite(Number(db['gemini-neon'].dynamic_floor))
+          ? Number(db['gemini-neon'].dynamic_floor)
+          : geminiThreshold
+        const gptFloor = db['gpt-sol']?.dynamic_floor != null && Number.isFinite(Number(db['gpt-sol'].dynamic_floor))
+          ? Number(db['gpt-sol'].dynamic_floor)
+          : gptThreshold
         const shortMin = Number(rp.short_window_min_remaining_percent ?? 2)
         const gptTotal = entries.filter((e) => e.provider === 'gpt-sol').length
         let gptIdx = 0
@@ -1361,13 +1368,35 @@
             e.window === '5h'
               ? rem <= shortMin
               : e.provider === 'gemini-neon'
-                ? rem <= geminiThreshold
+                ? rem <= geminiFloor
                 : e.provider === 'gpt-sol'
-                  ? rem < gptThreshold
+                  ? rem < gptFloor
                   : rem <= 0
           )
+          const staticThreshold = e.provider === 'gemini-neon'
+            ? geminiThreshold
+            : e.provider === 'gpt-sol'
+              ? gptThreshold
+              : null
+          const activeFloor = e.provider === 'gemini-neon'
+            ? geminiFloor
+            : e.provider === 'gpt-sol'
+              ? gptFloor
+              : null
+          const floorNote = (
+            e.window === 'weekly' &&
+            rem !== null &&
+            !breached &&
+            staticThreshold !== null &&
+            activeFloor !== null &&
+            activeFloor < staticThreshold &&
+            rem <= staticThreshold
+          ) ? `冲刺底线 ${activeFloor.toFixed(1)}%` : ''
           div.className = breached ? 'quota-item over-limit' : 'quota-item'
-          const resetStr = e.reset_at ? `重置 ${formatLocalTime(e.reset_at)}` : (e.status || '')
+          const resetStr = [
+            e.reset_at ? `重置 ${formatLocalTime(e.reset_at)}` : (e.status || ''),
+            floorNote,
+          ].filter(Boolean).join(' · ')
           const label = cleanAccountLabel(e, gptIdx, gptTotal)
           if (e.provider === 'gpt-sol') gptIdx += 1
           const displayLabel = (breached || e.status !== 'ok') ? `${label}（不可用）` : label

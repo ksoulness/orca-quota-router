@@ -104,6 +104,20 @@ import({json.dumps(worker_url)}).then((m) => {{
         self.assertEqual(data["empty"], {"gpt": [], "gemini": [], "all": []})
         self.assertNotIn("⚡", data["bar"]["text"])
 
+    def test_panel_quota_cards_use_dynamic_floor_not_static_threshold(self):
+        html = PANEL_HTML.read_text(encoding="utf-8")
+        for token in (
+            "const db = quota?.routing?.dynamic_budget || {}",
+            "db['gemini-neon']?.dynamic_floor",
+            "db['gpt-sol']?.dynamic_floor",
+            "? rem <= geminiFloor",
+            "? rem < gptFloor",
+            "冲刺底线 ${activeFloor.toFixed(1)}%",
+        ):
+            self.assertIn(token, html, f"missing dynamic floor token: {token}")
+        self.assertNotIn("? rem <= geminiThreshold", html)
+        self.assertNotIn("? rem < gptThreshold", html)
+
 
 if __name__ == "__main__":
     unittest.main()
