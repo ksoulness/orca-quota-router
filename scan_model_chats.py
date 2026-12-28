@@ -45,6 +45,8 @@ def classify_family(agent: str | None, model: str | None) -> str:
     if m:
         if "group/lite" in m or m == "lite" or m.endswith("/lite"):
             return "lite"
+        if "freecode-ds-fb" in m:
+            return "dsh"
         if "group/free" in m or m == "free" or m.endswith("/free"):
             return "free"
         if "deepseek" in m:

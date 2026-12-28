@@ -993,15 +993,21 @@ def classify_patrol(
     neon_min = float(qf.get("neon_20x_weekly_min_remaining_percent", 10.0))
     gpt_min = float(qf.get("gpt_pro_weekly_min_remaining_percent", 10.0))
     h5_min = float(rp.get("short_window_min_remaining_percent", 2.0))
+    # 周底线跟路由决策同口径：优先用 dynamic_budget 的动态底线（冲刺期底层 1%），缺省才回落静态阈值。
+    _dyn_budget = routing.get("dynamic_budget") or {}
+    _neon_dyn = _dyn_budget.get("gemini-neon") if isinstance(_dyn_budget.get("gemini-neon"), dict) else {}
+    _gpt_dyn = _dyn_budget.get("gpt-sol") if isinstance(_dyn_budget.get("gpt-sol"), dict) else {}
+    neon_floor = float(_neon_dyn["dynamic_floor"]) if _neon_dyn.get("dynamic_floor") is not None else neon_min
+    gpt_floor = float(_gpt_dyn["dynamic_floor"]) if _gpt_dyn.get("dynamic_floor") is not None else gpt_min
 
     neon_5h_exhausted = neon_5h is not None and neon_5h.get("remaining_percent") is not None and float(neon_5h["remaining_percent"]) <= h5_min
     gpt_5h_exhausted = gpt_5h is not None and gpt_5h.get("remaining_percent") is not None and float(gpt_5h["remaining_percent"]) <= h5_min
     neon_exhausted = (
-        (neon_weekly is not None and neon_weekly.get("remaining_percent") is not None and float(neon_weekly["remaining_percent"]) <= neon_min)
+        (neon_weekly is not None and neon_weekly.get("remaining_percent") is not None and float(neon_weekly["remaining_percent"]) <= neon_floor)
         or neon_5h_exhausted
     )
     gpt_exhausted = (
-        (gpt_weekly is not None and gpt_weekly.get("remaining_percent") is not None and float(gpt_weekly["remaining_percent"]) < gpt_min)
+        (gpt_weekly is not None and gpt_weekly.get("remaining_percent") is not None and float(gpt_weekly["remaining_percent"]) < gpt_floor)
         or gpt_5h_exhausted
     )
     neon_reason_detail = (

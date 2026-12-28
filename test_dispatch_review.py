@@ -67,7 +67,7 @@ class DispatchReviewBlindTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         params = self._worker_start(calls[0])
         self.assertEqual(params["agent"], "dsh")
-        self.assertEqual(params["model"], "nas/group/deepseek-v4-1-flash")
+        self.assertEqual(params["model"], "group/freecode-ds-fb")
         self.assertEqual(params["effort"], "high")
         self.assertTrue(params["task_title"].startswith("盲审[dsh] · "))
         self.assertEqual(params["worktree"], "current")

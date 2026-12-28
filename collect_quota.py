@@ -492,6 +492,8 @@ def collect(
         and not offline_dir
         and not wb2api_fixture
     )
+    freecode_cfg = config.get("freecode") if isinstance(config.get("freecode"), dict) else {}
+    freecode_live = bool(freecode_cfg.get("enabled")) and not offline_dir
 
     orca_payload: Any = None
     agy_payload: Any = None
@@ -584,13 +586,93 @@ def collect(
             **st,
         }
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    def _fetch_freecode() -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        t0 = time.monotonic()
+        try:
+            from dispatch_execution import EXCLUDED_FREECODE_MODELS, probe_freecode_status, select_freecode_model
+
+            status = probe_freecode_status(config)
+            fc_model, fc_reason, fc_details = select_freecode_model(status, complexity="medium", config=config)
+            quota_obj = status.get("quota") if isinstance(status.get("quota"), dict) else {}
+            models_raw = quota_obj.get("models") if isinstance(quota_obj.get("models"), list) else []
+            models = [
+                {"id": str(m.get("id") or "").strip(), "label": str(m.get("label") or m.get("id") or "").strip()}
+                for m in models_raw
+                if isinstance(m, dict)
+                and str(m.get("id") or "").strip()
+                and str(m.get("id") or "").strip() not in EXCLUDED_FREECODE_MODELS
+            ]
+            sd_raw = quota_obj.get("shared_daily") if isinstance(quota_obj.get("shared_daily"), dict) else None
+            shared_daily: dict[str, Any] | None = None
+            if sd_raw:
+                sd_rem_ratio = sd_raw.get("remainingRatio")
+                sd_used_ratio = sd_raw.get("usedRatio")
+                if sd_rem_ratio is None and isinstance(sd_used_ratio, (int, float)):
+                    sd_rem_ratio = max(0.0, min(1.0, 1.0 - float(sd_used_ratio)))
+                if sd_used_ratio is None and isinstance(sd_rem_ratio, (int, float)):
+                    sd_used_ratio = max(0.0, min(1.0, 1.0 - float(sd_rem_ratio)))
+                sd_rem_pct = round(float(sd_rem_ratio) * 100.0, 2) if isinstance(sd_rem_ratio, (int, float)) else None
+                sd_used_pct = round(float(sd_used_ratio) * 100.0, 2) if isinstance(sd_used_ratio, (int, float)) else None
+                shared_daily = {
+                    "models": ["deepseek-flash-1214", "muse-ember"],
+                    "label": "DeepSeek / Muse 共享每日额度",
+                    "remaining_percent": sd_rem_pct,
+                    "used_percent": sd_used_pct,
+                    "resets_at": sd_raw.get("resetsAt"),
+                    "source": sd_raw.get("source"),
+                }
+            available = bool(fc_model)
+            summary: dict[str, Any] = {
+                "enabled": True,
+                "status": "ok" if available else "unavailable",
+                "eligible": available,
+                "reason": fc_reason,
+                "selected_model": fc_model,
+                "process_running": bool(status.get("process_running")),
+                "relay_reachable": bool(status.get("relay_reachable")),
+                "relay_endpoint": status.get("relay_endpoint"),
+                "relay_error": status.get("relay_error"),
+                "quota_ok": bool(quota_obj.get("ok")),
+                "quota_code": quota_obj.get("code"),
+                "quota_source": quota_obj.get("source"),
+                "observed_at": quota_obj.get("observedAt"),
+                "default_model": quota_obj.get("defaultModel"),
+                "models": models,
+                "min_remaining_percent": fc_details.get("min_remaining_percent"),
+                "shared_daily": shared_daily,
+                "read_at": generated_at,
+                "source": "dsh-freecode-connect lib/quota.js",
+            }
+            if shared_daily is None:
+                summary["shared_daily_unavailable_reason"] = "relay_cache_has_no_daily_quota"
+            dur_ms = int((time.monotonic() - t0) * 1000)
+            src = {
+                "name": "freecode.quota",
+                "command": "dsh-freecode-connect lib/quota.js readFreecodeQuota()",
+                "ok": bool(summary["process_running"] and summary["relay_reachable"] and summary["quota_ok"]),
+                "duration_ms": dur_ms,
+            }
+            if not src["ok"]:
+                src["error"] = str(fc_reason)
+            return summary, src
+        except Exception as exc:  # noqa: BLE001 - freecode 探测失败绝不阻塞 Gemini/GPT 路由
+            dur_ms = int((time.monotonic() - t0) * 1000)
+            return None, {
+                "name": "freecode.quota",
+                "command": "dsh-freecode-connect lib/quota.js readFreecodeQuota()",
+                "ok": False,
+                "duration_ms": dur_ms,
+                "error": type(exc).__name__,
+            }
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
         f_orca = pool.submit(_fetch_orca)
         f_agy = pool.submit(_fetch_agy)
         sol_source = resolve_sol_quota_source(config)
         use_magpie = bool(magpie_path) or sol_source == "magpie"
         f_magpie = pool.submit(_fetch_magpie) if use_magpie else None
         f_wb2api = pool.submit(_fetch_wb2api) if (wb2api_fixture or wb2api_live) else None
+        f_freecode = pool.submit(_fetch_freecode) if freecode_live else None
         orca_payload, orca_src = f_orca.result()
         agy_payload, agy_src = f_agy.result()
         magpie_payload, magpie_src = f_magpie.result() if f_magpie is not None else (None, None)
@@ -621,6 +703,26 @@ def collect(
                 wb2api_summary["status"] = "error"
                 wb2api_summary.setdefault("error", "overview_payload_unrecognized")
                 warnings.append("wb2api overview payload unrecognized (routing unaffected)")
+
+    # FreeCode 桌面端额度总览（只读、无密钥/cookie；未启用 / 失败绝不影响 Gemini·GPT 路由决策）
+    freecode_summary: dict[str, Any] = {"enabled": False, "status": "disabled"}
+    if f_freecode is not None:
+        fc_payload, fc_src = f_freecode.result()
+        sources.append(fc_src)
+        if fc_payload is None:
+            freecode_summary = {
+                "enabled": True,
+                "status": "error",
+                "eligible": False,
+                "read_at": generated_at,
+                "source": "dsh-freecode-connect lib/quota.js",
+                "error": str(fc_src.get("error") or "freecode_unavailable"),
+            }
+            warnings.append("freecode quota unavailable (fallback active)")
+        else:
+            freecode_summary = fc_payload
+            if not freecode_summary.get("eligible"):
+                warnings.append(f"freecode unavailable: {freecode_summary.get('reason') or 'unknown'}")
 
     # ---- normalize ----
     neon_entries: list[dict[str, Any]] = []
@@ -716,6 +818,7 @@ def collect(
         "quota_surges": quota_surges,
         "reset_signals": reset_signals_summary(reset_store, now=generated_at),
         "wb2api": wb2api_summary,
+        "freecode": freecode_summary,
         "last_known": {
             "gpt_sol_weekly": last_known.get("gpt-sol"),
             "wb2api": last_known.get("wb2api"),

@@ -48,8 +48,8 @@ from switch_chat import (
 )
 
 
-BOT_ROOT = Path(os.environ.get("ORCA_BOTS_ROOT", str(Path.home() / ".orca" / "bots")))
-DSH_SESSIONS_ROOT = Path(os.environ.get("DSH_SESSIONS_ROOT", str(Path.home() / ".dsh" / "sessions")))
+BOT_ROOT = Path(r"C:\Users\Administrator\.orca\bots")
+DSH_SESSIONS_ROOT = Path(r"D:\Program Files\DSH\sessions")
 HERE = Path(__file__).resolve().parent
 AUTO_STATE_PATH = HERE / "out" / "auto-rollover-state.json"
 
@@ -1005,7 +1005,7 @@ def nudge_bot_rollover(
             "1. 确认当前固定第二层分析聊不在工作态（`state == done`）；\n"
             "2. 用 `orca agent read`（或发一句收尾总结指令）提炼 <=500 字的核心记忆摘要（架构共识、已定方案、未完事项、待验收工作者）；\n"
             f"3. 将摘要写入临时文件并执行：\n"
-            f"   `python {HERE}\\rollover_analysis.py rebuild --bot \"{bot_name}\" --summary-file <摘要文件>`\n"
+            f"   `python E:\\Code\\Ops\\tools\\quota-router\\rollover_analysis.py rebuild --bot \"{bot_name}\" --summary-file <摘要文件>`\n"
             "4. 该命令会自动新建 `0.🧭主控：分析与规划，Neon/Sol`、把旧聊改名为 `归档·分析与规划（MM-DD）`、归档摘要到 `memory/` 并原子更新 `config.json`；旧聊改名归档并自动关闭标签页（保留历史记录）。"
             + _NUDGE_CLOSING
         )

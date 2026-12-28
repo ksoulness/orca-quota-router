@@ -220,7 +220,7 @@ class RouterTests(unittest.TestCase):
         execution = CONFIG["diy"]["layers"]["execution"]
         self.assertEqual(execution["default_choice"], "auto")
         self.assertEqual(execution["choices"]["dsh"]["agent"], "dsh")
-        self.assertEqual(execution["choices"]["dsh"]["effort"], "low")
+        self.assertEqual(execution["choices"]["dsh"]["effort"], "high")
         self.assertNotIn("lite", execution["choices"])
         self.assertEqual(execution["choices"]["free"]["model"], "nas/group/free")
         self.assertEqual(execution["choices"]["helium"]["agent"], "antigravity")
@@ -967,6 +967,7 @@ class SshResilienceTests(unittest.TestCase):
         cfg.setdefault("sol", {})["quota_source"] = "magpie"
         cfg["sol"]["ssh_host"] = "gateway"
         cfg["wb2api"] = {"enabled": False}
+        cfg["freecode"] = {"enabled": False}
         calls = []
 
         def fake_run(argv, **kwargs):

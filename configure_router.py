@@ -216,7 +216,7 @@ def detect_environment(
     sol_model = f"{detected_prefix}gpt-6-2-sol" if detected_prefix else "gpt-6.2-sol"
     astra_model = f"{detected_prefix}gpt-6-3-astra" if detected_prefix else "gpt-6.3-astra"
     primary_effort = normalize_effort_for_agent(primary_agent, "low", "low")
-    free_effort = normalize_effort_for_agent(primary_agent, "default" if primary_agent == "dsh" else "low", "low")
+    free_effort = normalize_effort_for_agent(primary_agent, "low", "low")
 
     recommended_layer_matrix: dict[str, Any] = {
         "l1": {

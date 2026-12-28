@@ -1220,6 +1220,65 @@
         list.appendChild(div)
       }
 
+      function renderFreecodeRow(list, fc) {
+        const div = document.createElement('div')
+        const data = fc || {}
+        const eligible = Boolean(data.eligible && data.status === 'ok')
+        const sharedDaily = data.shared_daily || null
+        const dailyPct = sharedDaily && sharedDaily.remaining_percent !== null && sharedDaily.remaining_percent !== undefined
+          ? Number(sharedDaily.remaining_percent)
+          : null
+        const minPct = Number(data.min_remaining_percent ?? 10)
+        const low = dailyPct !== null && dailyPct < minPct
+        const models = Array.isArray(data.models) ? data.models : []
+        const excludedModels = new Set(['gemini-helium', 'gemini-neon'])
+        const modelNames = models
+          .map((m) => (m && m.id ? String(m.id).trim() : ''))
+          .filter((id) => id && !excludedModels.has(id))
+        const displayModels = modelNames.length ? modelNames : ['deepseek-flash-1214', 'muse-ember']
+
+        if (!eligible) {
+          const reasonMap = {
+            freecode_disabled: '未启用',
+            freecode_process_not_running: '桌面端未运行',
+            freecode_relay_unreachable: '本地 relay 不通',
+            freecode_quota_exhausted: '共享每日额度耗尽',
+            freecode_no_models: '无可用模型',
+          }
+          const rawReason = String(data.reason || data.error || '')
+          const reasonText = reasonMap[rawReason]
+            || (rawReason.startsWith('freecode_quota_unavailable') ? '额度缓存不可读' : (rawReason || '待刷新（尚未采集）'))
+          const lastDailyText = dailyPct !== null
+            ? ` · 共享每日 ${formatPct(dailyPct)}${sharedDaily.resets_at ? ` · 重置 ${escText(formatLocalTime(sharedDaily.resets_at))}` : ''}`
+            : ''
+          div.className = data.status ? 'quota-item over-limit' : 'quota-item'
+          div.innerHTML = `
+            <div>
+              <div><strong>FreeCode · DeepSeek / Muse（第三层首发 · 回落 wb2api）</strong></div>
+              <div class="muted">${escText(reasonText)}${lastDailyText}</div>
+            </div>
+            <div class="quota-pct zero">${dailyPct !== null ? formatPct(dailyPct) : '降级'}</div>
+          `
+          list.appendChild(div)
+          return
+        }
+
+        const dailyLabel = dailyPct !== null
+          ? `共享每日剩 ${formatPct(dailyPct)}${sharedDaily.resets_at ? ` · 重置 ${escText(formatLocalTime(sharedDaily.resets_at))}` : ''}`
+          : '共享每日额度：桌面中继未落盘（DSH 浏览器直连后显示 %）'
+        const modelNote = ` · 模型 ${escText(displayModels.join(' / '))}`
+        const relayNote = data.relay_endpoint ? ` · relay ${escText(data.relay_endpoint)}` : ''
+        div.className = low ? 'quota-item over-limit' : 'quota-item'
+        div.innerHTML = `
+          <div>
+            <div><strong>FreeCode · DeepSeek / Muse（第三层首发 · 当前在用）</strong></div>
+            <div class="muted">${dailyLabel}${modelNote}${relayNote}</div>
+          </div>
+          <div class="quota-pct ${low ? 'zero' : ''}">${dailyPct !== null ? formatPct(dailyPct) : '在线'}</div>
+        `
+        list.appendChild(div)
+      }
+
       function render(state) {
         currentState = state
         const quota = state?.quota
@@ -1241,7 +1300,16 @@
           $('quotaTime').textContent = formatLocalTime(quota.generated_at)
           if (dec.status === 'ok') {
             const name = dec.provider === 'gemini-neon' ? 'Gemini' : 'GPT'
-            $('decisionTitle').textContent = `当前在用：${name}（周 ${formatPct(dec.remaining_percent)}）`
+            const fc = quota?.freecode
+            const fcDailyPct = fc?.shared_daily?.remaining_percent
+            const fcSuffix = fc && fc.enabled !== false
+              ? (fc.eligible
+                ? (fcDailyPct != null
+                  ? ` · L3首发 FreeCode DeepSeek/Muse (${formatPct(fcDailyPct)})`
+                  : ' · L3首发 FreeCode (DeepSeek/Muse)')
+                : ' · L3首发 FreeCode不可用→wb2api')
+              : ''
+            $('decisionTitle').textContent = `当前在用：${name}（周 ${formatPct(dec.remaining_percent)}）${fcSuffix}`
             routeBadge.textContent = `${name} ${formatPct(dec.remaining_percent)}`
             routeBadge.className = 'badge ok'
           } else {
@@ -1358,6 +1426,16 @@
         if (!wb2apiShown && wbEnabled) {
           renderWb2apiRow(list, wbSummary, lastWb2api)
           wb2apiShown = true
+        }
+
+        // 兜底 3（常驻）：FreeCode 第三层首发额度卡片（启用时常驻显示，未运行/不可读时降级）。
+        const fcSummary = quota?.freecode || null
+        const fcCfgEnabled = state?.config?.freecode?.enabled
+        const fcEnabled = fcCfgEnabled === false
+          ? false
+          : (fcSummary ? fcSummary.enabled !== false : fcCfgEnabled === true)
+        if (fcEnabled) {
+          renderFreecodeRow(list, fcSummary)
         }
 
         // Config DIY fields

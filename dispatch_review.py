@@ -25,7 +25,7 @@ from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 BLIND_REVIEWER_CHOICES = ("dsh", "free")
 BLIND_REVIEWER_ALIASES = {"lite": "free"}
 BLIND_REVIEWER_DEFAULTS = {
-    "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "high"),
+    "dsh": ("dsh", "group/freecode-ds-fb", "high"),
     "free": ("dsh", "nas/group/free", "high"),
 }
 BLIND_REVIEW_LABELS = {

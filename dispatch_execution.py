@@ -12,29 +12,37 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 
 OWNER_APPROVED_CHOICES = frozenset({"self-neon", "self-sol"})
 COMPLEXITY_LEVELS = ("low", "medium", "high")
-EXECUTION_CHOICES = ("dsh", "free", "lite", "helium", "auto", "self-neon", "self-sol")
+EXECUTION_CHOICES = ("freecode", "dsh", "free", "lite", "helium", "auto", "self-neon", "self-sol")
 EXECUTION_DEFAULTS = {
-    "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "low"),
-    "free": ("dsh", "nas/group/free", "default"),
-    "lite": ("dsh", "nas/group/free", "default"),  # retired alias -> free
+    "freecode": ("dsh", "freecode/deepseek-flash-1214", "low"),
+    "dsh": ("dsh", "group/freecode-ds-fb", "low"),
+    "free": ("dsh", "nas/group/free", "low"),
+    "lite": ("dsh", "nas/group/free", "low"),  # retired alias -> free
     "helium": ("antigravity", "gemini-helium", "medium"),
     "self-neon": ("antigravity", "gemini-4-neon", "high"),
     "self-sol": ("codex", "nas/group/gpt-6-2-sol", "medium"),
 }
 
 DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
+    "prefer_freecode_first": True,
+    "freecode_fallback_chain": ["freecode", "wb2api", "helium", "free"],
+    "wb2api_min_remaining_percent": 10.0,
     "prefer_helium_for_medium": True,
     "redirect_dsh_to_helium": False,
     "prefer_helium_when_neon_weekly_min_percent": 30.0,
@@ -44,6 +52,26 @@ DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
     "prefer_helium_when_wb2api_below_percent": 30.0,
     "snapshot_cache_max_age_minutes": 20,
 }
+
+DEFAULT_FREECODE_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "plugin_dir": r"D:\Program Files\DSH\profiles\acp\node_modules\dsh-freecode-connect",
+    "relay_config_path": r"%USERPROFILE%\.freecode\native\desktop\config\opencode\opencode.json",
+    "process_name": "freecode.exe",
+    "relay_probe_timeout_seconds": 1.5,
+    "status_url": None,
+    "min_remaining_percent": 10.0,
+    "skip_all_on_promotion_exhausted": True,
+    "model_priority": {
+        "low": ["deepseek-flash-1214", "muse-ember"],
+        "medium": ["deepseek-flash-1214", "muse-ember"],
+        "high": ["deepseek-flash-1214", "muse-ember"],
+    },
+}
+
+EXCLUDED_FREECODE_MODELS = frozenset({"gemini-helium", "gemini-neon"})
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 DSH_ONLY_EFFORTS = frozenset({"max", "default"})
 AGENT_ALLOWED_EFFORTS: dict[str, tuple[str, ...]] = {
@@ -108,6 +136,394 @@ def _get_execution_routing_policy(config: dict[str, Any] | None) -> dict[str, An
     if isinstance(raw_cfg, dict):
         policy_cfg.update(raw_cfg)
     return policy_cfg
+
+
+def _get_freecode_config(config: dict[str, Any] | None) -> dict[str, Any]:
+    cfg = dict(DEFAULT_FREECODE_CONFIG)
+    raw_cfg = (config or {}).get("freecode")
+    if isinstance(raw_cfg, dict):
+        cfg.update(raw_cfg)
+    return cfg
+
+
+def _is_freecode_process_running(process_name: str = "freecode.exe") -> bool:
+    """Check whether the FreeCode desktop process is running without inspecting secrets."""
+    target = str(process_name or "freecode.exe").strip()
+    if os.name == "nt":
+        try:
+            proc = subprocess.run(
+                ["tasklist", "/FI", f"IMAGENAME eq {target}", "/NH"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+            )
+            return target.lower() in (proc.stdout or "").lower()
+        except (OSError, subprocess.SubprocessError):
+            return False
+    try:
+        proc = subprocess.run(
+            ["pgrep", "-fi", target],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _read_freecode_relay_endpoint(config_path: str | Path | None = None) -> tuple[str | None, int | None, str | None]:
+    """Read ONLY the loopback host/port from FreeCode's opencode.json. Never reads/returns apiKey."""
+    override = os.environ.get("FREECODE_OPENCODE_CONFIG", "").strip()
+    if override:
+        path = Path(override)
+    elif config_path:
+        path = Path(os.path.expandvars(str(config_path)))
+    else:
+        path = Path.home() / ".freecode" / "native" / "desktop" / "config" / "opencode" / "opencode.json"
+
+    if not path.is_file():
+        return None, None, "relay_config_missing"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None, None, "relay_config_unreadable"
+
+    if not isinstance(data, dict):
+        return None, None, "relay_config_invalid"
+    provider = None
+    for key in ("providers", "provider"):
+        section = data.get(key)
+        if isinstance(section, dict) and isinstance(section.get("freecode"), dict):
+            provider = section["freecode"]
+            break
+    if not provider:
+        return None, None, "freecode_provider_missing"
+
+    settings = provider.get("settings") if isinstance(provider.get("settings"), dict) else {}
+    raw_url = settings.get("baseURL") or provider.get("baseURL")
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return None, None, "missing_relay_url"
+    parsed = urlparse(raw_url.strip())
+    host = (parsed.hostname or "").strip().lower()
+    if parsed.scheme not in ("http", "https") or host not in _LOOPBACK_HOSTS or not parsed.port:
+        return None, None, "relay_not_loopback"
+    return host, int(parsed.port), None
+
+
+def _probe_relay_tcp(host: str | None, port: int | None, timeout_seconds: float = 1.5) -> bool:
+    if not host or not port:
+        return False
+    try:
+        with socket.create_connection((host, int(port)), timeout=max(0.2, float(timeout_seconds))):
+            return True
+    except OSError:
+        return False
+
+
+def _read_freecode_quota_via_plugin(plugin_dir: str | Path) -> dict[str, Any]:
+    """Read client-safe quota preview via dsh-freecode-connect lib/quota.js readFreecodeQuota()."""
+    quota_js = Path(plugin_dir) / "lib" / "quota.js"
+    if not quota_js.is_file():
+        return {"ok": False, "code": "quota_plugin_missing"}
+    quota_uri = quota_js.resolve().as_uri()
+    script = (
+        f"import({json.dumps(quota_uri)})"
+        ".then(m => console.log(JSON.stringify(m.readFreecodeQuota())))"
+        ".catch(e => { console.log(JSON.stringify({ok:false, code:String(e && e.code || 'quota_read_error')})); })"
+    )
+    try:
+        proc = subprocess.run(
+            ["node", "-e", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"ok": False, "code": "node_exec_failed"}
+    raw = (proc.stdout or "").strip()
+    if not raw:
+        return {"ok": False, "code": "quota_empty_output"}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {"ok": False, "code": "quota_invalid_json"}
+    except ValueError:
+        return {"ok": False, "code": "quota_invalid_json"}
+
+
+def _extract_usage_today_shared_daily(payload: Any) -> dict[str, Any] | None:
+    """Extract DeepSeek/Muse shared daily allowance (`usage.today`) from a read-only status payload."""
+    if not isinstance(payload, dict):
+        return None
+    today: dict[str, Any] | None = None
+    source: str | None = None
+    direct = payload.get("direct")
+    if isinstance(direct, dict):
+        direct_usage = direct.get("usage")
+        if isinstance(direct_usage, dict) and isinstance(direct_usage.get("today"), dict):
+            today = direct_usage["today"]
+            source = "status_url:direct"
+    if today is None:
+        accounts = payload.get("accounts")
+        if isinstance(accounts, list):
+            chosen_acc: dict[str, Any] | None = None
+            for acc in accounts:
+                if not isinstance(acc, dict):
+                    continue
+                usage = acc.get("usage")
+                if not isinstance(usage, dict) or not isinstance(usage.get("today"), dict):
+                    continue
+                if acc.get("active") is True or acc.get("isActive") is True or acc.get("current") is True:
+                    chosen_acc = acc
+                    break
+                if chosen_acc is None:
+                    chosen_acc = acc
+            if chosen_acc is not None:
+                today = chosen_acc["usage"]["today"]
+                source = "status_url:account"
+    if not isinstance(today, dict):
+        return None
+
+    rem_ratio = _to_float(today.get("remainingRatio"))
+    used_ratio = _to_float(today.get("usedRatio"))
+    if rem_ratio is None and used_ratio is not None:
+        rem_ratio = max(0.0, min(1.0, 1.0 - used_ratio))
+    if used_ratio is None and rem_ratio is not None:
+        used_ratio = max(0.0, min(1.0, 1.0 - rem_ratio))
+    if rem_ratio is None and used_ratio is None:
+        return None
+    return {
+        "usedRatio": round(used_ratio, 6) if used_ratio is not None else None,
+        "remainingRatio": round(rem_ratio, 6) if rem_ratio is not None else None,
+        "resetsAt": today.get("resetsAt"),
+        "source": source or "status_url",
+    }
+
+
+def _read_freecode_shared_daily_from_status_url(
+    status_url: str | None,
+    timeout_seconds: float = 1.5,
+) -> dict[str, Any] | None:
+    """Optionally read DeepSeek/Muse shared daily quota from a local read-only HTTP status URL."""
+    raw_url = str(status_url or "").strip()
+    if not raw_url:
+        return None
+    parsed = urlparse(raw_url)
+    host = (parsed.hostname or "").strip().lower()
+    if parsed.scheme not in ("http", "https") or host not in _LOOPBACK_HOSTS:
+        return None
+    timeout = min(1.5, max(0.2, float(timeout_seconds)))
+    req = Request(raw_url, method="GET", headers={"Accept": "application/json"})
+    try:
+        with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - loopback read-only endpoint only
+            body = resp.read(262144)
+        payload = json.loads(body.decode("utf-8", errors="replace"))
+    except Exception:  # noqa: BLE001 - optional read-only probe must never block routing
+        return None
+    return _extract_usage_today_shared_daily(payload)
+
+
+def probe_freecode_status(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Probe FreeCode desktop process, dynamic relay TCP port, and client-safe quota cache."""
+    fc_cfg = _get_freecode_config(config)
+    enabled = bool(fc_cfg.get("enabled", False))
+    if not enabled:
+        return {
+            "enabled": False,
+            "process_running": False,
+            "relay_reachable": False,
+            "relay_endpoint": None,
+            "relay_error": "freecode_disabled",
+            "quota": {"ok": False, "code": "freecode_disabled"},
+        }
+
+    process_running = _is_freecode_process_running(str(fc_cfg.get("process_name") or "freecode.exe"))
+    host, port, relay_err = _read_freecode_relay_endpoint(fc_cfg.get("relay_config_path"))
+    timeout_s = _to_float(fc_cfg.get("relay_probe_timeout_seconds"))
+    if timeout_s is None:
+        timeout_s = 1.5
+    relay_reachable = _probe_relay_tcp(host, port, timeout_s) if (process_running and host and port) else False
+    if process_running and host and port and not relay_reachable:
+        relay_err = "relay_unreachable"
+    quota = _read_freecode_quota_via_plugin(str(fc_cfg.get("plugin_dir") or DEFAULT_FREECODE_CONFIG["plugin_dir"]))
+    if isinstance(quota, dict) and not isinstance(quota.get("shared_daily"), dict):
+        shared_daily = _read_freecode_shared_daily_from_status_url(fc_cfg.get("status_url"), timeout_s)
+        if shared_daily is not None:
+            quota = dict(quota)
+            quota["shared_daily"] = shared_daily
+    return {
+        "enabled": True,
+        "process_running": process_running,
+        "relay_reachable": relay_reachable,
+        "relay_endpoint": f"{host}:{port}" if (host and port) else None,
+        "relay_error": relay_err,
+        "quota": quota,
+    }
+
+
+def _simulate_freecode_status(state: str, config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Build a simulated freecode probe dict for dry-run/--explain verification."""
+    if state == "live":
+        return probe_freecode_status(config)
+    if state == "no-process":
+        return {
+            "enabled": True,
+            "simulated": state,
+            "process_running": False,
+            "relay_reachable": False,
+            "relay_endpoint": "127.0.0.1:7814",
+            "relay_error": "process_not_running",
+            "quota": {"ok": True, "source": "simulated", "models": [{"id": "deepseek-flash-1214"}]},
+        }
+    if state == "no-relay":
+        return {
+            "enabled": True,
+            "simulated": state,
+            "process_running": True,
+            "relay_reachable": False,
+            "relay_endpoint": "127.0.0.1:7814",
+            "relay_error": "relay_unreachable",
+            "quota": {"ok": True, "source": "simulated", "models": [{"id": "deepseek-flash-1214"}]},
+        }
+    if state == "quota-low":
+        return {
+            "enabled": True,
+            "simulated": state,
+            "process_running": True,
+            "relay_reachable": True,
+            "relay_endpoint": "127.0.0.1:7814",
+            "relay_error": None,
+            "quota": {
+                "ok": True,
+                "source": "simulated",
+                "models": [
+                    {"id": "deepseek-flash-1214", "label": "DeepSeek 4.1 Flash 12-14"},
+                    {"id": "muse-ember", "label": "Muse Ember 1.1"},
+                ],
+                "shared_daily": {
+                    "usedRatio": 0.96,
+                    "remainingRatio": 0.04,
+                    "resetsAt": "2026-12-28T00:00:00Z",
+                    "source": "simulated",
+                },
+            },
+        }
+    return {
+        "enabled": True,
+        "simulated": state,
+        "process_running": True,
+        "relay_reachable": True,
+        "relay_endpoint": "127.0.0.1:7814",
+        "relay_error": None,
+        "quota": {"ok": False, "code": "quota_cache_missing"},
+    }
+
+
+def select_freecode_model(
+    status: dict[str, Any] | None,
+    *,
+    complexity: str = "medium",
+    config: dict[str, Any] | None = None,
+) -> tuple[str | None, str, dict[str, Any]]:
+    """Select the best freecode model (`freecode/<id>`) or return `(None, skip_reason, details)`."""
+    fc_cfg = _get_freecode_config(config)
+    st = status if isinstance(status, dict) else {}
+    level = str(complexity or "medium").strip().lower()
+    if level not in COMPLEXITY_LEVELS:
+        level = "medium"
+
+    min_rem = _to_float(fc_cfg.get("min_remaining_percent"))
+    if min_rem is None:
+        min_rem = 10.0
+
+    quota = st.get("quota") if isinstance(st.get("quota"), dict) else {}
+    shared_daily = quota.get("shared_daily") if isinstance(quota.get("shared_daily"), dict) else None
+    sd_rem_ratio = _to_float(shared_daily.get("remainingRatio")) if shared_daily else None
+    sd_used_ratio = _to_float(shared_daily.get("usedRatio")) if shared_daily else None
+    if sd_rem_ratio is None and sd_used_ratio is not None:
+        sd_rem_ratio = max(0.0, min(1.0, 1.0 - sd_used_ratio))
+    sd_rem_pct = round(sd_rem_ratio * 100.0, 2) if sd_rem_ratio is not None else None
+    sd_available = (shared_daily.get("available") is not False) if shared_daily else None
+    sd_resets_at = shared_daily.get("resetsAt") if shared_daily else None
+    sd_source = shared_daily.get("source") if shared_daily else None
+
+    details: dict[str, Any] = {
+        "enabled": bool(st.get("enabled", False)),
+        "process_running": bool(st.get("process_running", False)),
+        "relay_reachable": bool(st.get("relay_reachable", False)),
+        "relay_endpoint": st.get("relay_endpoint"),
+        "relay_error": st.get("relay_error"),
+        "quota_ok": bool(quota.get("ok", False)),
+        "quota_code": quota.get("code"),
+        "quota_observed_at": quota.get("observedAt"),
+        "shared_daily_remaining_percent": sd_rem_pct,
+        "shared_daily_resets_at": sd_resets_at,
+        "shared_daily_source": sd_source,
+        "min_remaining_percent": min_rem,
+        "selected_model": None,
+        "skip_reason": None,
+    }
+
+    if not st.get("enabled"):
+        details["skip_reason"] = "freecode_disabled"
+        return None, "freecode_disabled", details
+    if not st.get("process_running"):
+        details["skip_reason"] = "freecode_process_not_running"
+        return None, "freecode_process_not_running", details
+    if not st.get("relay_reachable"):
+        details["skip_reason"] = "freecode_relay_unreachable"
+        return None, "freecode_relay_unreachable", details
+    if not quota.get("ok"):
+        code = str(quota.get("code") or "quota_cache_missing")
+        reason = f"freecode_quota_unavailable:{code}"
+        details["skip_reason"] = reason
+        return None, reason, details
+
+    # 仅以 DeepSeek / Muse 的共享每日额度（shared_daily）判定耗尽；
+    # 绝不拿 promotion（Gemini Helium 周活动额度）误门控 DeepSeek / Muse。
+    shared_daily_exhausted = False
+    if shared_daily:
+        if sd_available is False:
+            shared_daily_exhausted = True
+        elif sd_rem_pct is not None and sd_rem_pct < min_rem:
+            shared_daily_exhausted = True
+
+    if shared_daily_exhausted:
+        details["skip_reason"] = "freecode_quota_exhausted"
+        return None, "freecode_quota_exhausted", details
+
+    available_ids: list[str] = []
+    for item in quota.get("models") or []:
+        if isinstance(item, dict):
+            mid = str(item.get("id") or "").strip()
+            if mid and mid not in EXCLUDED_FREECODE_MODELS and mid not in available_ids:
+                available_ids.append(mid)
+    if not available_ids:
+        details["skip_reason"] = "freecode_no_models"
+        return None, "freecode_no_models", details
+
+    priority_map = fc_cfg.get("model_priority") if isinstance(fc_cfg.get("model_priority"), dict) else {}
+    default_priority = DEFAULT_FREECODE_CONFIG["model_priority"]
+    ordered_candidates = priority_map.get(level) or default_priority.get(level) or default_priority["medium"]
+    chosen_id: str | None = None
+    for candidate in ordered_candidates:
+        cid = str(candidate).strip()
+        if cid in EXCLUDED_FREECODE_MODELS or cid not in available_ids:
+            continue
+        chosen_id = cid
+        break
+    if not chosen_id:
+        chosen_id = available_ids[0]
+
+    full_model = f"freecode/{chosen_id}"
+    details["selected_model"] = full_model
+    return full_model, "freecode_first_selected", details
 
 
 def _extract_neon_hours_to_reset(snapshot: dict[str, Any] | None) -> float | None:
@@ -241,17 +657,23 @@ def resolve_auto_choice(
     *,
     complexity: str = "medium",
     config: dict[str, Any] | None = None,
+    freecode_status: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """``--choice auto``：按实时额度与 complexity 智能分流（low->free / medium|high 充裕时优先 helium 省 wb2api 积分）。"""
+    """``--choice auto``：freecode 启用时按 freecode -> wb2api(dsh) -> helium -> free 路由；未启用时保持现役逻辑。"""
     level = str(complexity or "medium").strip().lower()
     if level not in COMPLEXITY_LEVELS:
         level = "medium"
 
     policy_cfg = _get_execution_routing_policy(config)
+    fc_cfg = _get_freecode_config(config)
+    freecode_first = bool(fc_cfg.get("enabled", False)) and bool(policy_cfg.get("prefer_freecode_first", True))
     prefer_helium_for_medium = bool(policy_cfg.get("prefer_helium_for_medium", True))
     wb2api_below_pct = _to_float(policy_cfg.get("prefer_helium_when_wb2api_below_percent"))
     if wb2api_below_pct is None:
         wb2api_below_pct = 30.0
+    wb2api_min_pct = _to_float(policy_cfg.get("wb2api_min_remaining_percent"))
+    if wb2api_min_pct is None:
+        wb2api_min_pct = 10.0
 
     routing = (snapshot or {}).get("routing") or {}
     decision = routing.get("decision") or {}
@@ -272,7 +694,9 @@ def resolve_auto_choice(
     neon_weekly = helium_state["neon_weekly"]
     neon_5h = helium_state["neon_5h"]
     neon_hours_to_reset = helium_state["neon_hours_to_reset"]
-    wb2api_pct = _to_float(((snapshot or {}).get("wb2api") or {}).get("remaining_percent"))
+    wb2api_info = (snapshot or {}).get("wb2api") or {}
+    wb2api_status = wb2api_info.get("status") if isinstance(wb2api_info, dict) else None
+    wb2api_pct = _to_float(wb2api_info.get("remaining_percent")) if isinstance(wb2api_info, dict) else None
 
     info: dict[str, Any] = {
         "complexity": level,
@@ -284,12 +708,43 @@ def resolve_auto_choice(
         "neon_hours_to_reset": neon_hours_to_reset,
         "before_reset_window": before_reset_window,
         "regular_abundant": regular_abundant,
+        "wb2api_status": wb2api_status,
         "wb2api_remaining_percent": wb2api_pct,
         "helium_available": helium_ok,
         "helium_abundant": helium_abundant,
+        "freecode_first": freecode_first,
+        "freecode": None,
+        "fallback_from": None,
+        "selected_model": None,
         "recommended_effort": None,
         "hint": None,
     }
+
+    if freecode_first:
+        fc_status = freecode_status if freecode_status is not None else probe_freecode_status(config)
+        fc_model, fc_reason, fc_details = select_freecode_model(fc_status, complexity=level, config=config)
+        info["freecode"] = fc_details
+        if fc_model:
+            info["choice"] = "freecode"
+            info["reason"] = fc_reason
+            info["selected_model"] = fc_model
+            info["recommended_effort"] = "high" if level == "high" else "low"
+            return "freecode", info
+
+        info["fallback_from"] = fc_reason
+        wb2api_ok = (wb2api_status in (None, "ok")) and (wb2api_pct is None or wb2api_pct >= wb2api_min_pct)
+        if wb2api_ok:
+            info["choice"] = "dsh"
+            info["reason"] = f"freecode_unavailable_fallback_wb2api:{fc_reason}"
+            info["recommended_effort"] = "high" if level == "high" else "low"
+            return "dsh", info
+        if helium_ok:
+            info["choice"] = "helium"
+            info["reason"] = f"freecode_wb2api_unavailable_fallback_helium:{fc_reason}"
+            return "helium", info
+        info["choice"] = "free"
+        info["reason"] = f"all_primary_unavailable_fallback_free:{fc_reason}"
+        return "free", info
 
     if level == "low":
         choice, reason = "free", "complexity_low_free"
@@ -506,6 +961,18 @@ def main() -> int:
     )
     parser.add_argument("--item", help="Optional Orca bot item number to link.")
     parser.add_argument("--keep-open", action="store_true", help="Keep worker open instead of auto-closing 2m after completion.")
+    parser.add_argument(
+        "--dry-run",
+        "--explain",
+        dest="dry_run",
+        action="store_true",
+        help="Print routing decision JSON without invoking orca orchestration worker-start.",
+    )
+    parser.add_argument(
+        "--simulate-freecode-state",
+        choices=("live", "no-process", "no-relay", "quota-low", "quota-missing"),
+        help="Override freecode probe state (only intended for --dry-run/--explain verification).",
+    )
     args = parser.parse_args()
 
     if args.continue_dispatch is not None:
@@ -580,11 +1047,66 @@ def main() -> int:
         and not args.strict_choice
         and bool(policy_cfg.get("redirect_dsh_to_helium", False))
     )
-    if choice in ("helium", "auto") or should_redirect_dsh:
+    if choice in ("freecode", "helium", "auto") or should_redirect_dsh:
         snapshot = load_quota_snapshot_cached(args.config, config)
 
+    fc_status_override: dict[str, Any] | None = None
+    if args.simulate_freecode_state:
+        fc_status_override = _simulate_freecode_status(args.simulate_freecode_state, config)
+
     if choice == "auto":
-        choice, auto_info = resolve_auto_choice(snapshot, complexity=args.complexity, config=config)
+        choice, auto_info = resolve_auto_choice(
+            snapshot,
+            complexity=args.complexity,
+            config=config,
+            freecode_status=fc_status_override,
+        )
+    elif choice == "freecode":
+        fc_status = fc_status_override if fc_status_override is not None else probe_freecode_status(config)
+        fc_model, fc_reason, fc_details = select_freecode_model(
+            fc_status,
+            complexity=args.complexity,
+            config=config,
+        )
+        if fc_model:
+            auto_info = {
+                "complexity": args.complexity,
+                "freecode": fc_details,
+                "selected_model": fc_model,
+                "recommended_effort": "high" if args.complexity == "high" else "low",
+                "choice": "freecode",
+                "reason": fc_reason,
+            }
+        elif args.strict_choice:
+            raise SystemExit(f"执行选项不可用: {fc_reason}")
+        else:
+            redirected_from = "freecode"
+            redirect_reason = fc_reason
+            wb2api_info = (snapshot or {}).get("wb2api") or {}
+            wb2api_status = wb2api_info.get("status") if isinstance(wb2api_info, dict) else None
+            wb2api_pct = _to_float(wb2api_info.get("remaining_percent")) if isinstance(wb2api_info, dict) else None
+            wb2api_min_pct = _to_float(policy_cfg.get("wb2api_min_remaining_percent"))
+            if wb2api_min_pct is None:
+                wb2api_min_pct = 10.0
+            wb2api_ok = (wb2api_status in (None, "ok")) and (wb2api_pct is None or wb2api_pct >= wb2api_min_pct)
+            helium_ok, _ = execution_choice_allowed("helium", snapshot)
+            if wb2api_ok:
+                choice = "dsh"
+            elif helium_ok:
+                choice = "helium"
+            else:
+                choice = "free"
+            auto_info = {
+                "complexity": args.complexity,
+                "freecode": fc_details,
+                "fallback_from": fc_reason,
+                "wb2api_status": wb2api_status,
+                "wb2api_remaining_percent": wb2api_pct,
+                "helium_available": helium_ok,
+                "choice": choice,
+                "reason": f"explicit_freecode_unavailable_fallback_{choice}:{fc_reason}",
+                "recommended_effort": ("high" if args.complexity == "high" else "low") if choice == "dsh" else None,
+            }
     elif should_redirect_dsh:
         helium_state = _evaluate_helium_routing(snapshot, policy_cfg)
         if helium_state["prefer_helium"]:
@@ -606,7 +1128,8 @@ def main() -> int:
     selected = execution.get("choices", {}).get(choice, {})
     defaults = EXECUTION_DEFAULTS[choice]
     agent = selected.get("agent", defaults[0])
-    model = args.model or selected.get("model", defaults[1])
+    auto_selected_model = (auto_info or {}).get("selected_model")
+    model = args.model or auto_selected_model or selected.get("model", defaults[1])
     recommended_effort = (auto_info or {}).get("recommended_effort")
     effective_effort_arg = args.effort
     if redirected_from == "dsh" and effective_effort_arg in DSH_ONLY_EFFORTS:
@@ -638,6 +1161,33 @@ def main() -> int:
         command.extend(["--item", str(args.item)])
     if args.keep_open:
         command.append("--keep-open")
+
+    if args.dry_run:
+        print(
+            json.dumps(
+                {
+                    "launched": False,
+                    "dry_run": True,
+                    "surface": "supervised_worker",
+                    "auto_close_after_done": not args.keep_open,
+                    "choice": choice,
+                    "complexity": args.complexity,
+                    "auto_resolution": auto_info,
+                    "auto_routing": auto_info,
+                    "redirected_from": redirected_from,
+                    "redirect_reason": redirect_reason,
+                    "agent": agent,
+                    "model": model,
+                    "effort": effort,
+                    "title": title,
+                    "quota_check": reason,
+                    "command": command,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
 
     result = subprocess.run(
         command,

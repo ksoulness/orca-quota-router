@@ -60,8 +60,8 @@ def _make_snapshot(
 class DispatchExecutionP1Tests(unittest.TestCase):
     def test_defaults_use_low_effort_for_dsh_and_free_pool_for_low(self):
         self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["dsh"][2], "low")
-        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["free"], ("dsh", "nas/group/free", "default"))
-        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["lite"], ("dsh", "nas/group/free", "default"))
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["free"], ("dsh", "nas/group/free", "low"))
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["lite"], ("dsh", "nas/group/free", "low"))
         self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["helium"], ("antigravity", "gemini-helium", "medium"))
 
     def test_auto_routes_low_to_free(self):
@@ -649,7 +649,10 @@ class ContinueDispatchTests(unittest.TestCase):
 
     def test_example_config_auto_routing_no_regression(self):
         # Verify routing logic using config.example.json (no production config.json dependency).
+        # The example ships the FreeCode channel enabled; this case pins the classic
+        # (freecode-first off) auto baseline so the outcome stays host-independent.
         cfg = json.loads(self.EXAMPLE_CONFIG.read_text(encoding="utf-8"))
+        cfg.setdefault("freecode", {})["enabled"] = False
         snap = _make_snapshot(neon_weekly=66.5, neon_5h=90.0, wb2api_pct=20.0)
         self.assertEqual(dispatch_execution.resolve_auto_choice(snap, complexity="low", config=cfg)[0], "free")
         self.assertEqual(dispatch_execution.resolve_auto_choice(snap, complexity="medium", config=cfg)[0], "helium")
@@ -660,6 +663,204 @@ class ContinueDispatchTests(unittest.TestCase):
         c_h, i_h = dispatch_execution.resolve_auto_choice(low_neon, complexity="high", config=cfg)
         self.assertEqual(c_h, "dsh")
         self.assertEqual(i_h["recommended_effort"], "high")
+
+
+class FreecodeFirstRoutingTests(unittest.TestCase):
+    def _cfg(self, *, enabled: bool = True, min_rem: float = 10.0, wb2api_min: float = 10.0) -> dict:
+        return {
+            "freecode": {
+                "enabled": enabled,
+                "min_remaining_percent": min_rem,
+                "skip_all_on_promotion_exhausted": True,
+                "model_priority": {
+                    "low": ["deepseek-flash-1214", "muse-ember"],
+                    "medium": ["deepseek-flash-1214", "muse-ember"],
+                    "high": ["deepseek-flash-1214", "muse-ember"],
+                },
+            },
+            "execution_routing": {
+                "prefer_freecode_first": True,
+                "wb2api_min_remaining_percent": wb2api_min,
+                "redirect_dsh_to_helium": True,
+            },
+        }
+
+    def _fc_status(
+        self,
+        *,
+        enabled: bool = True,
+        running: bool = True,
+        relay: bool = True,
+        quota_ok: bool = True,
+        promo_ratio: float = 0.92,
+        promo_available: bool = True,
+        shared_daily: dict | None = None,
+    ) -> dict:
+        quota = {
+            "ok": quota_ok,
+            "code": None if quota_ok else "quota_cache_missing",
+            "observedAt": "2026-12-27T16:56:45Z",
+            "models": [
+                {"id": "deepseek-flash-1214", "label": "DeepSeek 4.1 Flash 12-14"},
+                {"id": "muse-ember", "label": "Muse Ember 1.1"},
+                {"id": "gemini-helium", "label": "Gemini Helium"},
+            ],
+            "promotion": {
+                "model": "gemini-helium",
+                "label": "Gemini Helium",
+                "remainingRatio": promo_ratio,
+                "usedRatio": round(1.0 - promo_ratio, 5),
+                "available": promo_available,
+                "resetsAt": "2027-01-03T13:36:24.504Z",
+            },
+        }
+        if shared_daily is not None:
+            quota["shared_daily"] = shared_daily
+        return {
+            "enabled": enabled,
+            "process_running": running,
+            "relay_reachable": relay,
+            "relay_endpoint": "127.0.0.1:7814",
+            "relay_error": None if relay else "relay_unreachable",
+            "quota": quota,
+        }
+
+    def test_freecode_first_for_all_complexities(self):
+        snap = _make_snapshot(neon_weekly=80.0, neon_5h=90.0, wb2api_pct=20.0)
+        cfg = self._cfg()
+        st = self._fc_status()
+        c_l, i_l = dispatch_execution.resolve_auto_choice(snap, complexity="low", config=cfg, freecode_status=st)
+        self.assertEqual(c_l, "freecode")
+        self.assertEqual(i_l["selected_model"], "freecode/deepseek-flash-1214")
+        self.assertEqual(i_l["recommended_effort"], "low")
+        c_m, i_m = dispatch_execution.resolve_auto_choice(snap, complexity="medium", config=cfg, freecode_status=st)
+        self.assertEqual(c_m, "freecode")
+        self.assertEqual(i_m["selected_model"], "freecode/deepseek-flash-1214")
+        c_h, i_h = dispatch_execution.resolve_auto_choice(snap, complexity="high", config=cfg, freecode_status=st)
+        self.assertEqual(c_h, "freecode")
+        self.assertEqual(i_h["selected_model"], "freecode/deepseek-flash-1214")
+        self.assertEqual(i_h["recommended_effort"], "high")
+
+    def test_freecode_excludes_gemini_helium_even_if_configured(self):
+        cfg = self._cfg()
+        cfg["freecode"]["model_priority"]["high"] = ["gemini-helium", "muse-ember"]
+        st = self._fc_status()
+        fc_model, fc_reason, _ = dispatch_execution.select_freecode_model(st, complexity="high", config=cfg)
+        self.assertEqual(fc_reason, "freecode_first_selected")
+        self.assertEqual(fc_model, "freecode/muse-ember")
+
+        # When only gemini-helium is in quota.models, select_freecode_model skips freecode
+        st_only_helium = self._fc_status()
+        st_only_helium["quota"]["models"] = [{"id": "gemini-helium", "label": "Gemini Helium"}]
+        fc_model2, fc_reason2, _ = dispatch_execution.select_freecode_model(st_only_helium, complexity="high", config=cfg)
+        self.assertIsNone(fc_model2)
+        self.assertEqual(fc_reason2, "freecode_no_models")
+
+    def test_fallback_chain_freecode_to_wb2api_to_helium_to_free(self):
+        cfg = self._cfg(min_rem=10.0, wb2api_min=10.0)
+        # 1) freecode down, wb2api ok -> dsh (not hijacked by redirect_dsh_to_helium)
+        snap_wb = _make_snapshot(neon_weekly=80.0, neon_5h=90.0, wb2api_pct=15.0)
+        c1, i1 = dispatch_execution.resolve_auto_choice(
+            snap_wb, complexity="medium", config=cfg, freecode_status=self._fc_status(running=False)
+        )
+        self.assertEqual(c1, "dsh")
+        self.assertIn("freecode_process_not_running", i1["reason"])
+
+        # 2) freecode relay down, wb2api ok -> dsh
+        c2, i2 = dispatch_execution.resolve_auto_choice(
+            snap_wb, complexity="medium", config=cfg, freecode_status=self._fc_status(relay=False)
+        )
+        self.assertEqual(c2, "dsh")
+        self.assertIn("freecode_relay_unreachable", i2["reason"])
+
+        # 3) helium promotion exhausted (0%, available=False) does NOT block DeepSeek/Muse
+        snap_low_wb = _make_snapshot(neon_weekly=80.0, neon_5h=90.0, wb2api_pct=5.0)
+        c_promo_zero, i_promo_zero = dispatch_execution.resolve_auto_choice(
+            snap_low_wb,
+            complexity="medium",
+            config=cfg,
+            freecode_status=self._fc_status(promo_ratio=0.0, promo_available=False),
+        )
+        self.assertEqual(c_promo_zero, "freecode")
+        self.assertEqual(i_promo_zero["selected_model"], "freecode/deepseek-flash-1214")
+        self.assertNotIn("promotion_remaining_percent", i_promo_zero["freecode"])
+        self.assertIsNone(i_promo_zero["freecode"]["shared_daily_remaining_percent"])
+
+        # 4) shared_daily exhausted (<10%), wb2api low, helium ok -> helium
+        c3, i3 = dispatch_execution.resolve_auto_choice(
+            snap_low_wb,
+            complexity="medium",
+            config=cfg,
+            freecode_status=self._fc_status(
+                shared_daily={"remainingRatio": 0.05, "usedRatio": 0.95, "resetsAt": "2026-12-28T00:00:00Z", "source": "status_url:direct"}
+            ),
+        )
+        self.assertEqual(c3, "helium")
+        self.assertIn("freecode_quota_exhausted", i3["reason"])
+        self.assertEqual(i3["freecode"]["shared_daily_remaining_percent"], 5.0)
+        self.assertEqual(i3["freecode"]["shared_daily_source"], "status_url:direct")
+
+        # 5) shared_daily exhausted, wb2api low, helium exhausted -> free
+        snap_none = _make_snapshot(provider="none", neon_weekly=2.0, neon_5h=1.0, neon_tier="exhausted", wb2api_pct=5.0)
+        c4, i4 = dispatch_execution.resolve_auto_choice(
+            snap_none,
+            complexity="medium",
+            config=cfg,
+            freecode_status=self._fc_status(
+                shared_daily={"remainingRatio": 0.0, "usedRatio": 1.0, "available": False, "source": "status_url:direct"}
+            ),
+        )
+        self.assertEqual(c4, "free")
+        self.assertIn("all_primary_unavailable_fallback_free", i4["reason"])
+
+    def test_extract_usage_today_shared_daily_and_panel_drops_promotion(self):
+        sd_direct = dispatch_execution._extract_usage_today_shared_daily(
+            {"direct": {"usage": {"today": {"usedRatio": 0.2, "resetsAt": "2026-12-28T00:00:00Z"}}}}
+        )
+        self.assertEqual(sd_direct["remainingRatio"], 0.8)
+        self.assertEqual(sd_direct["usedRatio"], 0.2)
+        self.assertEqual(sd_direct["source"], "status_url:direct")
+
+        sd_acc = dispatch_execution._extract_usage_today_shared_daily(
+            {
+                "accounts": [
+                    {"active": False, "usage": {"today": {"remainingRatio": 0.1}}},
+                    {"active": True, "usage": {"today": {"remainingRatio": 1.0, "resetsAt": "2026-12-28T00:00:00Z"}}},
+                ]
+            }
+        )
+        self.assertEqual(sd_acc["remainingRatio"], 1.0)
+        self.assertEqual(sd_acc["source"], "status_url:account")
+
+        panel_html = (Path(__file__).resolve().parent / "orca-plugin" / "panel" / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("fc.promotion", panel_html)
+        self.assertNotIn("data.promotion", panel_html)
+        self.assertIn("fc?.shared_daily?.remaining_percent", panel_html)
+        self.assertIn("DeepSeek / Muse", panel_html)
+
+    def test_relay_endpoint_ignores_apikey_and_rejects_non_loopback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "opencode.json"
+            p.write_text(
+                json.dumps(
+                    {
+                        "providers": {
+                            "freecode": {
+                                "settings": {"baseURL": "http://127.0.0.1:9999/v1", "apiKey": "SECRET_DO_NOT_LEAK"}
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            host, port, err = dispatch_execution._read_freecode_relay_endpoint(p)
+            self.assertEqual((host, port, err), ("127.0.0.1", 9999, None))
+
+            p.write_text(
+                json.dumps({"providers": {"freecode": {"settings": {"baseURL": "http://example.com:9999/v1"}}}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(dispatch_execution._read_freecode_relay_endpoint(p), (None, None, "relay_not_loopback"))
 
 
 if __name__ == "__main__":

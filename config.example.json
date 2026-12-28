@@ -90,9 +90,9 @@
         "choices": {
           "dsh": {
             "agent": "dsh",
-            "model": "nas/group/deepseek-v4-1-flash",
-            "effort": "low",
-            "display": "dsh-DeepSeekv4.1flash"
+            "model": "group/freecode-ds-fb",
+            "effort": "high",
+            "display": "dsh-fcwb-DeepSeek"
           }
         }
       },
@@ -127,16 +127,22 @@
         "label": "第三层执行（[工作者]子聊天）",
         "default_choice": "auto",
         "choices": {
+          "freecode": {
+            "agent": "dsh",
+            "model": "freecode/deepseek-flash-1214",
+            "effort": "low",
+            "display": "dsh-freecode（第三层首发）"
+          },
           "dsh": {
             "agent": "dsh",
-            "model": "nas/group/deepseek-v4-1-flash",
-            "effort": "low",
-            "display": "dsh-DeepSeekv4.1flash"
+            "model": "group/freecode-ds-fb",
+            "effort": "high",
+            "display": "dsh-fcwb-DeepSeek"
           },
           "free": {
             "agent": "dsh",
             "model": "nas/group/free",
-            "effort": "default",
+            "effort": "low",
             "display": "dsh-free（仅简单任务）"
           },
           "helium": {
@@ -319,8 +325,16 @@
     "note": "普通支线长聊（非固定 0.🧭主控、非自动化绑定）：超 max 后 auto 只向该 Bot Home 发支线换卷 nudge，由该 Bot 整理摘要后执行 rollover-branch 续接。"
   },
   "execution_routing": {
+    "prefer_freecode_first": true,
+    "freecode_fallback_chain": [
+      "freecode",
+      "wb2api",
+      "helium",
+      "free"
+    ],
+    "wb2api_min_remaining_percent": 10.0,
     "prefer_helium_for_medium": true,
-    "redirect_dsh_to_helium": false,
+    "redirect_dsh_to_helium": true,
     "prefer_helium_when_neon_weekly_min_percent": 30.0,
     "prefer_helium_when_neon_5h_min_percent": 10.0,
     "prefer_helium_before_reset_hours": 48.0,
@@ -346,5 +360,29 @@
     "stalled_minutes": 25,
     "note": "0-Token 工作者停滞/弹窗看门狗（Win 事项 433 方案 1）：waitingOnHuman == yes（或 blocked/waiting_permission）立刻告警；state == working 且 >= stalled_minutes 无活动推进才告警（硬夹在 20~30 分钟之间）。纯只读 orca agent list / worker-list / worker-show，绝不消耗 Token。"
   },
-  "analysis_chats": {}
+  "analysis_chats": {},
+  "freecode": {
+    "enabled": true,
+    "plugin_dir": "D:\\Program Files\\DSH\\profiles\\acp\\node_modules\\dsh-freecode-connect",
+    "relay_config_path": "%USERPROFILE%\\.freecode\\native\\desktop\\config\\opencode\\opencode.json",
+    "process_name": "freecode.exe",
+    "relay_probe_timeout_seconds": 1.5,
+    "min_remaining_percent": 10.0,
+    "skip_all_on_promotion_exhausted": true,
+    "model_priority": {
+      "low": [
+        "deepseek-flash-1214",
+        "muse-ember"
+      ],
+      "medium": [
+        "deepseek-flash-1214",
+        "muse-ember"
+      ],
+      "high": [
+        "deepseek-flash-1214",
+        "muse-ember"
+      ]
+    },
+    "note": "FreeCode dsh-freecode-connect 作为第三层首发，仅保留 deepseek-flash-1214 与 muse-ember（low/medium/high 均优先 deepseek-flash-1214，其次 muse-ember），不以 Gemini Helium 的 promotion 活动额度作为门控或展示口径。仅当存在 shared_daily（DeepSeek / Muse 共享每日额度，可通过可选 status_url 从 DSH 本地只读接口读取）且剩余 < min_remaining_percent 时判为耗尽；纯桌面中继模式未落盘每日余量时，只要 freecode.exe 运行、本地 relay 可达且模型缓存可读即命中，否则依次回退 wb2api(dsh) -> AGY Helium -> free。"
+  }
 }
