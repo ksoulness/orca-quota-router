@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """FreeCode Desktop relay bridge for Magpie (item 666).
 
-Exposes an Anthropic-Messages-compatible endpoint on 127.0.0.1:18750 and
-forwards to the FreeCode Desktop local relay.
+Exposes an Anthropic-Messages-compatible endpoint on 127.0.0.1:18080 (override
+via FREECODE_BRIDGE_PORT) and forwards to the FreeCode Desktop local relay.
 
 Why: Magpie's `freecode` provider comes from the third-party plugin
 `github:LuckerYan/magpie-plugin-freecode` (a separate sign-in). The owner wants
@@ -32,7 +32,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 
-PORT = int(os.environ.get("FREECODE_BRIDGE_PORT", "18750"))
+PORT = int(os.environ.get("FREECODE_BRIDGE_PORT", "18080"))
 LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "freecode_desktop_bridge.log")
 
 

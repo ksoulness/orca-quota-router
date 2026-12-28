@@ -25,7 +25,7 @@
 8. [0-Token 工作者看门狗 + 按需 `@verifier` 盲审 + 省流定档](#0-token-工作者看门狗--按需-verifier-盲审--省流定档v39--win-事项-433-方案-123) — `worker_monitor`（`waitingOnHuman` 立刻告警 + `>=25m` 停滞告警）、`--steer` 急刹车、`--reviewer dsh|lite` 只读盲审、`conserve` 仅新建/换卷降 `medium`、耗 Token 功能默认绝不自动触发铁律
 9. [安全与隐私原则](#安全与隐私原则) — 脱敏与只读边界
 10. [延伸阅读](#延伸阅读) — 其余专项文档
-11. [Win 本机专属 `fcwb-DeepSeek` 组 · FreeCode 桌面端通道](docs/WIN-LOCAL-FREECODE-GROUP.md) — 只在 Win 本机 Magpie 建的 `freecode-desktop → wb2api` 路由组、桌面 relay 桥、**不能在 linux 源头建**的硬约束
+11. [可选扩展：Windows 本机 FreeCode 桌面 relay 桥](docs/WIN-LOCAL-FREECODE-GROUP.md) — **仅限 Windows 本机装有 FreeCode 桌面端且自建本地网关的高级用户**（默认关闭）
 
 ---
 
@@ -75,8 +75,8 @@ orca-quota-router/
 │   ├── SIDECAR-CLI.md                     # 原地跨 Agent 切模型与队列清理原理（PR #67731 旁路 CLI）
 │   ├── COST-OPTIMIZATION.md               # 动脑/机械分离：免费 group/lite 兜底 + --precheck 0-Token 实战
 │   ├── UPSTREAM-RESET-MONITOR.md          # 上游重置监控（Muse / 外部 Agent）配置与接入指南（消息模板 / 时间三档 / 状态升级 / 两种接入方式）
-│   ├── WIN-LOCAL-FREECODE-GROUP.md        # Win 本机专属 fcwb-DeepSeek 组（FreeCode 桌面 relay 桥 → wb2api）：只能 Win 建，不能 linux 建
-│   └── win-freecode-bridge/               # 该组用的 127.0.0.1:18750 桥与开机 daemon 脚本拷贝
+│   ├── WIN-LOCAL-FREECODE-GROUP.md        # 可选扩展（默认关闭）：Windows 本机 FreeCode 桌面 relay 桥接入说明
+│   └── win-freecode-bridge/               # 可选扩展：本机回环桥与开机启动脚本示例（默认端口 18080）
 ├── bot-templates/router/
 │   ├── SOUL.md                            # Router Bot SOUL 模板
 │   ├── MEMORY.example.md                  # Router Bot 记忆模板
@@ -437,19 +437,17 @@ python dispatch_review.py --reviewer lite --task "<验收目标>" --context "<�
 
 ---
 
-## Win 本机专属 `fcwb-DeepSeek` 组 · FreeCode 桌面端通道（2026-12-28）
+## 可选扩展：Windows 本机 FreeCode 桌面 relay 桥（默认关闭）
 
-第一层主聊天与第三层 `--choice dsh` 主力现在都指向 `group/freecode-ds-fb`（显示名 **fcwb-DeepSeek**）：
-**FreeCode 桌面端免费通道**优先，**自建 wb2api 账号池**兜底（`routing=order` · `stays=session`）。
+> ⚠️ **可选高级扩展**：仅限 Windows 本机装有 FreeCode 桌面端且自建本地 Magpie 网关的高级用户。
+> 开源模板 `config.example.json` 默认关闭（`freecode.enabled: false`、`execution_routing.prefer_freecode_first: false`），开箱用户无需安装。
 
-> ⚠️ **这个组只能建在 Win 本机 Magpie（`127.0.0.1:3425`），不能在 linux Magpie 源头（`linux-magpie:17864`）新建** ——
-> freecode 腿依赖本机 FreeCode 桌面客户端（`freecode.exe` 的 local relay），linux 没这个客户端，建了也是 not served / 403。
+> ⚠️ **只能建在 Windows 本机 Magpie（`127.0.0.1:<LOCAL_MAGPIE_PORT>`），不能在上游网关（`<UPSTREAM_MAGPIE_HOST>:<PORT>`）新建** ——
+> FreeCode 腿依赖本机 FreeCode 桌面客户端（`freecode.exe` 的 local relay），远端主机没有该客户端，建了也是 not served / 403。
 
-- 组成：`freecode-desktop/deepseek-4.1-flash`（本机 18750 桥 → FreeCode 桌面 relay）→ `nas/group/deepseek-v4-1-flash`（linux Magpie → `wb2api/cn:deepseek-v4.1-flash`）。
-- 桌面 relay 只讲 Anthropic `/v1/messages` 且要引擎身份头（`user-agent: opencode/latest/<ver>/desktop` + `x-freecode-conversation*`）→ 本机起 `127.0.0.1:18750` 小桥
-  `docs/win-freecode-bridge/freecode_desktop_bridge.py`（`relayOrigin/relayKey` 按 `opencode.json` mtime 现读，重启换端口/key 免改配置；`HKCU\...\Run\FreeCodeDesktopBridge` 自启）。
-- 旧路 `github:LuckerYan/magpie-plugin-freecode` 插件已 `off`（12-28 起 403 `desktop_client_required`），**不要回退**。
-- 两层 `dsh` 档 `effort` 同为 `high`（2026-12-28 起；第三层 helium 仍 `medium`，free / freecode 仍 `low`）。
+- 示例组成：`freecode-desktop/deepseek-4.1-flash`（本机 `127.0.0.1:18080` 桥 → FreeCode 桌面 relay，端口可通过 `FREECODE_BRIDGE_PORT` 覆盖）→ `nas/group/deepseek-v4-1-flash`（上游 Magpie → `wb2api` 兜底）。
+- 桌面 relay 只讲 Anthropic `/v1/messages` 且要引擎身份头（`user-agent: opencode/latest/<ver>/desktop` + `x-freecode-conversation*`）→ 本机可起回环小桥 `docs/win-freecode-bridge/freecode_desktop_bridge.py`（`relayOrigin/relayKey` 按 `opencode.json` mtime 现读，重启换端口/key 免改配置）。
+- 如需在生产配置启用，请手动将 `config.json` 中 `freecode.enabled` 设为 `true`，并将 `freecode.plugin_dir` 设为本机 `dsh-freecode-connect` 插件目录（或通过环境变量 `FREECODE_PLUGIN_DIR` 传入）。
 - 建组 CLI、依赖链、验证与回滚见 [docs/WIN-LOCAL-FREECODE-GROUP.md](docs/WIN-LOCAL-FREECODE-GROUP.md)。
 
 ---
@@ -467,4 +465,4 @@ python dispatch_review.py --reviewer lite --task "<验收目标>" --context "<�
 - [docs/SIDECAR-CLI.md](docs/SIDECAR-CLI.md) — 原地切模型、清队列与停对话旁路 CLI 说明
 - [docs/COST-OPTIMIZATION.md](docs/COST-OPTIMIZATION.md) — 动脑/机械分离 + `group/lite` 免费池 + `--precheck` 降本指南
 - [docs/UPSTREAM-RESET-MONITOR.md](docs/UPSTREAM-RESET-MONITOR.md) — 上游重置监控（Muse / 外部 Agent）配置与接入指南：消息模板、时间三档、状态升级与两种接入方式
-- [docs/WIN-LOCAL-FREECODE-GROUP.md](docs/WIN-LOCAL-FREECODE-GROUP.md) — Win 本机专属 `fcwb-DeepSeek` 组（FreeCode 桌面 relay 桥 → wb2api）与「不能 linux 建」约束
+- [docs/WIN-LOCAL-FREECODE-GROUP.md](docs/WIN-LOCAL-FREECODE-GROUP.md) — 可选扩展：Windows 本机 FreeCode 桌面 relay 桥接入说明（默认关闭）

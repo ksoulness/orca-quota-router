@@ -1,9 +1,12 @@
-# Win 本机专属组 `fcwb-DeepSeek`（`group/freecode-ds-fb`）· FreeCode 桌面端通道
+# 可选扩展（Windows 高级用户）：本机 FreeCode 桌面端 relay 桥与路由组（默认关闭）
 
-> ⚠️ **这个组只能建在 Win 本机 Magpie（`127.0.0.1:3425`）的 `providers.json` 里。**
-> **不要**在 linux Magpie（`linux-magpie:17864`，即 Magpie 源头）建同款组 —— 它的第一腿依赖本机
-> FreeCode 桌面客户端（`freecode.exe` 的 local relay，端口/key 每次重启轮换），linux 没有这个客户端，
-> 建了只会 not served / 403。linux 那边只需保留 `group/deepseek-v4-1-flash`（wb2api）这一腿做兜底目标。
+> **适用范围**：本扩展为**可选扩展**，仅限 **Windows 本机装有 FreeCode 桌面端且自建本地网关的高级用户**。
+> 默认开源模板 `config.example.json` 中 `freecode.enabled: false`、`execution_routing.prefer_freecode_first: false`，普通开箱用户无需配置。
+
+> ⚠️ **这个组只能建在 Windows 本机 Magpie（`127.0.0.1:<LOCAL_MAGPIE_PORT>`）的 `providers.json` 里。**
+> **不要**在上游 Magpie（`<UPSTREAM_MAGPIE_HOST>:<PORT>`）建同款组 —— 它的第一腿依赖本机
+> FreeCode 桌面客户端（`freecode.exe` 的 local relay，端口/key 每次重启轮换），远端主机没有这个客户端，
+> 建了只会 not served / 403。上游只需保留 `group/deepseek-v4-1-flash`（wb2api）这一腿做兜底目标。
 
 ## 1. 组是什么
 
@@ -12,7 +15,7 @@
 
 | 序号 | 成员 | 通道 |
 | --- | --- | --- |
-| 1 | `freecode-desktop/deepseek-4.1-flash` | **FreeCode 桌面端**：本机 Magpie 自定义 provider → `127.0.0.1:18750` 桥 → `freecode.exe` local relay（`~/.freecode/native/desktop/config/opencode/opencode.json` 的 `relayOrigin`/`relayKey`） → FreeCode Cloud |
+| 1 | `freecode-desktop/deepseek-4.1-flash` | **FreeCode 桌面端**：本机 Magpie 自定义 provider → `127.0.0.1:18080` 桥（可通过 `FREECODE_BRIDGE_PORT` 覆盖） → `freecode.exe` local relay（`~/.freecode/native/desktop/config/opencode/opencode.json` 的 `relayOrigin`/`relayKey`） → FreeCode Cloud |
 | 2 | `nas/group/deepseek-v4-1-flash` | **兜底**：远程 linux Magpie → `wb2api/cn:deepseek-v4.1-flash`（自建 wb2api 账号池，`nas/group/deepseek-v4-1-flash` 组本身只有这一条） |
 
 - `routing=order`（先用第一腿，不能答才落到第二腿）+ `stays=session`（同一会话粘性）。
@@ -26,13 +29,13 @@
 
 ```
 DSH / Orca chat model ["magpie","group/freecode-ds-fb"]
-  └─ Win 本机 Magpie  127.0.0.1:3425  (/v1)
+  └─ Win 本机 Magpie  127.0.0.1:<LOCAL_MAGPIE_PORT>  (/v1)
        └─ group/freecode-ds-fb   routing=order · stays=session
             ├─ freecode-desktop/deepseek-4.1-flash
-            │     └─ http://127.0.0.1:18750   scripts/freecode_desktop_bridge.py（仅回环）
+            │     └─ http://127.0.0.1:18080   freecode_desktop_bridge.py（仅回环，可用 FREECODE_BRIDGE_PORT 覆盖）
             │           └─ FreeCode Desktop relay  ← opencode.json relayOrigin / relayKey（重启会轮换）
             │                 └─ FreeCode Cloud
-            └─ nas/group/deepseek-v4-1-flash → linux Magpie linux-magpie:17864
+            └─ nas/group/deepseek-v4-1-flash → 上游 Magpie <UPSTREAM_MAGPIE_HOST>:<PORT>
                   └─ wb2api/cn:deepseek-v4.1-flash（自建 wb2api 账号池）
 ```
 
@@ -42,7 +45,7 @@ FreeCode 桌面 relay 只讲 Anthropic `POST /v1/messages`；其网关还会拒�
 （403 `FreeCode hit an unexpected error`）。桌面端又没有 OpenAI 兼容口（`/v1/chat/completions` 404）。
 所以本机起一个只回环的小桥：
 
-- `freecode_desktop_bridge.py`（`127.0.0.1:18750`，见 `bot/scripts/`，本仓 `docs/win-freecode-bridge/` 有一份拷贝）：
+- `freecode_desktop_bridge.py`（默认 `127.0.0.1:18080`，可通过 `FREECODE_BRIDGE_PORT` 覆盖，见本仓 `docs/win-freecode-bridge/`）：
   - `POST /v1/messages` → 转发桌面 relay；`GET /v1/models` 回一条 `deepseek-4.1-flash`；`GET /health`。
   - 每次请求按 `opencode.json` 的 mtime 现读 `relayOrigin` / `relayKey` → 桌面重启（换端口换 key）不用改配置。
   - 补身份头：`user-agent: opencode/latest/<engineVersion>/desktop`（读
@@ -56,12 +59,12 @@ FreeCode 桌面 relay 只讲 Anthropic `POST /v1/messages`；其网关还会拒�
 ## 4. 建组与接线（Win 本机 Magpie CLI）
 
 ```powershell
-magpie provider add freecode-desktop url=http://127.0.0.1:18750/v1 anthropic=http://127.0.0.1:18750 key=freecode-desktop-bridge models=deepseek-4.1-flash
+magpie provider add freecode-desktop url=http://127.0.0.1:18080/v1 anthropic=http://127.0.0.1:18080 key=freecode-desktop-bridge models=deepseek-4.1-flash
 magpie model api freecode-desktop/deepseek-4.1-flash anthropic
 magpie group add fcwb-DeepSeek models=freecode-desktop/deepseek-4.1-flash,nas/group/deepseek-v4-1-flash routing=order stays=session
 ```
 
-- DSH 下拉可见性由 `C:\Users\Administrator\.config\magpie\settings.json` 的 `pickedModels.dsh` 打勾 `group/freecode-ds-fb`；
+- DSH 下拉可见性由 `%USERPROFILE%\.config\magpie\settings.json` 的 `pickedModels.dsh` 打勾 `group/freecode-ds-fb`；
   改完要重启 Orca（或换新卷）才刷新下拉。
 - `freecode-desktop` 的 key 是占位（`freecode-desktop-bridge`）；真正的 relayKey 由桥注入。
 

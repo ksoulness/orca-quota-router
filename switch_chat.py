@@ -19,7 +19,7 @@ from quota_router import CONFIG_PATH, load_config, resolve_orca_bin, sol_plan_al
 
 HERE = Path(__file__).resolve().parent
 COLLECTOR = HERE / "collect_quota.py"
-DEFAULT_SIDECAR = Path(r"F:\User\OrcaBuild\pr67731-cli\out\orca-pr67731.cjs")
+DEFAULT_SIDECAR = Path(os.environ.get("ORCA_SIDECAR_CLI", "__unconfigured_sidecar_cli__"))
 DEFAULT_ANALYSIS_BASE_TITLE = "0.🧭主控：分析与规划"
 
 OWNER_ONLY_PRESETS = frozenset({"claude", "carbon", "astra", "opus", "pjdsh", "pjpi"})
@@ -310,8 +310,8 @@ def resolve_preset(
         if not choice and effective_name == "free":
             choice = exec_choices.get("lite", {})
         defaults = {
-            "dsh": ("dsh", "group/freecode-ds-fb", "low"),
-            "free": ("dsh", "nas/group/free", "low"),
+            "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "low"),
+            "free": ("dsh", "nas/group/free", "default"),
             "helium": ("antigravity", "gemini-helium", "medium"),
         }[effective_name]
         agent = choice.get("agent", defaults[0])

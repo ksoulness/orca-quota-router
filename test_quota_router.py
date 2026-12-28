@@ -220,7 +220,7 @@ class RouterTests(unittest.TestCase):
         execution = CONFIG["diy"]["layers"]["execution"]
         self.assertEqual(execution["default_choice"], "auto")
         self.assertEqual(execution["choices"]["dsh"]["agent"], "dsh")
-        self.assertEqual(execution["choices"]["dsh"]["effort"], "high")
+        self.assertEqual(execution["choices"]["dsh"]["effort"], "low")
         self.assertNotIn("lite", execution["choices"])
         self.assertEqual(execution["choices"]["free"]["model"], "nas/group/free")
         self.assertEqual(execution["choices"]["helium"]["agent"], "antigravity")

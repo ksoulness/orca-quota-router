@@ -105,7 +105,7 @@ def utc_now_iso() -> str:
 def _orca_candidate_paths() -> list[Path]:
     """Common install locations for the Orca CLI (no hardcoded usernames)."""
     local = str(os.environ.get("LOCALAPPDATA") or "").strip()
-    paths: list[Path] = [Path(r"D:\Agent-Trials\Orca\resources\bin\orca.exe")]
+    paths: list[Path] = []
     if local:
         paths.append(Path(local) / "Programs" / "Orca" / "resources" / "bin" / "orca.exe")
     return paths
@@ -207,6 +207,10 @@ def _iso_to_epoch(value: Any) -> float | None:
 
 def load_config(path: str | Path | None = None) -> dict[str, Any]:
     config_path = Path(path) if path else CONFIG_PATH
+    if not config_path.is_file() and config_path.resolve() == CONFIG_PATH.resolve():
+        example = HERE / "config.example.json"
+        if example.is_file():
+            config_path = example
     return json.loads(config_path.read_text(encoding="utf-8-sig"))
 
 

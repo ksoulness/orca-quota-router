@@ -59,9 +59,9 @@ def _make_snapshot(
 
 class DispatchExecutionP1Tests(unittest.TestCase):
     def test_defaults_use_low_effort_for_dsh_and_free_pool_for_low(self):
-        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["dsh"][2], "low")
-        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["free"], ("dsh", "nas/group/free", "low"))
-        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["lite"], ("dsh", "nas/group/free", "low"))
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["dsh"], ("dsh", "nas/group/deepseek-v4-1-flash", "low"))
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["free"], ("dsh", "nas/group/free", "default"))
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["lite"], ("dsh", "nas/group/free", "default"))
         self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["helium"], ("antigravity", "gemini-helium", "medium"))
 
     def test_auto_routes_low_to_free(self):

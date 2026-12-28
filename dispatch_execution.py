@@ -31,16 +31,16 @@ COMPLEXITY_LEVELS = ("low", "medium", "high")
 EXECUTION_CHOICES = ("freecode", "dsh", "free", "lite", "helium", "auto", "self-neon", "self-sol")
 EXECUTION_DEFAULTS = {
     "freecode": ("dsh", "freecode/deepseek-flash-1214", "low"),
-    "dsh": ("dsh", "group/freecode-ds-fb", "low"),
-    "free": ("dsh", "nas/group/free", "low"),
-    "lite": ("dsh", "nas/group/free", "low"),  # retired alias -> free
+    "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "low"),
+    "free": ("dsh", "nas/group/free", "default"),
+    "lite": ("dsh", "nas/group/free", "default"),  # retired alias -> free
     "helium": ("antigravity", "gemini-helium", "medium"),
     "self-neon": ("antigravity", "gemini-4-neon", "high"),
     "self-sol": ("codex", "nas/group/gpt-6-2-sol", "medium"),
 }
 
 DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
-    "prefer_freecode_first": True,
+    "prefer_freecode_first": False,
     "freecode_fallback_chain": ["freecode", "wb2api", "helium", "free"],
     "wb2api_min_remaining_percent": 10.0,
     "prefer_helium_for_medium": True,
@@ -55,7 +55,7 @@ DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
 
 DEFAULT_FREECODE_CONFIG: dict[str, Any] = {
     "enabled": False,
-    "plugin_dir": r"D:\Program Files\DSH\profiles\acp\node_modules\dsh-freecode-connect",
+    "plugin_dir": os.environ.get("FREECODE_PLUGIN_DIR", ""),
     "relay_config_path": r"%USERPROFILE%\.freecode\native\desktop\config\opencode\opencode.json",
     "process_name": "freecode.exe",
     "relay_probe_timeout_seconds": 1.5,
@@ -227,7 +227,10 @@ def _probe_relay_tcp(host: str | None, port: int | None, timeout_seconds: float 
 
 def _read_freecode_quota_via_plugin(plugin_dir: str | Path) -> dict[str, Any]:
     """Read client-safe quota preview via dsh-freecode-connect lib/quota.js readFreecodeQuota()."""
-    quota_js = Path(plugin_dir) / "lib" / "quota.js"
+    raw_dir = str(plugin_dir or "").strip()
+    if not raw_dir:
+        return {"ok": False, "code": "quota_plugin_unconfigured"}
+    quota_js = Path(raw_dir) / "lib" / "quota.js"
     if not quota_js.is_file():
         return {"ok": False, "code": "quota_plugin_missing"}
     quota_uri = quota_js.resolve().as_uri()

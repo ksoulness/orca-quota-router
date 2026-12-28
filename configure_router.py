@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -216,7 +217,7 @@ def detect_environment(
     sol_model = f"{detected_prefix}gpt-6-2-sol" if detected_prefix else "gpt-6.2-sol"
     astra_model = f"{detected_prefix}gpt-6-3-astra" if detected_prefix else "gpt-6.3-astra"
     primary_effort = normalize_effort_for_agent(primary_agent, "low", "low")
-    free_effort = normalize_effort_for_agent(primary_agent, "low", "low")
+    free_effort = normalize_effort_for_agent(primary_agent, "default" if primary_agent == "dsh" else "low", "low")
 
     recommended_layer_matrix: dict[str, Any] = {
         "l1": {
@@ -694,6 +695,13 @@ def apply_detected_env(config: dict[str, Any], report: dict[str, Any]) -> tuple[
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     parser = argparse.ArgumentParser(description="Configure quota-router DIY thresholds and layer models.")
     parser.add_argument("--config", default=str(CONFIG_PATH))
     subparsers = parser.add_subparsers(dest="command", required=True)

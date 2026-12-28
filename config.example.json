@@ -90,9 +90,9 @@
         "choices": {
           "dsh": {
             "agent": "dsh",
-            "model": "group/freecode-ds-fb",
-            "effort": "high",
-            "display": "dsh-fcwb-DeepSeek"
+            "model": "nas/group/deepseek-v4-1-flash",
+            "effort": "low",
+            "display": "dsh-DeepSeekv4.1flash"
           }
         }
       },
@@ -135,14 +135,14 @@
           },
           "dsh": {
             "agent": "dsh",
-            "model": "group/freecode-ds-fb",
-            "effort": "high",
-            "display": "dsh-fcwb-DeepSeek"
+            "model": "nas/group/deepseek-v4-1-flash",
+            "effort": "low",
+            "display": "dsh-DeepSeekv4.1flash"
           },
           "free": {
             "agent": "dsh",
             "model": "nas/group/free",
-            "effort": "low",
+            "effort": "default",
             "display": "dsh-free（仅简单任务）"
           },
           "helium": {
@@ -325,7 +325,7 @@
     "note": "普通支线长聊（非固定 0.🧭主控、非自动化绑定）：超 max 后 auto 只向该 Bot Home 发支线换卷 nudge，由该 Bot 整理摘要后执行 rollover-branch 续接。"
   },
   "execution_routing": {
-    "prefer_freecode_first": true,
+    "prefer_freecode_first": false,
     "freecode_fallback_chain": [
       "freecode",
       "wb2api",
@@ -334,7 +334,7 @@
     ],
     "wb2api_min_remaining_percent": 10.0,
     "prefer_helium_for_medium": true,
-    "redirect_dsh_to_helium": true,
+    "redirect_dsh_to_helium": false,
     "prefer_helium_when_neon_weekly_min_percent": 30.0,
     "prefer_helium_when_neon_5h_min_percent": 10.0,
     "prefer_helium_before_reset_hours": 48.0,
@@ -362,8 +362,8 @@
   },
   "analysis_chats": {},
   "freecode": {
-    "enabled": true,
-    "plugin_dir": "D:\\Program Files\\DSH\\profiles\\acp\\node_modules\\dsh-freecode-connect",
+    "enabled": false,
+    "plugin_dir": "<DSH_PROFILE_DIR>/node_modules/dsh-freecode-connect",
     "relay_config_path": "%USERPROFILE%\\.freecode\\native\\desktop\\config\\opencode\\opencode.json",
     "process_name": "freecode.exe",
     "relay_probe_timeout_seconds": 1.5,
