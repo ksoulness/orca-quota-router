@@ -149,31 +149,22 @@ class ConfigureRouterTests(unittest.TestCase):
         self.assertIn("--redirect-dsh-to-helium", worker_js)
 
         panel_html = (HERE / "orca-plugin" / "panel" / "index.html").read_text(encoding="utf-8")
+        # Read-only glance panel: L3 policy is visualised (no form controls), edits go through configure_router.py
         for needle in (
-            'id="execDefaultChoice"',
-            'id="execRedirectHelium"',
-            'id="execEffectiveBadge"',
-            "computeEffectiveExecChoice",
-            "computeEffectiveExecMeta",
-            "syncExecChoiceLabels",
-            "重置前自动冲刺",
-            "execChoiceTouched",
-            "redirectDshToHelium",
-            "defaultChoice",
+            "const strategy = exec.default_choice || 'auto'",
+            "auto: 'auto · 智能分流'",
+            "er.redirect_dsh_to_helium === true",
+            "拦截 dsh→Helium",
         ):
             self.assertIn(needle, panel_html)
+        for removed in ('id="execDefaultChoice"', 'id="execRedirectHelium"', "qr.saveLayers"):
+            self.assertNotIn(removed, panel_html)
 
     def test_exec_default_choice_excludes_free_in_panel_and_cli(self):
-        import re
-
         panel_html = (HERE / "orca-plugin" / "panel" / "index.html").read_text(encoding="utf-8")
-        m = re.search(r'<select[^>]*id="execDefaultChoice"[^>]*>(.*?)</select>', panel_html, re.S)
-        self.assertIsNotNone(m, "missing #execDefaultChoice select in panel/index.html")
-        values = re.findall(r'<option[^>]*value="([^"]+)"', m.group(1))
-        self.assertNotIn("free", values)
-        self.assertEqual(values, ["auto", "helium", "dsh"])
-        # Legacy default_choice="free" must safely fall back to 'auto' in renderer
-        self.assertIn("execDefSel.querySelector(`option[value=\"${dc}\"]`) ? dc : 'auto'", panel_html)
+        # Panel is read-only now: legacy/unknown default_choice is rendered as its raw label, never editable
+        self.assertNotIn("<select", panel_html)
+        self.assertIn("[strategy] || strategy", panel_html)
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.json"
@@ -402,12 +393,12 @@ class ConfigureRouterTests(unittest.TestCase):
     def test_panel_dynamically_renders_primary_agent_labels(self):
         panel_html = (HERE / "orca-plugin" / "panel" / "index.html").read_text(encoding="utf-8")
         for needle in (
-            "const primaryAgent = String(choices.dsh?.agent || 'dsh').trim() || 'dsh'",
-            "${primaryAgent} · 固定 DeepSeek (wb2api)",
-            'id="execRedirectHeliumLabel"',
-            "拦截常规通道（${primaryAgent}）→ AGY Helium",
-            'id="execPolicyHint"',
-            "双主力：${primaryAgent} Flash + AGY Helium；free 仅用于简单任务（low）与兜底，不可设为全局默认",
+            "function agentLabel(a)",
+            "agentLabel(choices.helium.agent)",
+            "agentLabel(choices.dsh.agent)",
+            "l1.label = `${agentLabel(l1.agent)} · ${prettyModel(l1.model)}`",
+            "free: 'Free'",
+            "sub: '简单活 / 兜底'",
         ):
             self.assertIn(needle, panel_html)
 

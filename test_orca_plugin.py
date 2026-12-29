@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Contract & helper unit tests for orca-plugin (dual-page Tabs, resetHistory truncation, status bar)."""
+"""Contract & behaviour tests for orca-plugin (read-only glance panel, v4 architecture map, worker helpers)."""
 
 import json
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -12,39 +13,279 @@ WORKER_MJS = PLUGIN_DIR / "worker.mjs"
 PANEL_HTML = PLUGIN_DIR / "panel" / "index.html"
 
 
+def _panel_pure_source() -> str:
+    html = PANEL_HTML.read_text(encoding="utf-8")
+    start = html.index("// <qr-pure>")
+    end = html.index("// </qr-pure>")
+    return html[start:end]
+
+
+def _run_panel_logic(body: str) -> dict:
+    """Execute the panel's pure-function block in node and return the JSON printed by ``body``."""
+    script = (
+        "const vm = require('vm');\n"
+        f"const src = {json.dumps(_panel_pure_source())};\n"
+        "const ctx = {};\n"
+        "vm.createContext(ctx);\n"
+        "vm.runInContext(src + '\\n;globalThis.__qr = { planQuotaCards, buildArchitecture, buildHealth, buildHeadline, buildAlerts, isTwentyXTier, resolveGptSource };', ctx);\n"
+        "const qr = ctx.__qr;\n"
+        f"{body}\n"
+    )
+    proc = subprocess.run(
+        ["node", "-"],
+        input=script,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def _entry(provider, window, rem, **extra):
+    e = {
+        "provider": provider,
+        "account": extra.pop("account", f"{provider}-main"),
+        "model": provider,
+        "window": window,
+        "remaining_percent": rem,
+        "reset_at": "2027-01-05T00:57:34Z",
+        "status": "ok",
+    }
+    e.update(extra)
+    return e
+
+
+BASE_CONFIG = {
+    "routing_policy": {"short_window_min_remaining_percent": 2.0, "sol_allowed_plans": ["pro"], "plus_disabled": True},
+    "diy": {
+        "quota_fields": {"neon_20x_weekly_min_remaining_percent": 10, "gpt_pro_weekly_min_remaining_percent": 10},
+        "layers": {
+            "router": {"default_choice": "dsh", "agent": "antigravity", "model": "gemini-helium", "effort": "medium",
+                       "choices": {"dsh": {"agent": "antigravity", "model": "gemini-helium"}}},
+            "analysis": {"choices": {
+                "neon": {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high"},
+                "sol": {"agent": "codex", "model": "nas/group/gpt-6-2-sol", "effort": "medium"},
+            }},
+            "execution": {"default_choice": "auto", "choices": {
+                "helium": {"agent": "antigravity", "model": "gemini-helium"},
+                "terra": {"agent": "codex", "model": "nas/group/gpt-6-1-terra"},
+                "dsh": {"agent": "dsh", "model": "nas/group/deepseek-v4-1-flash"},
+                "free": {"agent": "dsh", "model": "nas/group/free"},
+            }},
+        },
+    },
+    "sol": {"quota_source": "magpie"},
+    "freecode": {"enabled": False},
+    "wb2api": {"enabled": True},
+    "execution_routing": {"wb2api_min_remaining_percent": 10.0},
+    "analysis_chats_by_vendor": {"A": {"agy": {}, "codex": {}}, "B": {"agy": {}, "codex": {}}, "C": {"agy": {}}},
+    "three_layer_exempt_bots": ["Router", "Hub"],
+}
+
+
+def _state(entries, config=None, **quota_extra):
+    quota = {
+        "generated_at": "2026-12-29T03:12:30Z",
+        "entries": entries,
+        "routing": {
+            "decision": {"status": "ok", "provider": "gpt-sol", "remaining_percent": 98},
+            "dynamic_budget": {
+                "gemini-neon": {"dynamic_floor": 10.0, "budget_tier": "abundant", "hours_to_reset": 160},
+                "gpt-sol": {"dynamic_floor": 1.0, "budget_tier": "sprint", "hours_to_reset": 20},
+                "sprint_active": True,
+                "sprint_provider": "gpt-sol",
+                "sprint_reset_at": "2026-12-30T00:00:00Z",
+            },
+        },
+        "wb2api": {"enabled": True, "status": "ok", "remaining_percent": 14.2, "credits_remaining": 19811,
+                   "credits_total": 139088, "healthy_accounts": 45, "total_accounts": 47},
+        "freecode": {"enabled": False, "status": "disabled", "reason": "freecode_disabled"},
+    }
+    quota.update(quota_extra)
+    return {"config": config or BASE_CONFIG, "quota": quota}
+
+
 class OrcaPluginTests(unittest.TestCase):
-    def test_panel_has_dual_tabs_reset_cards_and_local_countdown_timer(self):
+    def test_panel_is_pure_read_only_glance_dashboard(self):
+        html = PANEL_HTML.read_text(encoding="utf-8")
+        markup = html.split("<script>")[0]
+        self.assertEqual(markup.count("<button"), 1, "only the single refresh button may remain")
+        self.assertIn('id="btnRefresh"', markup)
+        for forbidden in ("<input", "<select", "<details", "<textarea", "<form"):
+            self.assertNotIn(forbidden, html, f"interactive control must be removed: {forbidden}")
+        for removed in (
+            "btnScanModels", "btnScanQueues", "btnLevels", "btnScan\"", "btnSwitchSel", "btnAllGptToGemini",
+            "btnClearAllQueues", "btnSaveQuota", "btnSaveLayers", "btnSavePremium", "execChoice", "claudeEnabled",
+            "pageTabLive", "pageTabResets",
+            "qr.batchSwitchChats", "qr.clearFailedQueues", "qr.saveLayers", "qr.saveQuota", "qr.savePremiumPolicy",
+        ):
+            self.assertNotIn(removed, html, f"interactive leftover: {removed}")
+        createdButtons = re.findall(r"createElement\(['\"](button|input|select)['\"]\)", html)
+        self.assertEqual(createdButtons, [], "panel must not create interactive DOM controls at runtime")
+        for token in (
+            'id="decisionTitle"',
+            'id="quotaTime"',
+            'id="alertStrips"',
+            'id="quotaList"',
+            'id="archMap"',
+            'id="patrolHeartbeat"',
+            'id="modelCounts"',
+            "qr.refreshQuota",
+            "qr.updated",
+            "15m 巡查",
+        ):
+            self.assertIn(token, html, f"missing glance token: {token}")
+
+    def test_panel_quota_cards_use_dynamic_floor_not_static_threshold(self):
         html = PANEL_HTML.read_text(encoding="utf-8")
         for token in (
-            'id="pageTabLive"',
-            'id="pageTabResets"',
-            'id="paneLive"',
-            'id="paneResets"',
-            "⚡ 实时额度",
-            "🔄 重置说明",
-            'id="gptWeeklyCountdown"',
-            'id="gptResetList"',
-            'id="geminiWeeklyCountdown"',
-            'id="geminiResetList"',
-            "updateResetCountdownsOnly",
-            "30000",
+            "const db = quota?.routing?.dynamic_budget || {}",
+            "db['gemini-neon']?.dynamic_floor",
+            "db['gpt-sol']?.dynamic_floor",
+            "? rem <= geminiFloor",
+            "? rem < gptFloor",
+            "冲刺底线 ${activeFloor.toFixed(1)}%",
         ):
-            self.assertIn(token, html, f"missing panel token: {token}")
+            self.assertIn(token, html, f"missing dynamic floor token: {token}")
+        self.assertNotIn("? rem <= geminiThreshold", html)
+        self.assertNotIn("? rem < gptThreshold", html)
 
-    def test_panel_and_worker_wire_manual_claude_controls(self):
+        state = _state([_entry("gpt-sol", "weekly", 5, plan="pro", source="magpie quota --json")])
+        data = _run_panel_logic(
+            f"const p = qr.planQuotaCards({json.dumps(state)});\n"
+            "const c = p.cards.find((x) => x.title === 'GPT · 周');\n"
+            "console.log(JSON.stringify({ breached: c.breached, floor: c.floor, meta: c.meta.map((m) => m.text) }));"
+        )
+        self.assertFalse(data["breached"], "5% must stay usable above the 1% sprint dynamic floor")
+        self.assertEqual(data["floor"], 1.0)
+        self.assertIn("冲刺底线 1.0%", data["meta"])
+
+    def test_twenty_x_hides_five_hour_card_unless_tight(self):
+        gem_week = _entry("gemini-neon", "weekly", 92, tier="20x", source="agy usage --json")
+        cases = {
+            "relaxed": [gem_week, _entry("gemini-neon", "5h", 85, tier="20x", source="agy usage --json")],
+            "tight": [gem_week, _entry("gemini-neon", "5h", 15, tier="20x", source="agy usage --json")],
+        }
+        std_cfg = json.loads(json.dumps(BASE_CONFIG))
+        std_cfg["premium_upgrade_policy"] = {"account_tier_overrides": {"gemini-neon": "standard"}}
+        plus_cfg = json.loads(json.dumps(BASE_CONFIG))
+        plus_cfg["routing_policy"]["sol_allowed_plans"] = ["plus"]
+        plus_cfg["routing_policy"]["plus_disabled"] = False
+        plus_entries = [
+            _entry("gpt-sol", "weekly", 70, plan="plus", source="magpie quota --json"),
+            _entry("gpt-sol", "5h", 85, plan="plus", source="magpie quota --json"),
+        ]
+        body = (
+            "const titles = (s) => qr.planQuotaCards(s).cards.map((c) => c.title);\n"
+            f"const relaxed = qr.planQuotaCards({json.dumps(_state(cases['relaxed']))});\n"
+            "console.log(JSON.stringify({\n"
+            "  relaxed: relaxed.cards.map((c) => c.title),\n"
+            "  relaxedWeeklyTags: relaxed.cards.find((c) => c.title === 'Gemini · 周').tags.map((t) => t.text),\n"
+            f"  tight: titles({json.dumps(_state(cases['tight']))}),\n"
+            f"  standard: titles({json.dumps(_state(cases['relaxed'], std_cfg))}),\n"
+            f"  plus: titles({json.dumps(_state(plus_entries, plus_cfg))}),\n"
+            "}));"
+        )
+        data = _run_panel_logic(body)
+        self.assertNotIn("Gemini · 5h", data["relaxed"], "20x relaxed 5h must not take first-screen space")
+        self.assertIn("5h 85%", data["relaxedWeeklyTags"], "hidden 20x 5h folds into the weekly card chip")
+        self.assertIn("Gemini · 5h", data["tight"], "20x 5h <= 20% must surface as a warning card")
+        self.assertIn("Gemini · 5h", data["standard"], "standard tier always shows its 5h card")
+        self.assertIn("GPT · 5h", data["plus"], "GPT Plus (standard) always shows its 5h card")
+
+    def test_quota_source_badges_magpie_vs_orca_bound_account(self):
+        entries = [
+            _entry("gemini-neon", "weekly", 92, tier="20x", source="agy usage --json"),
+            _entry("gpt-sol", "weekly", 98, plan="pro", account="codex/a", source="magpie quota --json"),
+            _entry("gpt-sol", "weekly", 60, plan="pro", account="orca-codex", source="orca account list --json"),
+        ]
+        orca_cfg = json.loads(json.dumps(BASE_CONFIG))
+        orca_cfg["sol"] = {"quota_source": "orca"}
+        body = (
+            "const pick = (s) => qr.planQuotaCards(s).cards.filter((c) => c.provider === 'gpt-sol' || c.provider === 'gemini-neon')"
+            ".map((c) => ({ title: c.title, source: c.source, pct: c.pct }));\n"
+            f"const arch = qr.buildArchitecture({json.dumps(_state(entries, orca_cfg))});\n"
+            "console.log(JSON.stringify({\n"
+            f"  magpie: pick({json.dumps(_state(entries))}),\n"
+            f"  orca: pick({json.dumps(_state(entries, orca_cfg))}),\n"
+            "  orcaArchBase: arch.l2.find((n) => n.key === 'codex').base,\n"
+            "}));"
+        )
+        data = _run_panel_logic(body)
+        magpie_gpt = [c for c in data["magpie"] if c["title"].startswith("GPT")]
+        orca_gpt = [c for c in data["orca"] if c["title"].startswith("GPT")]
+        self.assertEqual([(c["source"], c["pct"]) for c in magpie_gpt], [("Magpie", 98)])
+        self.assertEqual([(c["source"], c["pct"]) for c in orca_gpt], [("Orca 绑定账号", 60)])
+        self.assertEqual([c["source"] for c in data["magpie"] if c["title"].startswith("Gemini")], ["AGY"])
+        self.assertEqual(data["orcaArchBase"], "Codex · Orca 绑定账号")
+
+    def test_freecode_hidden_when_disabled_and_wb2api_shown(self):
+        enabled_cfg = json.loads(json.dumps(BASE_CONFIG))
+        enabled_cfg["freecode"] = {"enabled": True}
+        fc_on = {"enabled": True, "status": "ok", "eligible": True, "shared_daily": {"remaining_percent": 55}}
+        body = (
+            "const keys = (s) => qr.planQuotaCards(s).cards.map((c) => c.key);\n"
+            "console.log(JSON.stringify({\n"
+            f"  off: keys({json.dumps(_state([]))}),\n"
+            f"  on: keys({json.dumps(_state([], enabled_cfg, freecode=fc_on))}),\n"
+            "}));"
+        )
+        data = _run_panel_logic(body)
+        self.assertNotIn("freecode", data["off"])
+        self.assertIn("wb2api", data["off"])
+        self.assertIn("gpt-sol:fallback", data["off"], "GPT weekly card must never disappear")
+        self.assertIn("freecode", data["on"])
+
+    def test_v4_architecture_map_and_health_rows(self):
         html = PANEL_HTML.read_text(encoding="utf-8")
-        for token in (
-            'id="claudeAgent"',
-            'id="claudeModel"',
-            'id="claudeEffort"',
-            'id="claudeEnabled"',
-            'id="btnSwitchSelClaude"',
-            "L2 手动专属（不自动兜底）",
-            "切Claude",
-            "ownerApproved: true",
-        ):
-            self.assertIn(token, html, f"missing claude panel token: {token}")
+        for token in ("L1 Leader", "L2 Analyze", "L3 Worker", "💎agy主控", "🧭gpt主控", "三主力并行池",
+                      'id="archExempt"', "三层豁免 Bot", "a.exempt.map("):
+            self.assertIn(token, html, f"missing architecture token: {token}")
+        entries = [
+            _entry("gemini-neon", "weekly", 92, tier="20x", source="agy usage --json"),
+            _entry("gemini-neon", "5h", 85, tier="20x", source="agy usage --json"),
+            _entry("gpt-sol", "weekly", 98, plan="pro", source="magpie quota --json"),
+        ]
+        state = _state(entries)
+        state["patrol"] = {
+            "checked_at": "2026-12-29T03:03:53Z",
+            "summary": {"auto_switchable": 0, "needs_owner_items": 0},
+            "rollover_health": {"stalled": False, "last_run_at": "2026-12-29T03:00:26Z"},
+        }
+        state["autoRollover"] = {"last_run_at": "2026-12-29T03:00:26Z"}
+        state["modelChats"] = {"scanned_at": "2026-12-29T03:00:00Z",
+                               "counts": {"total_bots": 13, "gpt": 11, "gemini": 24, "dsh": 2, "free": 2}}
+        body = (
+            f"const s = {json.dumps(state)};\n"
+            "const a = qr.buildArchitecture(s);\n"
+            "const h = qr.buildHealth(s, Date.parse('2026-12-29T03:10:00Z'));\n"
+            "console.log(JSON.stringify({ a, h, head: qr.buildHeadline(s), alerts: qr.buildAlerts(s) }));"
+        )
+        data = _run_panel_logic(body)
+        a = data["a"]
+        self.assertEqual(a["l1"]["label"], "AGY · Gemini Helium")
+        agy = next(n for n in a["l2"] if n["key"] == "agy")
+        codex = next(n for n in a["l2"] if n["key"] == "codex")
+        self.assertEqual((agy["bots"], codex["bots"]), (3, 2))
+        self.assertTrue(codex["primary"] and codex["sprint"], "GPT base must be highlighted as main route + sprint")
+        self.assertFalse(agy["primary"])
+        self.assertEqual(agy["models"], "Neon / Carbon")
+        self.assertEqual(codex["models"], "Sol 6.2 / Astra")
+        self.assertEqual([p["name"] for p in a["l3"]["pools"]], ["Helium", "Terra", "DeepSeek"])
+        self.assertEqual(a["l3"]["free"]["name"], "free")
+        self.assertIn("auto · 智能分流", a["l3"]["note"])
+        self.assertEqual(a["exempt"], ["Router", "Hub"])
+        row1 = [c["text"] for c in data["h"]["row1"]]
+        row2 = [c["text"] for c in data["h"]["row2"]]
+        self.assertTrue(row1[0].startswith("15m 巡查") and row1[0].endswith("全绿"), row1)
+        self.assertTrue(row1[1].startswith("换卷") and row1[1].endswith("正常"), row1)
+        self.assertEqual(row2, ["13 Bot", "GPT 11", "Gemini 24", "Flash 2", "Free 2"])
+        self.assertEqual(data["head"]["title"], "当前在用: GPT (周 98%)")
+        self.assertTrue(any(x["cls"] == "sprint" for x in data["alerts"]), "active sprint shows the amber strip")
 
+    def test_worker_keeps_manual_claude_controls(self):
         worker_js = WORKER_MJS.read_text(encoding="utf-8")
         for token in (
             "'claude'",
@@ -103,20 +344,6 @@ import({json.dumps(worker_url)}).then((m) => {{
         self.assertEqual(len(res["all"]), 10)
         self.assertEqual(data["empty"], {"gpt": [], "gemini": [], "all": []})
         self.assertNotIn("⚡", data["bar"]["text"])
-
-    def test_panel_quota_cards_use_dynamic_floor_not_static_threshold(self):
-        html = PANEL_HTML.read_text(encoding="utf-8")
-        for token in (
-            "const db = quota?.routing?.dynamic_budget || {}",
-            "db['gemini-neon']?.dynamic_floor",
-            "db['gpt-sol']?.dynamic_floor",
-            "? rem <= geminiFloor",
-            "? rem < gptFloor",
-            "冲刺底线 ${activeFloor.toFixed(1)}%",
-        ):
-            self.assertIn(token, html, f"missing dynamic floor token: {token}")
-        self.assertNotIn("? rem <= geminiThreshold", html)
-        self.assertNotIn("? rem < gptThreshold", html)
 
 
 if __name__ == "__main__":

@@ -12,13 +12,12 @@
         --surface-3: #22262d;
         --line: rgba(255, 255, 255, 0.06);
         --line-2: rgba(255, 255, 255, 0.1);
-        --line-3: rgba(255, 255, 255, 0.16);
+        --line-3: rgba(255, 255, 255, 0.18);
         --text: #e6e8ec;
         --text-2: #aeb4be;
         --muted: #7b828d;
         --faint: #4f555e;
         --accent: #6a72ee;
-        --accent-hi: #7f86f4;
         --accent-soft: rgba(106, 114, 238, 0.15);
         --green: #3ecf8e;
         --green-soft: rgba(62, 207, 142, 0.11);
@@ -26,29 +25,23 @@
         --amber-soft: rgba(240, 180, 90, 0.11);
         --red: #f2777a;
         --red-soft: rgba(242, 119, 122, 0.11);
-        --cyan: #5cc8e0;
         --indigo: #9ca2ff;
-        --radius: 10px;
-        --radius-sm: 7px;
-        --ctl-h: 30px;
         --mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", Consolas, monospace;
         --sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
       }
 
       * { box-sizing: border-box; }
       html, body { overflow-x: hidden; }
-
       body {
         margin: 0;
-        min-width: 280px;
-        padding: 12px 12px 20px;
+        min-width: 260px;
+        padding: 10px 10px 14px;
         color: var(--text);
         background: var(--bg);
-        font: 12.5px/1.5 var(--sans);
+        font: 12px/1.45 var(--sans);
         font-variant-numeric: tabular-nums;
         -webkit-font-smoothing: antialiased;
       }
-
       ::-webkit-scrollbar { width: 8px; height: 8px; }
       ::-webkit-scrollbar-thumb {
         background: rgba(255, 255, 255, 0.09);
@@ -57,197 +50,28 @@
         background-clip: padding-box;
       }
       ::-webkit-scrollbar-track { background: transparent; }
+      .muted { color: var(--muted); }
 
-      button, input, select { font: inherit; }
-
-      /* ---------- Buttons ---------- */
-      button {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 5px;
-        height: var(--ctl-h);
-        padding: 0 12px;
-        color: #fff;
-        background: var(--accent);
-        border: 1px solid transparent;
-        border-radius: var(--radius-sm);
-        font-size: 12px;
-        font-weight: 600;
-        white-space: nowrap;
-        cursor: pointer;
-        transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
-      }
-      button:hover:not(:disabled) { background: var(--accent-hi); }
-      button:disabled { opacity: 0.42; cursor: not-allowed; }
-      button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
-
-      button.secondary {
-        color: var(--text-2);
-        background: var(--surface-2);
-        border-color: var(--line-2);
-      }
-      button.secondary:hover:not(:disabled) {
-        color: var(--text);
-        background: var(--surface-3);
-        border-color: var(--line-3);
-      }
-      button.danger {
-        color: var(--red);
-        background: var(--red-soft);
-        border-color: rgba(242, 119, 122, 0.24);
-      }
-      button.danger:hover:not(:disabled) { background: rgba(242, 119, 122, 0.18); }
-      button.small { height: 26px; padding: 0 9px; font-size: 11.5px; border-radius: 6px; }
-      button.mini { height: 22px; padding: 0 7px; font-size: 11px; font-weight: 500; border-radius: 5px; }
-
-      /* ---------- Form controls ---------- */
-      input, select {
-        width: 100%;
-        min-width: 0;
-        height: var(--ctl-h);
-        color: var(--text);
-        background: var(--surface);
-        border: 1px solid var(--line-2);
-        border-radius: var(--radius-sm);
-        padding: 0 9px;
-        font-size: 12px;
-        outline: none;
-        transition: border-color 120ms ease, box-shadow 120ms ease;
-      }
-      select {
-        appearance: none;
-        -webkit-appearance: none;
-        padding-right: 24px;
-        text-overflow: ellipsis;
-        background-image:
-          linear-gradient(45deg, transparent 50%, var(--muted) 50%),
-          linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-        background-position: calc(100% - 13px) 50%, calc(100% - 9px) 50%;
-        background-size: 4px 4px, 4px 4px;
-        background-repeat: no-repeat;
-      }
-      select option { color: var(--text); background: var(--surface-2); }
-      input:hover, select:hover { border-color: var(--line-3); }
-      input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-      input[type="checkbox"] {
-        width: 14px;
-        height: 14px;
-        margin: 0;
-        padding: 0;
-        flex-shrink: 0;
-        accent-color: var(--accent);
-        cursor: pointer;
-      }
-
-      code {
-        padding: 1px 4px;
-        color: var(--text-2);
-        background: var(--surface-3);
-        border-radius: 4px;
-        font: 10.5px/1.45 var(--mono);
-      }
-
-      .muted { color: var(--muted); font-size: 11px; }
-      .hint { color: var(--muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
-
-      /* ---------- Badges ---------- */
-      .badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        max-width: 100%;
-        min-height: 20px;
-        padding: 2px 7px;
-        color: var(--text-2);
-        background: var(--surface-2);
-        border: 1px solid var(--line-2);
-        border-radius: 999px;
-        font: 500 10.5px/1.3 var(--mono);
-        overflow-wrap: anywhere;
-      }
-      .badge.ok { color: var(--green); background: var(--green-soft); border-color: rgba(62, 207, 142, 0.22); }
-      .badge.warn { color: var(--amber); background: var(--amber-soft); border-color: rgba(240, 180, 90, 0.24); }
-      .badge.err { color: var(--red); background: var(--red-soft); border-color: rgba(242, 119, 122, 0.24); }
-      .badge.cyan { color: var(--indigo); background: var(--accent-soft); border-color: rgba(106, 114, 238, 0.3); }
-
-      /* ---------- Header ---------- */
-      .topbar {
+      /* ---------- Top status bar ---------- */
+      .top {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        margin-bottom: 10px;
+        padding: 0 2px 10px;
       }
-      .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
-      .brand-mark {
-        display: grid;
-        place-items: center;
-        flex-shrink: 0;
-        width: 26px;
-        height: 26px;
-        color: #fff;
-        background: linear-gradient(140deg, #6a72ee 0%, #3a9f8a 100%);
-        border-radius: 7px;
-        font: 700 10.5px/1 var(--mono);
-        letter-spacing: 0.02em;
-      }
-      .eyebrow {
-        color: var(--muted);
-        font: 600 9.5px/1.2 var(--mono);
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-      }
-      h1 { margin: 2px 0 0; font-size: 15px; font-weight: 650; line-height: 1.2; letter-spacing: -0.01em; }
-      .badges { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; min-width: 0; }
-
-      /* ---------- Page tabs (segmented) ---------- */
-      .page-tabs {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 2px;
-        margin-bottom: 10px;
-        padding: 3px;
-        background: var(--surface);
-        border: 1px solid var(--line);
-        border-radius: 9px;
-      }
-      .page-tab {
-        height: 28px;
-        color: var(--muted);
-        background: transparent;
-        border: 0;
-        border-radius: 6px;
-        font-size: 12px;
-        font-weight: 600;
-      }
-      .page-tab:hover:not(:disabled) { color: var(--text-2); background: var(--surface-2); }
-      .page-tab.active,
-      .page-tab.active:hover:not(:disabled) {
-        color: var(--text);
-        background: var(--surface-3);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.35);
-      }
-
-      /* ---------- Hero status strip ---------- */
-      .hero {
-        margin-bottom: 10px;
-        padding: 12px;
-        background: linear-gradient(180deg, #181b21 0%, var(--surface) 100%);
-        border: 1px solid var(--line-2);
-        border-radius: var(--radius);
-      }
-      .hero-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-      .hero-main { flex: 1; min-width: 0; }
-      .hero-label {
+      .top-main { flex: 1; min-width: 0; }
+      .top-title {
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
-        gap: 6px;
-        color: var(--muted);
-        font-size: 11px;
+        gap: 7px;
+        min-width: 0;
+        font-size: 13.5px;
+        font-weight: 650;
+        letter-spacing: -0.005em;
       }
-      .hero-label .muted { font: 10.5px/1.3 var(--mono); }
+      #decisionTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .top-sub { margin-top: 2px; padding-left: 13px; color: var(--muted); font: 10.5px/1.3 var(--mono); }
       .live-dot {
         width: 6px;
         height: 6px;
@@ -256,146 +80,43 @@
         background: var(--green);
         box-shadow: 0 0 0 3px var(--green-soft);
       }
-      .decision-title {
-        margin-top: 4px;
-        font-size: 14px;
-        font-weight: 650;
-        line-height: 1.38;
-        letter-spacing: -0.005em;
-        overflow-wrap: anywhere;
-      }
-      .hero-meta {
-        margin-top: 6px;
-        color: var(--muted);
-        font: 10.5px/1.45 var(--mono);
-        overflow-wrap: anywhere;
-      }
-      .hero-meta:empty { display: none; }
-
-      .actions-bar {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 2px;
-        margin-top: 10px;
-        padding: 3px;
-        background: var(--bg);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-      }
-      .actions-bar button {
-        height: 26px;
-        min-width: 0;
-        padding: 0 6px;
+      .live-dot.warn { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-soft); }
+      .live-dot.idle { background: var(--faint); box-shadow: none; }
+      #btnRefresh {
+        flex-shrink: 0;
+        height: 24px;
+        padding: 0 10px;
         color: var(--text-2);
-        background: transparent;
-        border: 0;
-        border-radius: 5px;
-        font-size: 11px;
-        font-weight: 500;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        background: var(--surface-2);
+        border: 1px solid var(--line-2);
+        border-radius: 6px;
+        font: 500 11px/1 var(--sans);
+        cursor: pointer;
+        transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
       }
-      .actions-bar button:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+      #btnRefresh:hover:not(:disabled) { color: var(--text); background: var(--surface-3); border-color: var(--line-3); }
+      #btnRefresh:disabled { opacity: 0.5; cursor: progress; }
+      #btnRefresh:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
 
-      /* ---------- Cards ---------- */
-      .card {
-        margin-bottom: 10px;
-        padding: 12px;
-        background: var(--surface);
-        border: 1px solid var(--line);
-        border-radius: var(--radius);
-      }
-      .card-head {
+      /* ---------- Alert strips (sprint etc.) ---------- */
+      .strips { display: grid; gap: 5px; margin-bottom: 10px; }
+      .strips:empty { display: none; }
+      .strip {
         display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px 8px;
-        margin-bottom: 10px;
-        min-width: 0;
-      }
-      .card-head > .muted { flex-shrink: 0; font: 10.5px/1.3 var(--mono); }
-      .section-label {
-        display: inline-flex;
         align-items: center;
         gap: 7px;
-        min-width: 0;
-        color: var(--text);
-        font-size: 12px;
-        font-weight: 600;
-        line-height: 1.3;
-      }
-      .section-label::before {
-        content: "";
-        width: 3px;
-        height: 11px;
-        flex-shrink: 0;
-        border-radius: 2px;
-        background: var(--accent);
-      }
-      .section-label .muted { font-weight: 400; }
-      .sub-head {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin: 14px 0 8px;
-        color: var(--muted);
-        font: 600 10px/1.2 var(--mono);
-        letter-spacing: 0.1em;
-        text-transform: uppercase;
-      }
-      .sub-head::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-
-      /* ---------- Dynamic budget & sprint ---------- */
-      .budget { display: grid; gap: 6px; margin-bottom: 10px; }
-      .budget:empty { display: none; }
-      .budget-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-      .budget-cell {
-        min-width: 0;
-        padding: 7px 9px;
-        background: var(--surface-2);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-      }
-      .budget-cell-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px;
-        font-size: 11.5px;
-        font-weight: 600;
-      }
-      .budget-cell-head .badge { min-height: 18px; padding: 1px 6px; font-size: 10px; }
-      .budget-cell-sub { margin-top: 3px; color: var(--muted); font: 10.5px/1.4 var(--mono); overflow-wrap: anywhere; }
-      .budget-plain { color: var(--muted); font-size: 11px; }
-      .status-strip {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        padding: 6px 10px;
-        border-radius: 7px;
-        font-size: 11.5px;
+        padding: 4px 9px;
+        border-radius: 6px;
+        font-size: 11px;
         line-height: 1.4;
         overflow-wrap: anywhere;
       }
-      .status-strip.sprint {
-        color: var(--amber);
-        background: var(--amber-soft);
-        border: 1px solid rgba(240, 180, 90, 0.22);
-      }
-      .status-strip.ok {
-        color: var(--green);
-        background: var(--green-soft);
-        border: 1px solid rgba(62, 207, 142, 0.2);
-      }
-      .status-strip.warn {
-        color: var(--amber);
-        background: transparent;
-        border: 1px dashed rgba(240, 180, 90, 0.32);
-      }
-      .status-strip .pulse {
-        width: 6px;
-        height: 6px;
+      .strip.sprint { color: var(--amber); background: var(--amber-soft); border: 1px solid rgba(240, 180, 90, 0.22); }
+      .strip.ok { color: var(--green); background: var(--green-soft); border: 1px solid rgba(62, 207, 142, 0.2); }
+      .strip.warn { color: var(--amber); border: 1px dashed rgba(240, 180, 90, 0.32); }
+      .strip .pulse {
+        width: 5px;
+        height: 5px;
         flex-shrink: 0;
         border-radius: 50%;
         background: currentColor;
@@ -403,67 +124,84 @@
       }
       @keyframes qr-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 
-      /* ---------- Quota cards ---------- */
-      .quota-list {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(188px, 1fr));
+      /* ---------- Section heads ---------- */
+      .block { margin-bottom: 10px; }
+      .block-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
         gap: 8px;
+        margin: 0 2px 6px;
+        color: var(--muted);
+        font: 600 9.5px/1.2 var(--mono);
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
       }
-      .quota-item {
-        --tone: var(--faint);
-        position: relative;
-        display: grid;
-        gap: 7px;
-        min-width: 0;
-        padding: 10px 11px 9px;
+      .block-head .muted { font-weight: 400; letter-spacing: 0; text-transform: none; text-align: right; }
+
+      /* ---------- Chips ---------- */
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        height: 16px;
+        padding: 0 6px;
+        color: var(--text-2);
         background: var(--surface-2);
+        border: 1px solid var(--line-2);
+        border-radius: 999px;
+        font: 500 9.5px/1 var(--mono);
+        white-space: nowrap;
+      }
+      .chip.src { color: var(--muted); background: transparent; }
+      .chip.ok { color: var(--green); background: var(--green-soft); border-color: rgba(62, 207, 142, 0.22); }
+      .chip.warn { color: var(--amber); background: var(--amber-soft); border-color: rgba(240, 180, 90, 0.24); }
+      .chip.err { color: var(--red); background: var(--red-soft); border-color: rgba(242, 119, 122, 0.24); }
+      .chip.cyan { color: var(--indigo); background: var(--accent-soft); border-color: rgba(106, 114, 238, 0.3); }
+
+      /* ---------- Quota cards ---------- */
+      .quota-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+      .q {
+        --tone: var(--faint);
+        display: grid;
+        gap: 6px;
+        min-width: 0;
+        padding: 9px 10px 8px;
+        background: var(--surface);
         border: 1px solid var(--line);
         border-radius: 9px;
       }
-      .quota-item.wide { grid-column: 1 / -1; }
-      .quota-item.over-limit {
-        background: linear-gradient(180deg, rgba(242, 119, 122, 0.07), var(--surface-2) 70%);
-        border-color: rgba(242, 119, 122, 0.24);
+      .q.wide { grid-column: 1 / -1; }
+      .q.breach {
+        background: linear-gradient(180deg, rgba(242, 119, 122, 0.06), var(--surface) 70%);
+        border-color: rgba(242, 119, 122, 0.26);
       }
       .tone-green { --tone: var(--green); }
       .tone-amber { --tone: var(--amber); }
       .tone-red { --tone: var(--red); }
       .tone-indigo { --tone: var(--indigo); }
       .tone-muted { --tone: var(--faint); }
-      .q-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }
+      .q-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
       .q-title {
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
-        gap: 5px;
+        gap: 6px;
         min-width: 0;
-        padding-top: 2px;
-        font-size: 12px;
-        line-height: 1.35;
-      }
-      .q-title strong { font-weight: 600; overflow-wrap: anywhere; }
-      .q-dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--tone); }
-      .q-tag { min-height: 17px; padding: 0 6px; font-size: 9.5px; }
-      .quota-pct {
-        flex-shrink: 0;
-        color: var(--text);
-        font: 650 20px/1.05 var(--mono);
-        letter-spacing: -0.02em;
-        text-align: right;
+        color: var(--text-2);
+        font-size: 11.5px;
+        font-weight: 600;
         white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
-      .quota-pct.small-val { font-size: 14px; padding-top: 3px; }
-      .tone-amber .quota-pct { color: var(--amber); }
-      .tone-indigo .quota-pct { color: var(--indigo); }
-      .tone-muted .quota-pct { color: var(--muted); }
-      .quota-pct.zero, .tone-red .quota-pct { color: var(--red); }
-      .q-sub { color: var(--muted); font-size: 10.5px; line-height: 1.45; overflow-wrap: anywhere; }
-      .q-bar {
-        position: relative;
-        height: 5px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.06);
-      }
+      .q-dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: var(--tone); }
+      .q-pct { flex-shrink: 0; color: var(--text); font: 650 19px/1 var(--mono); letter-spacing: -0.02em; }
+      .q-pct.small { font-size: 13px; }
+      .tone-amber .q-pct { color: var(--amber); }
+      .tone-indigo .q-pct { color: var(--indigo); }
+      .tone-muted .q-pct { color: var(--muted); }
+      .tone-red .q-pct { color: var(--red); }
+      .q-chips { display: flex; flex-wrap: wrap; gap: 4px; min-height: 16px; }
+      .q-bar { position: relative; height: 4px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); }
       .q-fill {
         position: absolute;
         top: 0;
@@ -481,1200 +219,151 @@
         margin-left: -1px;
         border-radius: 1px;
         background: var(--text-2);
-        opacity: 0.75;
+        opacity: 0.8;
       }
-      .q-meta {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        gap: 2px 8px;
-        color: var(--muted);
-        font: 10.5px/1.35 var(--mono);
-      }
+      .q-meta { color: var(--muted); font: 10px/1.35 var(--mono); overflow-wrap: anywhere; }
       .q-meta .floor-note { color: var(--amber); }
+      .empty { padding: 10px; color: var(--muted); font-size: 11px; }
 
-      /* ---------- Model chats ---------- */
-      .tabs-bar { display: flex; flex-wrap: wrap; gap: 5px; margin: 10px 0 8px; }
-      .tabs-bar:empty { display: none; }
-      .tab-btn {
-        height: 24px;
-        padding: 0 8px;
-        gap: 5px;
-        color: var(--text-2);
-        background: var(--surface-2);
-        border: 1px solid var(--line);
-        border-radius: 6px;
-        font-size: 11px;
-        font-weight: 500;
-      }
-      .tab-btn .cnt { color: var(--muted); font: 600 10.5px/1 var(--mono); }
-      .tab-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
-      .tab-btn.active,
-      .tab-btn.active:hover:not(:disabled) {
-        color: var(--text);
-        background: var(--accent-soft);
-        border-color: rgba(106, 114, 238, 0.42);
-      }
-      .tab-btn.active .cnt { color: var(--indigo); }
-
-      .batch-bar {
-        display: grid;
-        gap: 6px;
-        margin: 8px 0;
-        padding: 8px;
-        background: var(--surface-2);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-      }
-      .batch-row { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 6px; align-items: start; }
-      .batch-row-label { color: var(--muted); font-size: 10.5px; line-height: 26px; white-space: nowrap; }
-      .batch-btns { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
-
-      details.fold > summary,
-      details > summary {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        list-style: none;
-        color: var(--text);
-        font-size: 12px;
-        font-weight: 600;
-        cursor: pointer;
-        user-select: none;
-      }
-      details > summary::-webkit-details-marker { display: none; }
-      details > summary::before {
-        content: "";
-        width: 5px;
-        height: 5px;
-        flex-shrink: 0;
-        margin: 0 2px 0 1px;
-        border-right: 1.5px solid var(--muted);
-        border-bottom: 1.5px solid var(--muted);
-        transform: rotate(-45deg);
-        transition: transform 150ms ease;
-      }
-      details[open] > summary::before { transform: rotate(45deg); }
-      details > summary:hover { color: var(--text); }
-      details > summary .muted { font-weight: 400; }
-      details.list-fold > summary { color: var(--text-2); font-size: 11px; font-weight: 500; margin: 2px 0 6px; }
-
-      .issue-list {
-        display: grid;
-        gap: 6px;
-        max-height: 280px;
-        margin-top: 8px;
-        padding-right: 2px;
-        overflow: auto;
-      }
-      .issue-list:empty { display: none; }
-      .chat-row,
-      .issue-item {
-        min-width: 0;
-        padding: 8px 9px;
-        background: var(--surface-2);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        transition: border-color 120ms ease;
-      }
-      .chat-row:hover, .issue-item:hover { border-color: var(--line-2); }
-      .chat-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px; align-items: start; }
-      .chat-row input[type="checkbox"] { margin-top: 2px; }
-      .chat-row-body, .issue-item { display: grid; gap: 5px; min-width: 0; }
-      .chat-meta { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-      .chat-model { color: var(--muted); font: 10.5px/1.35 var(--mono); overflow-wrap: anywhere; }
-      .chat-model:empty { display: none; }
-      .issue-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; }
-      .issue-title { font-size: 12px; font-weight: 600; line-height: 1.38; overflow-wrap: anywhere; }
-      .issue-btns { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-      .issue-btns:empty { display: none; }
-      .row-split { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 8px; }
-
-      .vendor-list { display: grid; gap: 4px; }
-      .vendor-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 4px 6px;
-        padding: 4px 4px 4px 6px;
+      /* ---------- v4 architecture map ---------- */
+      .arch {
+        padding: 10px;
         background: var(--surface);
         border: 1px solid var(--line);
-        border-radius: 6px;
+        border-radius: 10px;
       }
-      .vendor-name { min-width: 0; font-size: 11.5px; font-weight: 500; overflow-wrap: anywhere; }
-
-      .issue-btns button { height: 22px; padding: 0 8px; font-size: 11px; font-weight: 500; border-radius: 5px; }
-      .issue-btns button:not(.danger) { color: var(--text-2); background: var(--surface); border-color: var(--line-2); }
-      .issue-btns button:not(.danger):hover:not(:disabled) { color: var(--text); background: var(--surface-3); border-color: var(--line-3); }
-
-      /* ---------- Settings ---------- */
-      .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-      .field-label { display: block; margin-bottom: 4px; color: var(--muted); font-size: 11px; }
-      .model-list { display: grid; gap: 6px; }
-      .model-row {
-        display: grid;
-        grid-template-columns: 58px minmax(0, 1fr);
-        gap: 8px;
-        align-items: start;
-        padding: 9px;
-        background: var(--surface-2);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-      }
-      .model-row > strong {
-        padding-top: 8px;
-        color: var(--text-2);
-        font: 600 10.5px/1.2 var(--mono);
-        letter-spacing: 0.04em;
-      }
-      .model-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; min-width: 0; }
-      .model-fields .span2 { grid-column: 1 / -1; }
-      .model-fields .row-hint { align-self: center; color: var(--muted); font-size: 11px; line-height: 1.35; }
-      .check {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        min-height: var(--ctl-h);
-        color: var(--text-2);
-        font-size: 11.5px;
-        line-height: 1.35;
-        cursor: pointer;
-      }
-      .dual-base {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr);
-        gap: 5px 8px;
-        align-items: center;
-        padding: 8px 9px;
-        background: var(--surface);
-        border: 1px dashed var(--line-2);
-        border-radius: 8px;
-      }
-      .dual-base .span2 { grid-column: 1 / -1; }
-      .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
-
-      /* ---------- Reset history ---------- */
-      .reset-list { display: grid; gap: 6px; }
-      .reset-row {
-        display: grid;
-        gap: 4px;
-        padding: 9px 10px;
-        background: var(--surface-2);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-      }
-      .reset-row-head {
+      .layer-tag {
         display: flex;
-        flex-wrap: wrap;
+        align-items: baseline;
         justify-content: space-between;
-        align-items: center;
-        gap: 6px 8px;
-      }
-      .reset-time-hero {
-        color: var(--text);
-        font: 600 13.5px/1.3 var(--mono);
-        letter-spacing: -0.01em;
-      }
-      .reset-time-hero .cd-val { color: var(--muted); font-weight: 500; }
-      .reset-time-hero.upcoming, .reset-time-hero.upcoming .cd-val { color: var(--amber); }
-      .reset-time-hero.done .cd-val { color: var(--green); }
-      .reset-time-hero.past { color: var(--text-2); }
-      .weekly-cd-badge { color: var(--indigo); background: var(--accent-soft); border-color: rgba(106, 114, 238, 0.3); }
-      .reset-summary {
-        display: -webkit-box;
+        gap: 8px;
+        margin-bottom: 5px;
         color: var(--muted);
-        font-size: 11px;
-        line-height: 1.4;
-        -webkit-line-clamp: 2;
-        -webkit-box-orient: vertical;
-        overflow: hidden;
-        overflow-wrap: anywhere;
+        font: 600 9.5px/1.2 var(--mono);
+        letter-spacing: 0.06em;
       }
-      .reset-badge-compact { flex-shrink: 0; font-size: 10px; }
-      .policy-lead { margin-top: 10px; color: var(--text); font-size: 11.5px; font-weight: 500; line-height: 1.55; }
-      .policy-list {
-        margin: 8px 0 0;
-        padding-left: 16px;
-        color: var(--text-2);
+      .layer-tag b { color: var(--text-2); font-size: 10.5px; letter-spacing: 0.02em; }
+      .layer-tag .muted { font-weight: 400; letter-spacing: 0; text-align: right; }
+      .nodes { display: grid; gap: 6px; min-width: 0; }
+      .nodes.n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .nodes.n3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .node {
+        min-width: 0;
+        padding: 6px 8px;
+        background: var(--surface-2);
+        border: 1px solid var(--line-2);
+        border-radius: 8px;
+      }
+      .node.primary { border-color: rgba(62, 207, 142, 0.5); box-shadow: inset 0 0 0 1px rgba(62, 207, 142, 0.12); }
+      .node.sprint { border-color: rgba(240, 180, 90, 0.55); box-shadow: inset 0 0 0 1px rgba(240, 180, 90, 0.12); }
+      .node.down { opacity: 0.55; }
+      .node.ghost { margin-top: 6px; padding: 4px 8px; background: transparent; border-style: dashed; }
+      .node-name {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
         font-size: 11.5px;
-        line-height: 1.6;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
-      .policy-list li { margin-bottom: 5px; }
-      .policy-list strong, .policy-lead strong { color: var(--text); }
+      .node-sub {
+        margin-top: 2px;
+        color: var(--muted);
+        font: 10px/1.35 var(--mono);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .node-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+      .node-chips:empty { display: none; }
+      .node-dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: var(--green); }
+      .node-dot.warn { background: var(--amber); }
+      .node-dot.down { background: var(--red); }
+      .node-dot.idle { background: var(--faint); }
+      .ghost-row { display: flex; align-items: center; gap: 6px; color: var(--muted); font: 10px/1.35 var(--mono); }
+      .link { display: flex; justify-content: center; height: 16px; }
+      .link::before {
+        content: "";
+        width: 1px;
+        height: 100%;
+        background: linear-gradient(var(--line-3), var(--line-2));
+      }
+      .layer-note { margin-top: 5px; color: var(--muted); font: 10px/1.35 var(--mono); overflow-wrap: anywhere; }
+      .layer-note:empty { display: none; }
+      .exempt-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 5px;
+        margin-top: 9px;
+        padding-top: 8px;
+        border-top: 1px dashed var(--line-2);
+      }
+      .exempt-label { margin-right: 2px; color: var(--muted); font: 600 9.5px/1.2 var(--mono); letter-spacing: 0.06em; }
+      .exempt-row .muted { font: 10px/1.3 var(--mono); }
 
-      /* ---------- Toast ---------- */
-      .toast { margin-top: 8px; color: var(--green); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+      /* ---------- Health ---------- */
+      .health {
+        display: grid;
+        gap: 5px;
+        padding: 8px 10px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 9px;
+      }
+      .health-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 5px; min-width: 0; }
+      .health-row .muted { font: 9.5px/1.3 var(--mono); }
+
+      .toast { margin-top: 8px; color: var(--red); font-size: 11px; overflow-wrap: anywhere; }
       .toast:empty { display: none; }
-      .toast.err { color: var(--red); }
-      .form-actions .toast { margin: 0; }
 
-      @media (max-width: 460px) {
-        .actions-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      }
-      @media (max-width: 360px) {
-        body { padding: 10px 10px 16px; }
-        .budget-grid, .two-col, .model-row, .model-fields { grid-template-columns: 1fr; }
-        .model-row > strong { padding-top: 0; }
+      @media (max-width: 300px) {
+        .nodes.n2, .nodes.n3 { grid-template-columns: 1fr; }
       }
     </style>
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">QR</span>
-        <div>
-          <div class="eyebrow">QUOTA ROUTER</div>
-          <h1>实时额度</h1>
+    <header class="top">
+      <div class="top-main">
+        <div class="top-title">
+          <span id="liveDot" class="live-dot idle" aria-hidden="true"></span>
+          <span id="decisionTitle">正在读取…</span>
         </div>
+        <div class="top-sub"><span id="quotaTime">未采集</span></div>
       </div>
-      <div class="badges">
-        <span class="badge ok">巡检 0 TOKEN</span>
-        <span id="routeBadge" class="badge">读取中</span>
-      </div>
+      <button id="btnRefresh" type="button" title="重新采集额度（0 Token）">刷新</button>
     </header>
 
-    <nav class="page-tabs" aria-label="视图切换">
-      <button id="pageTabLive" class="page-tab active" type="button">⚡ 实时额度</button>
-      <button id="pageTabResets" class="page-tab" type="button">🔄 重置说明</button>
-    </nav>
+    <div id="alertStrips" class="strips"></div>
 
-    <div id="paneLive" class="page-pane">
-      <section class="hero">
-        <div class="hero-row">
-          <div class="hero-main">
-            <div class="hero-label">
-              <span class="live-dot" aria-hidden="true"></span>
-              <span>主通道</span>
-              <span id="quotaTime" class="muted">未采集</span>
-            </div>
-            <div id="decisionTitle" class="decision-title">正在读取…</div>
-          </div>
-          <button id="btnRefresh" type="button">刷新额度</button>
-        </div>
-        <div id="patrolHeartbeat" class="hero-meta"></div>
-        <div class="actions-bar" role="group" aria-label="巡查快捷动作">
-          <button id="btnScanModels" class="secondary" type="button">核查 GPT/Gemini</button>
-          <button id="btnScanQueues" class="secondary" type="button">查失败队列</button>
-          <button id="btnLevels" class="secondary" type="button">查双水位</button>
-          <button id="btnScan" class="secondary" type="button">巡查异常</button>
-        </div>
-      </section>
+    <section class="block">
+      <div class="block-head"><span>额度</span><span id="quotaHint" class="muted">刻度 = 实时动态底线</span></div>
+      <div id="quotaList" class="quota-list"></div>
+    </section>
 
-      <section class="card">
-        <div class="card-head">
-          <span class="section-label">额度与动态底线</span>
-          <span class="muted">刻度 = 动态底线</span>
-        </div>
-        <div id="dynamicBudget" class="budget"></div>
-        <div id="quotaList" class="quota-list"></div>
-      </section>
+    <section class="block">
+      <div class="block-head"><span>v4 三层架构</span><span id="archMeta" class="muted"></span></div>
+      <div id="archMap" class="arch"></div>
+    </section>
 
-      <section class="card">
-        <div class="card-head">
-          <span class="section-label">全服聊天模型核查 &amp; 切换</span>
-          <span id="modelScanTime" class="muted">未检测</span>
-        </div>
-        <div id="modelScanSummary" class="hint">点击「核查 GPT/Gemini」扫描全部 Bot 在线聊天（0 Token）</div>
-        <div id="modelTabs" class="tabs-bar"></div>
-        <div class="batch-bar">
-          <div class="batch-row">
-            <span class="batch-row-label">选择</span>
-            <div class="batch-btns">
-              <button id="btnSelectPage" class="secondary small" type="button">全选空闲</button>
-              <button id="btnClearSel" class="secondary small" type="button">取消勾选</button>
-            </div>
-          </div>
-          <div class="batch-row">
-            <span class="batch-row-label">切到</span>
-            <div class="batch-btns">
-              <button id="btnSwitchSelGemini" class="small" type="button">勾选切 Gemini</button>
-              <button id="btnSwitchSelGpt" class="secondary small" type="button">勾选切 GPT</button>
-              <button id="btnSwitchSelClaude" class="secondary small" type="button">勾选切 Claude</button>
-              <button id="btnSwitchSelFree" class="secondary small" type="button">勾选切 Free(免)</button>
-              <button id="btnSwitchSelDsh" class="secondary small" type="button">勾选切 Flash/DSH</button>
-            </div>
-          </div>
-          <div class="batch-row">
-            <span class="batch-row-label">全换</span>
-            <div class="batch-btns">
-              <button id="btnAllGptToGemini" class="secondary small" type="button">全换 GPT→Gemini</button>
-              <button id="btnAllGeminiToGpt" class="secondary small" type="button">全换 Gemini→GPT</button>
-            </div>
-          </div>
-        </div>
-        <details class="list-fold" open>
-          <summary>在线聊天列表</summary>
-          <div id="modelChatList" class="issue-list" style="max-height:320px;"></div>
-        </details>
-        <div id="modelSwitchToast" class="toast"></div>
-      </section>
+    <footer class="health">
+      <div id="patrolHeartbeat" class="health-row"></div>
+      <div id="modelCounts" class="health-row"></div>
+    </footer>
 
-      <section class="card">
-        <div class="card-head">
-          <span class="section-label">失败排队消息清理</span>
-          <span id="queueScanTime" class="muted">未扫描</span>
-        </div>
-        <div class="row-split">
-          <span id="queueScanSummary" class="hint">点击「查失败队列」扫描全服聊天里卡住的失败自动化排队项</span>
-          <button id="btnClearAllQueues" class="danger small" type="button">一键清全部失败队列</button>
-        </div>
-        <div id="failedQueueList" class="issue-list" style="max-height:220px;"></div>
-        <div id="queueToast" class="toast"></div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <span class="section-label">Bot 主控 &amp; 上下文水位</span>
-          <span id="analysisCount" class="muted">0 Bot</span>
-        </div>
-        <div id="levelsSummary" class="hint"></div>
-        <div id="analysisList" class="issue-list"></div>
-        <div id="inspectToast" class="toast"></div>
-      </section>
-
-      <section class="card">
-        <details>
-          <summary>巡查异常清单 <span id="scanSummary" class="muted"></span></summary>
-          <div id="issueList" class="issue-list"></div>
-        </details>
-      </section>
-
-      <section class="card">
-        <details>
-          <summary>三层策略 · DIY 阈值与模型设置 <span class="muted">直改 config.json</span></summary>
-
-          <div class="sub-head">周阈值（静态参考，可用性按实时动态底线）</div>
-          <div class="two-col">
-            <div>
-              <label class="field-label" for="mainQuota">Gemini 周阈值 (%)</label>
-              <input id="mainQuota" type="number" min="0" max="100" step="0.5" value="10" />
-            </div>
-            <div>
-              <label class="field-label" for="solQuota">GPT 周阈值 (%)</label>
-              <input id="solQuota" type="number" min="0" max="100" step="0.5" value="10" />
-            </div>
-          </div>
-          <div class="form-actions">
-            <button id="btnSaveQuota" class="secondary small" type="button">保存阈值</button>
-            <span id="quotaSaveToast" class="toast"></span>
-          </div>
-
-          <div class="sub-head">模型映射</div>
-          <div class="model-list">
-            <div class="model-row">
-              <strong>L1</strong>
-              <div class="model-fields">
-                <input id="routerAgent" aria-label="L1 Agent" placeholder="agent" />
-                <input id="routerModel" aria-label="L1 Model" placeholder="model" />
-              </div>
-            </div>
-            <div class="model-row">
-              <strong>NEON</strong>
-              <div class="model-fields">
-                <input id="neonAgent" aria-label="Neon Agent" placeholder="agent" />
-                <input id="neonModel" aria-label="Neon Model" placeholder="model" />
-                <select id="neonEffort" aria-label="Neon Effort">
-                  <option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option>
-                </select>
-                <span class="row-hint">L2 分析 · 💎agy主控</span>
-              </div>
-            </div>
-            <div class="model-row">
-              <strong>SOL</strong>
-              <div class="model-fields">
-                <input id="solAgent" aria-label="Sol Agent" placeholder="agent" />
-                <input id="solModel" aria-label="Sol Model" placeholder="model" />
-                <select id="solEffort" aria-label="Sol Effort">
-                  <option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option>
-                </select>
-                <span class="row-hint">L2 接管 · 🧭gpt主控</span>
-              </div>
-            </div>
-            <div class="dual-base">
-              <span class="badge cyan">💎agy主控</span>
-              <span class="hint">AGY 家族 · Neon / Carbon</span>
-              <span class="badge warn">🧭gpt主控</span>
-              <span class="hint">Codex 家族 · Sol / Astra</span>
-              <span class="hint span2">双底座固定纯名主控：按底座原地切模型、不跨底座互切；未登记时回退旧单聊 0.🧭主控。</span>
-            </div>
-            <div class="model-row">
-              <strong>CLAUDE</strong>
-              <div class="model-fields">
-                <input id="claudeAgent" aria-label="Claude Agent" placeholder="agent" />
-                <input id="claudeModel" aria-label="Claude Model" placeholder="model" />
-                <select id="claudeEffort" aria-label="Claude Effort">
-                  <option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option>
-                </select>
-                <label class="check">
-                  <input id="claudeEnabled" type="checkbox" />
-                  <span>启用</span>
-                </label>
-                <span class="row-hint span2">L2 手动专属（不自动兜底）</span>
-              </div>
-            </div>
-            <div class="model-row">
-              <strong>L3</strong>
-              <div class="model-fields">
-                <select id="execChoice" aria-label="L3 Choice" class="span2">
-                  <option value="helium">helium · AGY</option>
-                  <option value="terra">terra · GPT-6.1 Terra（Magpie）</option>
-                  <option value="free">free · 仅简单任务（免费池）</option>
-                  <option value="dsh">dsh · DeepSeek</option>
-                </select>
-                <input id="execAgent" aria-label="L3 Agent" placeholder="agent" />
-                <input id="execModel" aria-label="L3 Model" placeholder="model" />
-                <select id="execEffort" aria-label="L3 Effort">
-                  <option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="max">max</option>
-                </select>
-              </div>
-            </div>
-            <div class="model-row">
-              <strong>L3 策略</strong>
-              <div class="model-fields">
-                <select id="execDefaultChoice" aria-label="L3 Default Choice" class="span2">
-                  <option value="auto">auto · 智能分流（主力 Flash+Helium，简单任务→free）</option>
-                  <option value="helium">helium · 固定 AGY Helium</option>
-                  <option value="dsh">dsh · 固定 DeepSeek (wb2api)</option>
-                </select>
-                <label class="check span2">
-                  <input id="execRedirectHelium" type="checkbox" />
-                  <span id="execRedirectHeliumLabel">拦截常规通道（dsh）→ AGY Helium</span>
-                </label>
-                <div class="span2"><span id="execEffectiveBadge" class="badge ok">当前生效：—</span></div>
-                <div id="execPolicyHint" class="hint span2">
-                  三主力：Helium（本机 AGY）+ Terra（Magpie GPT）+ DeepSeek（Magpie 主力组），≤3 轨并行；free 仅用于简单任务（low）与兜底
-                </div>
-              </div>
-            </div>
-            <div class="model-row">
-              <strong>L2 顶配</strong>
-              <div class="model-fields">
-                <select id="premiumMode" aria-label="Premium Upgrade Mode" class="span2">
-                  <option value="suggest">suggest · 建议模式（每周期推 1 次 Needs you）</option>
-                  <option value="auto">auto · 自动升顶配（重置后回落）</option>
-                  <option value="off">off · 关闭顶配升档</option>
-                </select>
-                <div class="form-actions span2" style="margin-top:0">
-                  <button id="btnSavePremium" class="secondary small" type="button">保存升档策略</button>
-                  <span id="premiumToast" class="toast"></span>
-                </div>
-                <span id="premiumPolicyHint" class="hint span2"></span>
-              </div>
-            </div>
-          </div>
-          <div class="form-actions">
-            <button id="btnSaveLayers" type="button" class="small">保存模型映射</button>
-            <span id="layerSaveToast" class="toast"></span>
-          </div>
-        </details>
-      </section>
-    </div>
-
-    <div id="paneResets" class="page-pane" style="display:none;">
-      <section class="card">
-        <div class="card-head">
-          <span class="section-label">GPT 最近 5 次重置 <span class="muted">含预告 · 实时倒计时</span></span>
-          <span id="gptWeeklyCountdown" class="badge weekly-cd-badge">常规周重置：—</span>
-        </div>
-        <div id="gptResetList" class="reset-list">
-          <div class="muted">暂无 GPT 重置记录</div>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <span class="section-label">Gemini 最近 5 次重置 <span class="muted">含预告 · 实时倒计时</span></span>
-          <span id="geminiWeeklyCountdown" class="badge weekly-cd-badge">常规周重置：—</span>
-        </div>
-        <div id="geminiResetList" class="reset-list">
-          <div class="muted">暂无 Gemini 重置记录</div>
-        </div>
-      </section>
-
-      <section class="card">
-        <details>
-          <summary>核心切换逻辑与套餐升配说明</summary>
-          <div class="policy-lead">
-            主要按 <strong>实时剩余额度 × 距重置剩余时间 + Muse 是否预告/完成重置</strong> 驱动切换；常规保续航，临近重置高余量或精确直接重置冲刺，重置后自动回落常规主力。
-          </div>
-          <ul class="policy-list">
-            <li><strong>套餐三档矩阵</strong>：<code>20x</code> 豪横档（直接重置冲刺或重置前 ≤36h 且周余 ≥40% / 5h ≥20%）可全量升配 <code>Astra 6.3 / Carbon</code>；<code>5x</code> 中等档（≤24h / ≥50% / ≥25%）按时间与重活择优切换；<code>standard</code> 普通档（GPT <code>Plus/Free</code>、Gemini <code>Consumer/2x</code>）两路一律禁升顶配（只走 <code>Sol 6.2 / Neon</code>）。</li>
-            <li><strong>Muse 4 类信号处置</strong>：<code>⚡ 精确直接重置</code> → 提前重置时间并冲刺；<code>⚠ 无精确时间直接重置</code> → 推 <code>Needs you</code> 请主人拍板；<code>🎫 重置卡</code> → 忽略（靠周余突增 ≥15% 自动识别解冷却）；<code>❓ 可能重置</code> → 按原计划不冲刺。</li>
-            <li><strong>双底座主控</strong>：每 Bot 固定 <code>💎agy主控</code>（Neon / Carbon）与 <code>🧭gpt主控</code>（Sol / Astra）纯名常驻，批量升配按底座原地切模型，绝不跨底座互切。</li>
-            <li><strong>协作板闭环</strong>：收到 Muse 重置后，自动完成 <code>reset_signals.py ingest</code> → <code>collect_quota.py</code>（刷新插件实时快照）→ 按需 <code>auto_patrol_rescue.py execute</code>，并回执协作板（经 Hub 转 <code>codex-gemini-reset-forward</code>）。</li>
-          </ul>
-        </details>
-      </section>
-    </div>
+    <div id="mainToast" class="toast"></div>
 
     <script>
-      const $ = (id) => document.getElementById(id)
-      let currentState = null
-      let contextLevelsMap = {}
-      let activeModelTab = 'gpt'
-      const selectedSessions = new Set()
-      let switchingBusy = false
-      let execChoiceTouched = false
-      let execDefaultTouched = false
-      let activePage = 'live'
+      // <qr-pure> —— 纯函数区（无 DOM / 无 orca），test_orca_plugin.py 用 node 直接执行验证
+      const FIVE_H_TIGHT_PERCENT = 20
 
-      function switchPage(page) {
-        activePage = page === 'resets' ? 'resets' : 'live'
-        const isLive = activePage === 'live'
-        const livePane = $('paneLive')
-        const resetPane = $('paneResets')
-        if (livePane) livePane.style.display = isLive ? '' : 'none'
-        if (resetPane) resetPane.style.display = isLive ? 'none' : ''
-        $('pageTabLive')?.classList.toggle('active', isLive)
-        $('pageTabResets')?.classList.toggle('active', !isLive)
-        if (!isLive && currentState) renderResetInfo(currentState)
-      }
-
-      function formatBeijingTime(iso) {
-        if (!iso) return '—'
-        const ms = Date.parse(iso)
-        if (!Number.isFinite(ms)) return String(iso).slice(0, 16)
-        const bj = new Date(ms + 8 * 3600 * 1000)
-        const mm = String(bj.getUTCMonth() + 1).padStart(2, '0')
-        const dd = String(bj.getUTCDate()).padStart(2, '0')
-        const hh = String(bj.getUTCHours()).padStart(2, '0')
-        const mi = String(bj.getUTCMinutes()).padStart(2, '0')
-        return `${mm}-${dd} ${hh}:${mi}`
-      }
-
-      function formatCountdown(iso, nowMs = Date.now()) {
-        if (!iso) return '无目标时间'
-        const targetMs = Date.parse(iso)
-        if (!Number.isFinite(targetMs)) return '时间待定'
-        const diffMs = targetMs - nowMs
-        if (diffMs <= 0) return '已过窗口'
-        const totalMin = Math.floor(diffMs / 60000)
-        const d = Math.floor(totalMin / 1440)
-        const h = Math.floor((totalMin % 1440) / 60)
-        const m = totalMin % 60
-        if (d > 0) return `还有 ${d}d ${h}h`
-        if (h > 0) return `还有 ${h}h ${m}m`
-        return `还有 ${Math.max(1, m)}m`
-      }
-
-      function resetSignalBadge(rec) {
-        if (rec.kind === 'reset_card') return { text: '🎫 重置卡', cls: '' }
-        if (rec.certainty === 'completed' || rec.action === 'refresh_now') return { text: '✅ 已重置', cls: 'ok' }
-        if (rec.action === 'sprint') return { text: '⚡ 预告冲刺', cls: 'warn' }
-        if (rec.action === 'notify_owner') return { text: '⚠ 待拍板预告', cls: 'warn' }
-        if (rec.certainty === 'possible' || rec.kind === 'unknown') return { text: '❓ 可能重置', cls: '' }
-        return { text: '🔄 重置记录', cls: 'cyan' }
-      }
-
-      function renderResetList(containerId, records) {
-        const host = $(containerId)
-        if (!host) return
-        const rows = Array.isArray(records) ? records.slice(0, 5) : []
-        if (rows.length === 0) {
-          host.innerHTML = '<div class="muted">暂无重置记录</div>'
-          return
-        }
-        const nowMs = Date.now()
-        host.innerHTML = ''
-        for (const rec of rows) {
-          const badge = resetSignalBadge(rec)
-          const isCompleted = rec.certainty === 'completed' || rec.action === 'refresh_now'
-          const hasFuture = Boolean(rec.reset_at) && Date.parse(rec.reset_at) > nowMs
-          const heroCls = isCompleted ? 'done' : (hasFuture ? 'upcoming' : 'past')
-          const cdText = isCompleted
-            ? '已落地'
-            : (rec.reset_at ? (hasFuture ? `倒计时 ${formatCountdown(rec.reset_at, nowMs).replace(/^还有\s*/, '')}` : '已过窗口') : '无精确时间')
-          const row = document.createElement('div')
-          row.className = 'reset-row'
-          const head = document.createElement('div')
-          head.className = 'reset-row-head'
-          head.innerHTML = `
-            <span class="reset-time-hero ${heroCls}" data-reset-at="${rec.reset_at || ''}" data-reset-done="${isCompleted ? '1' : '0'}">${formatBeijingTime(rec.reset_at || rec.updated_at)} · <span class="cd-val">${cdText}</span></span>
-            <span class="badge reset-badge-compact ${badge.cls}">${badge.text}</span>
-          `
-          const fullSummary = String(rec.summary || rec.event_id || '无摘要')
-          const summary = document.createElement('div')
-          summary.className = 'reset-summary'
-          summary.title = fullSummary
-          summary.textContent = fullSummary
-          row.appendChild(head)
-          row.appendChild(summary)
-          host.appendChild(row)
-        }
-      }
-
-      function updateResetCountdownsOnly() {
-        const nowMs = Date.now()
-        const quota = currentState?.quota
-        const entries = Array.isArray(quota?.entries) ? quota.entries : []
-        const gptWeekly = entries.find((e) => e && e.provider === 'gpt-sol' && e.window === 'weekly' && e.plan === 'pro' && e.status === 'ok')
-          || entries.find((e) => e && e.provider === 'gpt-sol' && e.window === 'weekly' && e.status === 'ok')
-        const gemWeekly = entries.find((e) => e && e.provider === 'gemini-neon' && e.window === 'weekly' && e.status === 'ok')
-        const gptEl = $('gptWeeklyCountdown')
-        if (gptEl) {
-          gptEl.textContent = gptWeekly?.reset_at
-            ? `常规周重置：${formatBeijingTime(gptWeekly.reset_at)} · ${formatCountdown(gptWeekly.reset_at, nowMs)}`
-            : '常规周重置：—'
-        }
-        const gemEl = $('geminiWeeklyCountdown')
-        if (gemEl) {
-          gemEl.textContent = gemWeekly?.reset_at
-            ? `常规周重置：${formatBeijingTime(gemWeekly.reset_at)} · ${formatCountdown(gemWeekly.reset_at, nowMs)}`
-            : '常规周重置：—'
-        }
-        for (const el of document.querySelectorAll('[data-reset-at]')) {
-          const isDone = el.getAttribute('data-reset-done') === '1'
-          const iso = el.getAttribute('data-reset-at')
-          const cdNode = el.querySelector('.cd-val')
-          if (!cdNode) continue
-          if (isDone) cdNode.textContent = '已落地'
-          else if (!iso) cdNode.textContent = '无精确时间'
-          else cdNode.textContent = Date.parse(iso) > nowMs ? `倒计时 ${formatCountdown(iso, nowMs).replace(/^还有\s*/, '')}` : '已过窗口'
-        }
-      }
-
-      function renderResetInfo(state) {
-        const hist = state?.resetHistory || { gpt: [], gemini: [], all: [] }
-        renderResetList('gptResetList', hist.gpt)
-        renderResetList('geminiResetList', hist.gemini)
-        updateResetCountdownsOnly()
-      }
-
-      function familyBadgeInfo(family) {
-        if (family === 'gpt') return { text: 'GPT', cls: 'warn' }
-        if (family === 'gemini') return { text: 'Gemini', cls: 'cyan' }
-        if (family === 'lite') return { text: 'Lite(免)', cls: 'ok' }
-        if (family === 'free') return { text: 'Free(免)', cls: 'ok' }
-        if (family === 'dsh') return { text: 'Flash/DSH', cls: 'cyan' }
-        if (family === 'claude') return { text: 'Claude', cls: '' }
-        return { text: '其他', cls: '' }
-      }
-
-      function getFilteredModelChats() {
-        const all = currentState?.modelChats?.chats || []
-        if (activeModelTab === 'all') return all
-        return all.filter((c) => c.family === activeModelTab)
-      }
-
-      function setSwitchButtonsDisabled(disabled) {
-        switchingBusy = disabled
-        for (const id of [
-          'btnScanModels',
-          'btnSwitchSelGemini',
-          'btnSwitchSelGpt',
-          'btnSwitchSelClaude',
-          'btnSwitchSelFree',
-          'btnSwitchSelDsh',
-          'btnAllGptToGemini',
-          'btnAllGeminiToGpt'
-        ]) {
-          const el = $(id)
-          if (el) el.disabled = disabled
-        }
-      }
-
-      async function runBatchSwitch(payload, label) {
-        if (switchingBusy) return
-        setSwitchButtonsDisabled(true)
-        setToast('modelSwitchToast', `正在执行：${label}（请稍候，每个跨 Agent 聊天需几秒）…`)
-        try {
-          const res = await orca.plugin.request('qr.batchSwitchChats', payload)
-          const sum = res?.switchResult?.summary || {}
-          const failedItems = (res?.switchResult?.items || []).filter((x) => x.status === 'failed')
-          selectedSessions.clear()
-          if (res?.state) render(res.state)
-          const detail = failedItems.length > 0
-            ? ` · 失败项：${failedItems.map((x) => `${x.bot}/${x.title}: ${x.error}`).join('；')}`
-            : ''
-          setToast(
-            'modelSwitchToast',
-            `${label} 完成：成功 ${sum.switched || 0} / 跳过 ${sum.skipped || 0} / 失败 ${sum.failed || 0}${detail}`,
-            (sum.failed || 0) > 0
-          )
-        } catch (err) {
-          setToast('modelSwitchToast', `${label} 失败：${err.message || err}`, true)
-        } finally {
-          setSwitchButtonsDisabled(false)
-          if (currentState) renderModelChats(currentState.modelChats)
-        }
-      }
-
-      function renderFailedQueues(fq) {
-        const listEl = $('failedQueueList')
-        listEl.innerHTML = ''
-        if (!fq || !Array.isArray(fq.chats)) {
-          $('queueScanTime').textContent = '未扫描'
-          $('queueScanSummary').textContent = '点击「查失败队列」扫描全服聊天里卡住的失败自动化排队项'
-          $('btnClearAllQueues').textContent = '一键清全部失败队列'
-          return
-        }
-        const s = fq.summary || {}
-        $('queueScanTime').textContent = formatLocalTime(fq.scanned_at)
-        $('queueScanSummary').textContent =
-          `共扫 ${fq.scanned_chats || 0} 聊 · ${s.chats_with_failed || 0} 聊有失败队列（共 ${s.failed_cards || 0} 条）`
-        $('btnClearAllQueues').textContent = `一键清全部失败队列 (${s.failed_cards || 0})`
-        if (fq.chats.length === 0) {
-          listEl.innerHTML = '<div class="muted">全服无卡住的失败排队消息</div>'
-          return
-        }
-        for (const row of fq.chats) {
-          const el = document.createElement('div')
-          el.className = 'issue-item'
-          const reasons = (row.cards || [])
-            .map((c) => `• ${c.label}：${c.reason}`)
-            .join('<br/>')
-          el.innerHTML = `
-            <div class="issue-head">
-              <span class="badge">${row.bot}</span>
-              <span class="badge err">失败×${row.failed_count}</span>
-            </div>
-            <div class="issue-title">${row.title}</div>
-            <div class="muted">${reasons}</div>
-            <div class="issue-btns"></div>
-          `
-          const btns = el.querySelector('.issue-btns')
-          const openBtn = document.createElement('button')
-          openBtn.className = 'secondary small'
-          openBtn.textContent = '打开'
-          openBtn.onclick = async () => {
-            try {
-              await orca.plugin.request('qr.openChat', { chatId: row.session_id, bot: row.bot })
-            } catch (err) {
-              setToast('queueToast', `打开失败：${err.message}`, true)
-            }
-          }
-          btns.appendChild(openBtn)
-
-          const clearBtn = document.createElement('button')
-          clearBtn.className = 'danger small'
-          clearBtn.textContent = `清理 ${row.failed_count} 条`
-          clearBtn.onclick = async () => {
-            clearBtn.disabled = true
-            setToast('queueToast', `正在清理 ${row.bot} · ${row.title}…`)
-            try {
-              const res = await orca.plugin.request('qr.clearFailedQueues', { sessionIds: [row.session_id] })
-              const cs = res?.clearResult?.summary || {}
-              if (res?.state) render(res.state)
-              setToast('queueToast', `已清理 ${cs.messages_deleted || 0} 条失败排队消息（失败 ${cs.failed || 0}）`, (cs.failed || 0) > 0)
-            } catch (err) {
-              setToast('queueToast', `清理失败：${err.message || err}`, true)
-              clearBtn.disabled = false
-            }
-          }
-          btns.appendChild(clearBtn)
-          listEl.appendChild(el)
-        }
-      }
-
-      function renderModelChats(mc) {
-        const tabsEl = $('modelTabs')
-        const listEl = $('modelChatList')
-        tabsEl.innerHTML = ''
-        listEl.innerHTML = ''
-
-        if (!mc || !Array.isArray(mc.chats)) {
-          $('modelScanTime').textContent = '未检测'
-          $('modelScanSummary').textContent = '点击「核查 GPT/Gemini」扫描全部 Bot 在线聊天（0 Token，含 Hub / Router）'
-          $('btnSwitchSelGemini').textContent = '勾选切 Gemini'
-          $('btnSwitchSelGpt').textContent = '勾选切 GPT'
-          return
-        }
-
-        const counts = mc.counts || {}
-        $('modelScanTime').textContent = formatLocalTime(mc.scanned_at)
-        const liteCount = counts.lite || 0
-        $('modelScanSummary').textContent =
-          `共 ${counts.total_bots || 0} Bot · ${counts.total_live_chats || 0} 在线聊 · 空闲可切 GPT ${counts.gpt_idle || 0} / Gemini ${counts.gemini_idle || 0}`
-
-        // Prune selected IDs that are no longer live or became busy.
-        const liveIdleIds = new Set(mc.chats.filter((c) => !c.busy).map((c) => c.session_id))
-        for (const sid of Array.from(selectedSessions)) {
-          if (!liveIdleIds.has(sid)) selectedSessions.delete(sid)
-        }
-
-        const tabs = [
-          { id: 'gpt', name: 'GPT', count: counts.gpt || 0 },
-          { id: 'gemini', name: 'Gemini', count: counts.gemini || 0 },
-          ...(liteCount > 0 ? [{ id: 'lite', name: 'Lite停用', count: liteCount }] : []),
-          { id: 'free', name: 'Free免', count: counts.free || 0 },
-          { id: 'dsh', name: 'Flash/DSH', count: counts.dsh || 0 },
-          { id: 'claude', name: 'Claude', count: counts.claude || 0 },
-          { id: 'other', name: '其他', count: counts.other || 0 },
-          { id: 'all', name: '全部', count: counts.total_live_chats || 0 }
-        ]
-        for (const t of tabs) {
-          const btn = document.createElement('button')
-          btn.type = 'button'
-          btn.className = `tab-btn${activeModelTab === t.id ? ' active' : ''}`
-          btn.innerHTML = `<span>${escText(t.name)}</span><span class="cnt">${t.count}</span>`
-          btn.onclick = () => {
-            activeModelTab = t.id
-            renderModelChats(currentState?.modelChats)
-          }
-          tabsEl.appendChild(btn)
-        }
-
-        const selCount = selectedSessions.size
-        const claudeEnabled = currentState?.config?.diy?.layers?.analysis?.choices?.claude?.enabled === true
-        $('btnSwitchSelGemini').textContent = selCount > 0 ? `勾选切 Gemini (${selCount})` : '勾选切 Gemini'
-        $('btnSwitchSelGpt').textContent = selCount > 0 ? `勾选切 GPT (${selCount})` : '勾选切 GPT'
-        $('btnSwitchSelClaude').textContent = selCount > 0 ? `勾选切 Claude (${selCount})` : '勾选切 Claude'
-        $('btnSwitchSelClaude').disabled = switchingBusy || !claudeEnabled
-        $('btnSwitchSelClaude').title = claudeEnabled ? '手动切到 Claude 第二层（不自动兜底）' : '请先在下方 DIY 模型设置启用 CLAUDE'
-        $('btnSwitchSelFree').textContent = selCount > 0 ? `勾选切 Free(免) (${selCount})` : '勾选切 Free(免)'
-        $('btnSwitchSelDsh').textContent = selCount > 0 ? `勾选切 Flash/DSH (${selCount})` : '勾选切 Flash/DSH'
-        $('btnAllGptToGemini').textContent = `全换 GPT→Gemini (${counts.gpt_idle || 0})`
-        $('btnAllGeminiToGpt').textContent = `全换 Gemini→GPT (${counts.gemini_idle || 0})`
-
-        const shown = getFilteredModelChats()
-        if (shown.length === 0) {
-          listEl.innerHTML = '<div class="muted">当前分类无在线聊天</div>'
-          return
-        }
-
-        for (const item of shown) {
-          const row = document.createElement('div')
-          row.className = 'chat-row'
-          const cb = document.createElement('input')
-          cb.type = 'checkbox'
-          cb.disabled = Boolean(item.busy || switchingBusy)
-          cb.checked = selectedSessions.has(item.session_id)
-          cb.onchange = () => {
-            if (cb.checked) selectedSessions.add(item.session_id)
-            else selectedSessions.delete(item.session_id)
-            renderModelChats(currentState?.modelChats)
-          }
-
-          const body = document.createElement('div')
-          body.className = 'chat-row-body'
-          const fb = familyBadgeInfo(item.family)
-          const extraBadges = [
-            item.is_analysis ? '<span class="badge ok">主控</span>' : '',
-            item.is_home ? '<span class="badge">Home</span>' : '',
-            item.busy ? `<span class="badge err">运行中</span>` : '',
-            (item.automations && item.automations.length > 0)
-              ? `<span class="badge">定时×${item.automations.length}</span>`
-              : ''
-          ].filter(Boolean).join('')
-
-          body.innerHTML = `
-            <div class="issue-title">${item.title}</div>
-            <div class="chat-meta">
-              <span class="badge">${item.bot}</span>
-              <span class="badge ${fb.cls}">${fb.text}</span>
-              ${extraBadges}
-            </div>
-            <div class="chat-model">${item.model_short || item.agent || ''}</div>
-            <div class="issue-btns"></div>
-          `
-
-          const btns = body.querySelector('.issue-btns')
-          const openBtn = document.createElement('button')
-          openBtn.className = 'secondary small'
-          openBtn.textContent = '打开'
-          openBtn.onclick = async () => {
-            try {
-              await orca.plugin.request('qr.openChat', { chatId: item.session_id, bot: item.bot })
-            } catch (err) {
-              setToast('modelSwitchToast', `打开失败：${err.message}`, true)
-            }
-          }
-          btns.appendChild(openBtn)
-
-          if (!item.busy && item.family !== 'gemini') {
-            const toGem = document.createElement('button')
-            toGem.className = 'small'
-            toGem.textContent = '切 Gemini'
-            toGem.disabled = switchingBusy
-            toGem.onclick = () => runBatchSwitch(
-              { target: 'gemini', sessionIds: [item.session_id] },
-              `${item.bot} · ${item.title} → Gemini`
-            )
-            btns.appendChild(toGem)
-          }
-
-          if (!item.busy && item.family !== 'gpt') {
-            const toGpt = document.createElement('button')
-            toGpt.className = 'secondary small'
-            toGpt.textContent = '切 GPT'
-            toGpt.disabled = switchingBusy
-            toGpt.onclick = () => runBatchSwitch(
-              { target: 'gpt', sessionIds: [item.session_id] },
-              `${item.bot} · ${item.title} → GPT`
-            )
-            btns.appendChild(toGpt)
-          }
-
-          if (claudeEnabled && !item.busy && item.family !== 'claude') {
-            const toClaude = document.createElement('button')
-            toClaude.className = 'secondary small'
-            toClaude.textContent = '切Claude'
-            toClaude.disabled = switchingBusy
-            toClaude.onclick = () => runBatchSwitch(
-              { target: 'claude', ownerApproved: true, sessionIds: [item.session_id] },
-              `${item.bot} · ${item.title} → Claude`
-            )
-            btns.appendChild(toClaude)
-          }
-
-          if (!item.busy && !(item.model_short || '').startsWith('free')) {
-            const toFree = document.createElement('button')
-            toFree.className = 'secondary small'
-            toFree.textContent = '切 Free(免)'
-            toFree.disabled = switchingBusy
-            toFree.onclick = () => runBatchSwitch(
-              { target: 'free', sessionIds: [item.session_id] },
-              `${item.bot} · ${item.title} → Free(免费)`
-            )
-            btns.appendChild(toFree)
-          }
-
-          row.appendChild(cb)
-          row.appendChild(body)
-          listEl.appendChild(row)
-        }
-      }
-
-      function setToast(id, text, isErr = false) {
-        const el = $(id)
-        el.textContent = text
-        el.className = isErr ? 'toast err' : 'toast'
-      }
-
-      function formatPct(v) {
-        if (v === null || v === undefined) return 'N/A'
-        return `${Number(v).toFixed(0)}%`
-      }
-
-      function levelBadgeClass(level) {
-        if (level === 'rollover') return 'err'
-        if (level === 'warn') return 'warn'
-        if (level === 'ok') return 'ok'
-        return ''
-      }
-
-      function levelText(prefix, h) {
-        if (!h || !h.checked) return `${prefix}: 未测`
-        const k = h.chars >= 1000 ? `${(h.chars / 1000).toFixed(1)}k` : `${h.chars}字`
-        return `${prefix}: ${h.messages}条/${k}`
-      }
-
-      function formatLocalTime(iso) {
-        if (!iso) return ''
-        const d = new Date(iso)
-        if (Number.isNaN(d.getTime())) return iso
-        const pad = (n) => String(n).padStart(2, '0')
-        return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-      }
-
-      function cleanAccountLabel(e, gptIndex, gptTotal) {
-        if (e.provider === 'gemini-neon') return e.window === '5h' ? 'Gemini · 5h' : 'Gemini · 周'
-        if (e.provider === 'gpt-sol') {
-          const prefix = gptTotal > 1 ? `GPT #${gptIndex + 1}` : 'GPT'
-          return `${prefix} · 周`
-        }
-        return `${e.model} · ${e.window}`
-      }
-
-      function computeEffectiveExecMeta(cfg, quota) {
-        const execCfg = cfg?.diy?.layers?.execution || {}
-        const choices = execCfg.choices || {}
-        const defaultChoice = execCfg.default_choice || 'auto'
-        const execRouting = cfg?.execution_routing || {}
-        const redirect = execRouting.redirect_dsh_to_helium === true
-        const decision = quota?.routing?.decision || {}
-        const neonWeeklyMin = Number(execRouting.prefer_helium_when_neon_weekly_min_percent ?? 30)
-        const neon5hMin = Number(execRouting.prefer_helium_when_neon_5h_min_percent ?? 10)
-        const beforeResetHours = Number(execRouting.prefer_helium_before_reset_hours ?? 48)
-        const beforeResetMinWeekly = Number(execRouting.prefer_helium_before_reset_min_weekly_percent ?? 15)
-        const neonDb = quota?.routing?.dynamic_budget?.['gemini-neon']
-        const neonWeekly = neonDb?.remaining_percent ?? decision?.weekly_remaining_percent
-        const neonHours = neonDb?.hours_to_reset ?? null
-        const neon5h = decision?.short_window?.window === '5h' ? decision.short_window.remaining_percent : null
-        const neonEligible = decision.provider === 'gemini-neon'
-        const h5Ok = neon5h == null || Number(neon5h) >= neon5hMin
-        const weeklyOk = neonWeekly == null || Number(neonWeekly) >= neonWeeklyMin
-        const regularAbundant = neonEligible && weeklyOk && h5Ok
-        const beforeResetWindow = (
-          neonEligible
-          && neonHours != null
-          && Number(neonHours) <= beforeResetHours
-          && neonWeekly != null
-          && Number(neonWeekly) >= beforeResetMinWeekly
-          && h5Ok
-        )
-        const reasonTag = beforeResetWindow
-          ? `距重置 ${Number(neonHours).toFixed(1)}h · 重置前自动冲刺`
-          : (regularAbundant && neonWeekly != null ? `周余 ${Number(neonWeekly).toFixed(1)}% · 充裕` : '')
-
-        if (defaultChoice === 'helium' || redirect) {
-          return { choice: 'helium', reasonTag, beforeResetWindow, regularAbundant }
-        }
-        if (defaultChoice === 'auto') {
-          if (beforeResetWindow || regularAbundant) {
-            return { choice: 'helium', reasonTag, beforeResetWindow, regularAbundant }
-          }
-          return { choice: 'dsh', reasonTag: '', beforeResetWindow: false, regularAbundant: false }
-        }
-        return {
-          choice: choices[defaultChoice] ? defaultChoice : 'dsh',
-          reasonTag: '',
-          beforeResetWindow: false,
-          regularAbundant: false
-        }
-      }
-
-      function computeEffectiveExecChoice(cfg, quota) {
-        return computeEffectiveExecMeta(cfg, quota).choice
-      }
-
-      function syncExecChoiceLabels(cfg) {
-        const choices = cfg?.diy?.layers?.execution?.choices || {}
-        const primaryAgent = String(choices.dsh?.agent || 'dsh').trim() || 'dsh'
-        for (const opt of $('execChoice').options) {
-          const item = choices[opt.value]
-          if (!item) continue
-          opt.textContent = item.display || `${item.agent || opt.value} · ${item.model || ''}`.trim()
-        }
-        const execDefSel = $('execDefaultChoice')
-        const dshOpt = execDefSel?.querySelector('option[value="dsh"]')
-        if (dshOpt) {
-          dshOpt.textContent = `${primaryAgent} · 固定 DeepSeek (wb2api)`
-        }
-        const redirectLabel = $('execRedirectHeliumLabel')
-        if (redirectLabel) {
-          redirectLabel.textContent = `拦截常规通道（${primaryAgent}）→ AGY Helium`
-        }
-        const policyHint = $('execPolicyHint')
-        if (policyHint) {
-          policyHint.textContent = `双主力：${primaryAgent} Flash + AGY Helium；free 仅用于简单任务（low）与兜底，不可设为全局默认`
-        }
-      }
-
-      function effectiveExecBadgeLabel(choice, cfg, meta) {
-        const choices = cfg?.diy?.layers?.execution?.choices || {}
-        if (choice === 'helium') {
-          const suffix = meta?.reasonTag ? `（${meta.reasonTag}）` : ''
-          return { text: `当前生效：AGY Helium${suffix}`, cls: 'badge ok' }
-        }
-        if (choice === 'lite') return { text: '当前生效：Lite 免费池', cls: 'badge ok' }
-        if (choice === 'free') {
-          const disp = choices.free?.display || 'Free 轮询池'
-          return { text: `当前生效：${disp}`, cls: 'badge ok' }
-        }
-        const disp = choices.dsh?.display || 'Flash/DSH'
-        return { text: `当前生效：${disp}`, cls: 'badge cyan' }
-      }
-
-      function renderExecFields(choice) {
-        const exec = currentState?.config?.diy?.layers?.execution?.choices?.[choice]
-        if (!exec) return
-        $('execAgent').value = exec.agent || ''
-        $('execModel').value = exec.model || ''
-        $('execEffort').value = exec.effort || 'high'
-      }
-
-      function formatHours(h) {
-        if (h === null || h === undefined) return '—'
-        const n = Number(h)
-        if (!Number.isFinite(n)) return '—'
-        return n >= 48 ? `${(n / 24).toFixed(1)}d` : `${n.toFixed(1)}h`
-      }
-
-      function tierLabel(tier) {
-        const map = { sprint: '冲刺', abundant: '充裕', normal: '常规', conserve: '省用', exhausted: '枯竭' }
-        return map[tier] || tier || '—'
-      }
-
-      function tierBadgeClass(tier) {
-        if (tier === 'abundant') return 'ok'
-        if (tier === 'sprint') return 'cyan'
-        if (tier === 'normal' || tier === 'conserve') return 'warn'
-        if (tier === 'exhausted') return 'err'
-        return ''
-      }
-
-      function renderDynamicBudget(state) {
-        const host = $('dynamicBudget')
-        if (!host) return
-        const db = state?.quota?.routing?.dynamic_budget
-        if (!db) {
-          host.innerHTML = '<div class="budget-plain">动态预算：待刷新</div>'
-          return
-        }
-        const providers = [['gemini-neon', 'Gemini'], ['gpt-sol', 'GPT']]
-        const cells = []
-        for (const [prov, label] of providers) {
-          const row = db[prov] || {}
-          const floor = row.dynamic_floor != null ? `${Number(row.dynamic_floor).toFixed(1)}%` : '—'
-          cells.push(`
-            <div class="budget-cell">
-              <div class="budget-cell-head"><span>${label}</span><span class="badge ${tierBadgeClass(row.budget_tier)}">${escText(tierLabel(row.budget_tier))}</span></div>
-              <div class="budget-cell-sub">底线 ${floor} · 距重置 ${formatHours(row.hours_to_reset)}</div>
-            </div>`)
-        }
-        let html = `<div class="budget-grid">${cells.join('')}</div>`
-        if (db.sprint_active) {
-          const prov = db.sprint_provider === 'gemini-neon' ? 'Neon' : 'Sol'
-          html += `<div class="status-strip sprint"><span class="pulse"></span><span>⚡冲刺中：${prov} · 直接重置 ${formatLocalTime(db.sprint_reset_at)}${db.sprint_event_id ? ` · ${escText(db.sprint_event_id)}` : ''}</span></div>`
-        } else {
-          const near = providers.filter(([p]) => db[p]?.budget_tier === 'sprint')
-          if (near.length > 0) {
-            html += `<div class="status-strip sprint"><span class="pulse"></span><span>临近重置冲刺：${near.map(([p, l]) => `${l} · 距重置 ${formatHours(db[p].hours_to_reset)}`).join(' ｜ ')}</span></div>`
-          }
-        }
-        const surges = Array.isArray(state?.quota?.quota_surges) ? state.quota.quota_surges : []
-        if (surges.length > 0) {
-          const s = surges[0]
-          html += `<div class="status-strip ok">周余量突增/重置卡：${escText(s.provider)} ${Number(s.previous_percent).toFixed(1)}% → ${Number(s.current_percent).toFixed(1)}%（+${Number(s.delta_percent).toFixed(1)}%）</div>`
-        }
-        const signals = state?.resetSignals
-        const pending = signals && signals.signals && !Array.isArray(signals.signals)
-          ? Object.values(signals.signals).filter((x) => x && x.action === 'notify_owner' && !x.notify_acked)
-          : []
-        if (pending.length > 0) {
-          html += `<div class="status-strip warn">待老大拍板的重置信号：${pending.map((p) => escText(p.event_id)).join('、')}</div>`
-        }
-        host.innerHTML = html
-      }
-
-      function clampPct(v) {
+      function numOrNull(v) {
+        if (v === null || v === undefined || v === '') return null
         const n = Number(v)
-        if (!Number.isFinite(n)) return 0
-        return Math.max(0, Math.min(100, n))
-      }
-
-      // 统一额度卡：左标题+标签 / 右大号百分比 / 细进度条（刻度=动态底线）/ 底部重置与底线
-      function quotaCardHtml(o) {
-        const hasBar = o.barPct !== null && o.barPct !== undefined && Number.isFinite(Number(o.barPct))
-        const hasFloor = o.floor !== null && o.floor !== undefined && Number.isFinite(Number(o.floor))
-        const tags = (o.tags || [])
-          .filter(Boolean)
-          .map((t) => `<span class="badge q-tag ${t.cls || ''}">${t.text}</span>`)
-          .join('')
-        const floorTick = hasFloor
-          ? `<span class="q-floor" style="left:${clampPct(o.floor)}%" title="${escText(o.floorTitle || `底线 ${Number(o.floor).toFixed(1)}%`)}"></span>`
-          : ''
-        const pctCls = ['quota-pct', o.pctZero ? 'zero' : '', o.pctSmall ? 'small-val' : ''].filter(Boolean).join(' ')
-        const meta = (o.metaLeft || o.metaRight)
-          ? `<div class="q-meta"><span>${o.metaLeft || ''}</span><span>${o.metaRight || ''}</span></div>`
-          : ''
-        return `
-          <div class="q-top">
-            <div class="q-title"><span class="q-dot"></span><strong>${o.title}</strong>${tags}</div>
-            <div class="${pctCls}">${o.pctText}</div>
-          </div>
-          ${o.sub ? `<div class="q-sub">${o.sub}</div>` : ''}
-          <div class="q-bar">${hasBar ? `<span class="q-fill" style="width:${clampPct(o.barPct)}%"></span>` : ''}${floorTick}</div>
-          ${meta}
-        `
-      }
-
-      function formatCredits(n) {
-        const v = Number(n)
-        if (!Number.isFinite(v)) return '—'
-        return Math.round(v).toLocaleString('en-US')
+        return Number.isFinite(n) ? n : null
       }
 
       function escText(v) {
@@ -1683,196 +372,153 @@
         ))
       }
 
-      function findSource(quota, name) {
-        const sources = Array.isArray(quota?.sources) ? quota.sources : []
-        return sources.find((s) => s && s.name === name) || null
+      function formatPct(v) {
+        const n = numOrNull(v)
+        return n === null ? 'N/A' : `${n.toFixed(0)}%`
       }
 
-      function renderWb2apiRow(list, wb, lastKnown) {
-        const div = document.createElement('div')
-        const data = wb || {}
-        const ok = data.status === 'ok'
-        if (!ok) {
-          const last = lastKnown || null
-          const lastPct = last && last.remaining_percent !== null && last.remaining_percent !== undefined
-            ? Number(last.remaining_percent)
-            : null
-          const isErr = data.status === 'error'
-          const why = isErr
-            ? `不可用（${escText(data.error || 'error')}）`
-            : '待刷新（尚未采集）'
-          const lastLine = last
-            ? `上次 ${formatCredits(last.credits_remaining)} / ${formatCredits(last.credits_total)}${lastPct !== null ? `（${lastPct}%）` : ''} · ${escText(formatLocalTime(last.captured_at))}`
-            : ''
-          div.className = `${last ? 'quota-item over-limit' : 'quota-item'} tone-${isErr ? 'red' : 'muted'}`
-          div.innerHTML = quotaCardHtml({
-            title: 'wb2api · 积分',
-            tags: [{ text: isErr ? '不可用' : '待刷新', cls: isErr ? 'err' : '' }],
-            pctText: lastPct !== null ? `${lastPct}%` : '—',
-            barPct: lastPct,
-            sub: why,
-            metaLeft: lastLine
-          })
-          list.appendChild(div)
-          return
-        }
-        const pct = data.remaining_percent !== null && data.remaining_percent !== undefined ? Number(data.remaining_percent) : null
-        const low = pct !== null && pct < 15
-        const tone = pct === null ? 'muted' : (low ? 'red' : (pct < 35 ? 'amber' : 'green'))
-        const sub = `可用 ${data.healthy_accounts ?? '—'}/${data.total_accounts ?? '—'} · 冷却 ${data.cooling_accounts ?? 0} · 禁用 ${data.disabled_accounts ?? 0}（不含已禁用）`
-        div.className = `quota-item tone-${tone}`
-        div.innerHTML = quotaCardHtml({
-          title: 'wb2api · 积分',
-          pctText: pct !== null ? `${pct}%` : formatCredits(data.credits_remaining),
-          pctZero: low,
-          pctSmall: pct === null,
-          barPct: pct,
-          floor: 15,
-          floorTitle: '低余量告警线 15%',
-          sub,
-          metaLeft: `${formatCredits(data.credits_remaining)} / ${formatCredits(data.credits_total)}`,
-          metaRight: '积分'
-        })
-        list.appendChild(div)
+      function formatFloor(v) {
+        const n = numOrNull(v)
+        if (n === null) return '—'
+        return Math.abs(n - Math.round(n)) < 0.05 ? `${Math.round(n)}%` : `${n.toFixed(1)}%`
       }
 
-      function renderFreecodeRow(list, fc) {
-        const div = document.createElement('div')
-        const data = fc || {}
-        const eligible = Boolean(data.eligible && data.status === 'ok')
-        const sharedDaily = data.shared_daily || null
-        const dailyPct = sharedDaily && sharedDaily.remaining_percent !== null && sharedDaily.remaining_percent !== undefined
-          ? Number(sharedDaily.remaining_percent)
-          : null
-        const minPct = Number(data.min_remaining_percent ?? 10)
-        const low = dailyPct !== null && dailyPct < minPct
-        const models = Array.isArray(data.models) ? data.models : []
-        const excludedModels = new Set(['gemini-helium', 'gemini-neon'])
-        const modelNames = models
-          .map((m) => (m && m.id ? String(m.id).trim() : ''))
-          .filter((id) => id && !excludedModels.has(id))
-        const displayModels = modelNames.length ? modelNames : ['deepseek-flash-1214', 'muse-ember']
-        const resetText = sharedDaily?.resets_at ? `重置 ${escText(formatLocalTime(sharedDaily.resets_at))}` : ''
-
-        if (!eligible) {
-          const reasonMap = {
-            freecode_disabled: '未启用',
-            freecode_process_not_running: '桌面端未运行',
-            freecode_relay_unreachable: '本地 relay 不通',
-            freecode_quota_exhausted: '共享每日额度耗尽',
-            freecode_no_models: '无可用模型',
-          }
-          const rawReason = String(data.reason || data.error || '')
-          const reasonText = reasonMap[rawReason]
-            || (rawReason.startsWith('freecode_quota_unavailable') ? '额度缓存不可读' : (rawReason || '待刷新（尚未采集）'))
-          div.className = `${data.status ? 'quota-item over-limit' : 'quota-item'} wide tone-red`
-          div.innerHTML = quotaCardHtml({
-            title: 'FreeCode · DeepSeek / Muse',
-            tags: [{ text: 'L3 首发', cls: 'cyan' }, { text: '回落 wb2api', cls: 'warn' }],
-            pctText: dailyPct !== null ? formatPct(dailyPct) : '降级',
-            pctZero: true,
-            pctSmall: dailyPct === null,
-            barPct: dailyPct,
-            sub: escText(reasonText),
-            metaLeft: dailyPct !== null ? `共享每日 ${formatPct(dailyPct)}` : '',
-            metaRight: dailyPct !== null ? resetText : ''
-          })
-          list.appendChild(div)
-          return
-        }
-
-        const relayNote = data.relay_endpoint ? ` · relay ${escText(data.relay_endpoint)}` : ''
-        div.className = `${low ? 'quota-item over-limit' : 'quota-item'} wide tone-${low ? 'red' : (dailyPct === null ? 'muted' : 'green')}`
-        div.innerHTML = quotaCardHtml({
-          title: 'FreeCode · DeepSeek / Muse',
-          tags: [{ text: 'L3 首发 · 在用', cls: 'ok' }],
-          pctText: dailyPct !== null ? formatPct(dailyPct) : '在线',
-          pctZero: low,
-          pctSmall: dailyPct === null,
-          barPct: dailyPct,
-          floor: dailyPct !== null ? minPct : null,
-          floorTitle: `共享每日最低 ${minPct}%`,
-          sub: `模型 ${escText(displayModels.join(' / '))}${relayNote}`,
-          metaLeft: dailyPct !== null
-            ? `共享每日剩 ${formatPct(dailyPct)}`
-            : '共享每日额度：桌面中继未落盘（DSH 浏览器直连后显示 %）',
-          metaRight: resetText
-        })
-        list.appendChild(div)
+      function formatLocalTime(iso) {
+        if (!iso) return ''
+        const d = new Date(iso)
+        if (Number.isNaN(d.getTime())) return String(iso)
+        const pad = (n) => String(n).padStart(2, '0')
+        return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
       }
 
-      function render(state) {
-        currentState = state
-        const quota = state?.quota
-        const dec = quota?.routing?.decision
-        const routeBadge = $('routeBadge')
+      function formatClock(iso) {
+        if (!iso) return ''
+        const d = new Date(iso)
+        if (Number.isNaN(d.getTime())) return ''
+        const pad = (n) => String(n).padStart(2, '0')
+        return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+      }
 
-        if (!quota || !dec) {
-          $('quotaTime').textContent = '暂无快照'
-          $('decisionTitle').textContent = '点击「刷新额度」读取'
-          routeBadge.textContent = '待刷新'
-          routeBadge.className = 'badge'
-        } else if (quota.restored_from_snapshot) {
-          // 本轮 quota 文件读不到，worker 回退到 out/last-quota-snapshot.json：照样给快照时间
-          $('quotaTime').textContent = `${formatLocalTime(quota.generated_at)}（历史快照）`
-          $('decisionTitle').textContent = '显示上次成功快照 · 等待下次刷新'
-          routeBadge.textContent = '快照'
-          routeBadge.className = 'badge'
-        } else {
-          $('quotaTime').textContent = formatLocalTime(quota.generated_at)
-          if (dec.status === 'ok') {
-            const name = dec.provider === 'gemini-neon' ? 'Gemini' : 'GPT'
-            const fc = quota?.freecode
-            const fcDailyPct = fc?.shared_daily?.remaining_percent
-            const fcSuffix = fc && fc.enabled !== false
-              ? (fc.eligible
-                ? (fcDailyPct != null
-                  ? ` · L3首发 FreeCode DeepSeek/Muse (${formatPct(fcDailyPct)})`
-                  : ' · L3首发 FreeCode (DeepSeek/Muse)')
-                : ' · L3首发 FreeCode不可用→wb2api')
-              : ''
-            $('decisionTitle').textContent = `当前在用：${name}（周 ${formatPct(dec.remaining_percent)}）${fcSuffix}`
-            routeBadge.textContent = `${name} ${formatPct(dec.remaining_percent)}`
-            routeBadge.className = 'badge ok'
-          } else {
-            $('decisionTitle').textContent = 'Gemini 与 GPT 均低于阈值'
-            routeBadge.textContent = '额度不足'
-            routeBadge.className = 'badge warn'
-          }
+      function formatHours(h) {
+        const n = numOrNull(h)
+        if (n === null) return '—'
+        return n >= 48 ? `${(n / 24).toFixed(1)}d` : `${n.toFixed(1)}h`
+      }
+
+      function formatCredits(n) {
+        const v = numOrNull(n)
+        return v === null ? '—' : Math.round(v).toLocaleString('en-US')
+      }
+
+      function capWord(s) {
+        const t = String(s || '')
+        return t ? t[0].toUpperCase() + t.slice(1) : ''
+      }
+
+      function prettyModel(m) {
+        const s = String(m || '').trim().replace(/^.*\//, '').toLowerCase()
+        if (!s) return '—'
+        const known = {
+          'gemini-helium': 'Gemini Helium',
+          'deepseek-v4-1-flash': 'DeepSeek Flash',
+          free: 'Free'
         }
+        if (known[s]) return known[s]
+        let mt = s.match(/^gpt-(\d+)-(\d+)-([a-z]+)$/)
+        if (mt) return `${capWord(mt[3])} ${mt[1]}.${mt[2]}`
+        mt = s.match(/^claude-([a-z]+)-(\d+)-(\d+)$/)
+        if (mt) return `${capWord(mt[1])} ${mt[2]}.${mt[3]}`
+        mt = s.match(/^gemini-\d+-([a-z]+)$/)
+        if (mt) return capWord(mt[1])
+        return s.split('-').map(capWord).join(' ')
+      }
 
-        // 30m Patrol & Auto-Rollover heartbeat strip
-        const patrol = state?.patrol
-        const ar = state?.autoRollover
-        const hbParts = []
-        if (patrol?.checked_at) {
-          const ps = patrol.summary || {}
-          const tot = (ps.auto_switchable || 0) + (ps.auto_clearable_queues || 0) + (ps.needs_owner_items || 0)
-          const sec = patrol.duration_ms ? ` · ${(patrol.duration_ms / 1000).toFixed(1)}s` : ''
-          hbParts.push(`30m巡查 ${formatLocalTime(patrol.checked_at)}（${tot === 0 ? '全绿' : `待处 ${tot}`}${sec}）`)
+      function agentLabel(a) {
+        const key = String(a || '').trim().toLowerCase()
+        return { antigravity: 'AGY', agy: 'AGY', codex: 'Codex', dsh: 'DSH', claude: 'Claude' }[key] || (a || '—')
+      }
+
+      // 额度来源：Magpie 网关池 / Orca 绑定账号（orca account list）/ AGY（agy usage）
+      function sourceKind(src) {
+        const s = String(src || '').toLowerCase()
+        if (s.includes('magpie')) return 'magpie'
+        if (s.includes('orca')) return 'orca'
+        if (s.includes('agy')) return 'agy'
+        return ''
+      }
+
+      function sourceLabel(kind) {
+        if (kind === 'magpie') return 'Magpie'
+        if (kind === 'orca') return 'Orca 绑定账号'
+        if (kind === 'agy') return 'AGY'
+        return ''
+      }
+
+      // GPT 当前生效来源：config.sol.quota_source 优先，auto/未配时按条目 source 与 ssh/local_command 推断
+      function resolveGptSource(cfg, entries) {
+        const sol = cfg?.sol || {}
+        const raw = String(sol.quota_source || '').trim().toLowerCase()
+        if (raw === 'magpie' || raw === 'orca') return raw
+        const kinds = (entries || []).filter((e) => e && e.provider === 'gpt-sol').map((e) => sourceKind(e.source))
+        if (kinds.includes('magpie')) return 'magpie'
+        if (kinds.includes('orca')) return 'orca'
+        const hasLocal = Array.isArray(sol.local_command) && sol.local_command.length > 0
+        const host = String(sol.ssh_host || '').trim().toLowerCase()
+        return hasLocal || (host && host !== 'your-magpie-host') ? 'magpie' : 'orca'
+      }
+
+      function geminiSourceKind(e) {
+        return sourceKind(e?.source) === 'orca' ? 'orca' : 'agy'
+      }
+
+      function solAllowedPlans(cfg) {
+        const rp = cfg?.routing_policy || {}
+        const sol = cfg?.sol || {}
+        const raw = Array.isArray(rp.sol_allowed_plans)
+          ? rp.sol_allowed_plans
+          : (Array.isArray(sol.enabled_plans) ? sol.enabled_plans : ['pro'])
+        const set = new Set(raw.map((x) => String(x).trim().toLowerCase()))
+        if (rp.plus_disabled) set.delete('plus')
+        return set
+      }
+
+      // 套餐档位：20x / 5x / standard（覆盖 > 条目 tier/plan > neon.roles.main.tier）
+      function detectPlanTier(provider, entry, cfg) {
+        const ov = String(cfg?.premium_upgrade_policy?.account_tier_overrides?.[provider] || '').toLowerCase()
+        if (['20x', '5x', 'standard'].includes(ov)) return ov
+        if (provider === 'gemini-neon') {
+          const raw = String(entry?.tier || cfg?.neon?.roles?.main?.tier || '').toLowerCase()
+          if (['20x', 'ultra-20x'].includes(raw)) return '20x'
+          if (['5x', 'ultra-5x', 'ultra'].includes(raw)) return '5x'
+          return 'standard'
         }
-        if (ar?.last_run_at) {
-          hbParts.push(`换卷巡检 ${formatLocalTime(ar.last_run_at)}`)
-        }
-        $('patrolHeartbeat').textContent = hbParts.join(' ｜ ')
+        const raw = String(entry?.tier || entry?.plan || '').toLowerCase()
+        if (['pro', 'pro-20x', '20x'].includes(raw)) return '20x'
+        if (['5x', '5x-pro', 'pro-5x'].includes(raw)) return '5x'
+        return 'standard'
+      }
 
-        // 二维动态额度预算 / 冲刺 / 重置卡突增
-        renderDynamicBudget(state)
-        renderResetInfo(state)
+      function isTwentyXTier(provider, entry, cfg) {
+        return detectPlanTier(provider, entry, cfg) === '20x'
+      }
 
-        // Quota entries: Gemini (5h / weekly) + GPT (weekly)
-        const list = $('quotaList')
-        list.innerHTML = ''
-        const entries = (quota?.entries || []).filter((e) => {
-          if (e.provider === 'gemini-neon') return e.window === 'weekly' || e.window === '5h'
-          if (e.provider === 'gpt-sol') return e.window === 'weekly' && e.plan === 'pro'
-          return false
-        })
-        const qf = state?.config?.diy?.quota_fields || {}
-        const rp = state?.config?.routing_policy || {}
+      // 20x 档：独立 5h 卡默认折入周卡，仅 5h <= 20% 真吃紧才破例显示；Plus / standard / 5x 档始终显示
+      function shouldShowFiveHourCard(entry, cfg) {
+        if (!isTwentyXTier(entry?.provider, entry, cfg)) return true
+        const rem = numOrNull(entry?.remaining_percent)
+        return rem !== null && rem <= FIVE_H_TIGHT_PERCENT
+      }
+
+      function planQuotaCards(state) {
+        const quota = state?.quota || null
+        const cfg = state?.config || {}
+        const dec = quota?.routing?.decision || null
+        const allEntries = Array.isArray(quota?.entries) ? quota.entries.filter(Boolean) : []
+        const qf = cfg?.diy?.quota_fields || {}
+        const rp = cfg?.routing_policy || {}
         const db = quota?.routing?.dynamic_budget || {}
-        const geminiThreshold = Number(qf.neon_20x_weekly_min_remaining_percent ?? 10)
-        const gptThreshold = Number(qf.gpt_pro_weekly_min_remaining_percent ?? 10)
+        const geminiThreshold = Number(qf.neon_20x_weekly_min_remaining_percent ?? rp.neon_main_weekly_min_remaining_percent ?? 10)
+        const gptThreshold = Number(qf.gpt_pro_weekly_min_remaining_percent ?? rp.sol_weekly_min_remaining_percent ?? 10)
         const geminiFloor = db['gemini-neon']?.dynamic_floor != null && Number.isFinite(Number(db['gemini-neon'].dynamic_floor))
           ? Number(db['gemini-neon'].dynamic_floor)
           : geminiThreshold
@@ -1880,12 +526,20 @@
           ? Number(db['gpt-sol'].dynamic_floor)
           : gptThreshold
         const shortMin = Number(rp.short_window_min_remaining_percent ?? 2)
-        const gptTotal = entries.filter((e) => e.provider === 'gpt-sol').length
-        let gptIdx = 0
-        let wb2apiShown = false
-        for (const e of entries) {
-          const div = document.createElement('div')
-          const rem = e.remaining_percent !== null && e.remaining_percent !== undefined ? Number(e.remaining_percent) : null
+        const gptSource = resolveGptSource(cfg, allEntries)
+        const allowedPlans = solAllowedPlans(cfg)
+        const cards = []
+        const hidden5h = []
+
+        const gptMatches = (e) => {
+          const kind = sourceKind(e.source)
+          if ((kind === 'magpie' || kind === 'orca') && kind !== gptSource) return false
+          const plan = String(e.plan || '').trim().toLowerCase()
+          return !plan || plan === 'unknown' || allowedPlans.has(plan)
+        }
+
+        const buildEntryCard = (e, label) => {
+          const rem = numOrNull(e.remaining_percent)
           const breached = rem !== null && (
             e.window === '5h'
               ? rem <= shortMin
@@ -1925,583 +579,581 @@
           else if (isSprint) tone = 'indigo'
           else if (tier === 'exhausted') tone = 'red'
           else if (tier === 'normal' || tier === 'conserve') tone = 'amber'
-          else if (tier !== 'abundant' && rem <= (e.window === '5h' ? 20 : 30)) tone = 'amber'
-          div.className = `${breached ? 'quota-item over-limit' : 'quota-item'} tone-${tone}`
-          const resetStr = e.reset_at
-            ? `重置 ${formatLocalTime(e.reset_at)} · ${formatCountdown(e.reset_at).replace(/^还有\s*/, '')}`
-            : (e.status || '')
+          else if (tier !== 'abundant' && rem <= (e.window === '5h' ? FIVE_H_TIGHT_PERCENT : 30)) tone = 'amber'
           const floorTick = e.window === '5h' ? shortMin : activeFloor
-          const floorMeta = floorNote
-            ? `<span class="floor-note">${floorNote}</span>`
-            : (floorTick !== null && floorTick !== undefined
-              ? (e.window === '5h' ? `门控 >${shortMin}%` : `底线 ${Number(floorTick).toFixed(1)}%`)
-              : '')
-          const label = cleanAccountLabel(e, gptIdx, gptTotal)
-          if (e.provider === 'gpt-sol') gptIdx += 1
-          const tags = []
+          const srcKind = e.provider === 'gpt-sol' ? gptSource : geminiSourceKind(e)
+          const tags = [{ text: sourceLabel(srcKind), cls: 'src' }]
           if (unavailable) tags.push({ text: '不可用', cls: 'err' })
           else if (isSprint) tags.push({ text: '冲刺', cls: 'cyan' })
           else if (dec?.status === 'ok' && dec.provider === e.provider && e.window === 'weekly') tags.push({ text: '在用', cls: 'ok' })
-          div.innerHTML = quotaCardHtml({
+          if (e.window === '5h' && !unavailable && rem !== null && rem <= FIVE_H_TIGHT_PERCENT) {
+            tags.push({ text: '5h 吃紧', cls: 'warn' })
+          }
+          const meta = []
+          if (e.reset_at) meta.push({ text: `重置 ${formatLocalTime(e.reset_at)}` })
+          else if (e.status && e.status !== 'ok') meta.push({ text: String(e.status) })
+          if (floorNote) meta.push({ text: floorNote, cls: 'floor-note' })
+          else if (e.window === '5h') meta.push({ text: `门控 >${formatFloor(shortMin)}` })
+          else if (floorTick !== null) meta.push({ text: `底线 ${formatFloor(floorTick)}` })
+          return {
+            key: `${e.provider}:${e.window}:${e.account || ''}`,
+            provider: e.provider,
+            window: e.window,
             title: label,
+            source: sourceLabel(srcKind),
             tags,
-            pctText: formatPct(e.remaining_percent),
-            pctZero: breached,
-            barPct: rem,
+            pctText: formatPct(rem),
+            pct: rem,
             floor: floorTick,
             floorTitle: e.window === '5h'
               ? `5h 硬门控 ${shortMin}%`
               : `实时动态底线 ${Number(floorTick).toFixed(1)}%`,
-            metaLeft: escText(resetStr),
-            metaRight: floorMeta
-          })
-          list.appendChild(div)
-          if (e.provider === 'gpt-sol' && e.window === 'weekly' && e.plan === 'pro' && !wb2apiShown) {
-            const wb = quota?.wb2api
-            if (wb && wb.enabled !== false) {
-              renderWb2apiRow(list, wb)
-              wb2apiShown = true
+            tone,
+            breached,
+            unavailable,
+            meta
+          }
+        }
+
+        const pushProvider = (list, labelFn) => {
+          const weekly = list.filter((e) => e.window === 'weekly')
+          const fives = list.filter((e) => e.window === '5h')
+          const used = new Set()
+          weekly.forEach((w, idx) => {
+            const card = buildEntryCard(w, labelFn('weekly', idx, weekly.length))
+            cards.push(card)
+            const f = fives.find((x) => !used.has(x) && x.account && x.account === w.account)
+              || (weekly.length === 1 && fives.length === 1 && !used.has(fives[0]) ? fives[0] : null)
+            if (!f) return
+            used.add(f)
+            if (shouldShowFiveHourCard(f, cfg)) {
+              cards.push(buildEntryCard(f, labelFn('5h', idx, weekly.length)))
+            } else {
+              card.tags.push({ text: `5h ${formatPct(f.remaining_percent)}`, cls: '' })
+              hidden5h.push(f.provider)
             }
-          }
-        }
-
-        // 兜底 1（常驻）：本轮没有任何 gpt-sol 条目时也必须有一行「GPT · 周」，
-        // 有上次成功读数就显示「上次 6%」，失败时标（拉取失败），绝不让整块消失。
-        const magpieSrc = findSource(quota, 'magpie.quota')
-        const lastGpt = quota?.last_known?.gpt_sol_weekly || null
-        const anyGptEntry = entries.some((e) => e.provider === 'gpt-sol')
-        if (!anyGptEntry) {
-          const failed = Boolean(magpieSrc && magpieSrc.ok === false)
-          const lastPct = lastGpt && lastGpt.remaining_percent !== null && lastGpt.remaining_percent !== undefined
-            ? Number(lastGpt.remaining_percent)
-            : null
-          const subParts = []
-          if (failed) subParts.push(`magpie.quota 失败 · ${escText(magpieSrc.error || 'error')}`)
-          if (lastPct !== null) {
-            subParts.push(`上次 ${formatPct(lastPct)}${lastGpt.captured_at ? `（${escText(formatLocalTime(lastGpt.captured_at))}）` : ''}`)
-          }
-          if (!failed && lastPct === null) subParts.push(quota ? '本次无 gpt-sol 条目' : '尚未采集')
-          const div = document.createElement('div')
-          div.className = `${(failed || lastPct !== null) ? 'quota-item over-limit' : 'quota-item'} tone-${failed ? 'red' : 'muted'}`
-          div.innerHTML = quotaCardHtml({
-            title: failed ? 'GPT · 周（拉取失败）' : 'GPT · 周（待刷新）',
-            pctText: lastPct !== null ? formatPct(lastPct) : '—',
-            pctZero: lastPct === null,
-            barPct: lastPct,
-            sub: subParts.join(' · ')
           })
-          list.appendChild(div)
+          fives.filter((f) => !used.has(f)).forEach((f, idx) => {
+            if (shouldShowFiveHourCard(f, cfg)) cards.push(buildEntryCard(f, labelFn('5h', idx, fives.length)))
+            else hidden5h.push(f.provider)
+          })
         }
 
-        // 兜底 2（常驻）：wb2api 仅在配置启用时渲染，未启用（如 codex-only 宿主）不占版面。
-        const lastWb2api = quota?.last_known?.wb2api || null
-        const wbSummary = quota?.wb2api || null
-        const wbCfgEnabled = state?.config?.wb2api?.enabled
+        // Gemini（AGY / Orca 绑定账号）
+        const gem = allEntries.filter((e) => e.provider === 'gemini-neon' && (e.window === 'weekly' || e.window === '5h'))
+        pushProvider(gem, (win) => (win === '5h' ? 'Gemini · 5h' : 'Gemini · 周'))
+
+        // GPT（只展示当前生效来源 Magpie 或 Orca 绑定账号、且套餐允许的账号）
+        const gpt = allEntries.filter((e) => e.provider === 'gpt-sol' && (e.window === 'weekly' || e.window === '5h') && gptMatches(e))
+        pushProvider(gpt, (win, idx, total) => `${total > 1 ? `GPT #${idx + 1}` : 'GPT'} · ${win === '5h' ? '5h' : '周'}`)
+
+        // 兜底：本轮没有任何 GPT 周条目时常驻一张「GPT · 周」，有上次读数就给上次值
+        if (!gpt.some((e) => e.window === 'weekly')) {
+          const srcName = gptSource === 'magpie' ? 'magpie.quota' : 'orca.codex.quota'
+          const srcRow = (Array.isArray(quota?.sources) ? quota.sources : []).find((s) => s && s.name === srcName) || null
+          const failed = Boolean(srcRow && srcRow.ok === false)
+          const last = quota?.last_known?.gpt_sol_weekly || null
+          const lastPct = numOrNull(last?.remaining_percent)
+          const meta = []
+          if (failed) meta.push({ text: `${srcName} 失败` })
+          if (lastPct !== null) meta.push({ text: `上次 ${formatPct(lastPct)}${last?.captured_at ? ` · ${formatLocalTime(last.captured_at)}` : ''}` })
+          if (!failed && lastPct === null) meta.push({ text: quota ? '本次无 GPT 条目' : '尚未采集' })
+          cards.push({
+            key: 'gpt-sol:fallback',
+            provider: 'gpt-sol',
+            window: 'weekly',
+            title: 'GPT · 周',
+            source: sourceLabel(gptSource),
+            tags: [{ text: sourceLabel(gptSource), cls: 'src' }, { text: failed ? '拉取失败' : '待刷新', cls: failed ? 'err' : '' }],
+            pctText: lastPct !== null ? formatPct(lastPct) : '—',
+            pct: lastPct,
+            floor: null,
+            tone: failed ? 'red' : 'muted',
+            breached: false,
+            unavailable: true,
+            meta
+          })
+        }
+
+        // wb2api 积分（DeepSeek 主力池）：仅配置启用时显示
+        const lastWb = quota?.last_known?.wb2api || null
+        const wb = quota?.wb2api || null
+        const wbCfgEnabled = cfg?.wb2api?.enabled
         const wbEnabled = wbCfgEnabled === false
           ? false
-          : (wbSummary ? wbSummary.enabled !== false : (wbCfgEnabled === true || Boolean(lastWb2api)))
-        if (!wb2apiShown && wbEnabled) {
-          renderWb2apiRow(list, wbSummary, lastWb2api)
-          wb2apiShown = true
+          : (wb ? wb.enabled !== false : (wbCfgEnabled === true || Boolean(lastWb)))
+        if (wbEnabled) {
+          const wbMin = Number(cfg?.execution_routing?.wb2api_min_remaining_percent ?? 15)
+          if (wb && wb.status === 'ok') {
+            const pct = numOrNull(wb.remaining_percent)
+            const low = pct !== null && pct < wbMin
+            cards.push({
+              key: 'wb2api',
+              provider: 'wb2api',
+              window: 'credits',
+              title: 'wb2api · 积分',
+              source: 'DeepSeek 池',
+              tags: [{ text: 'DeepSeek 池', cls: 'src' }, ...(low ? [{ text: '低余量', cls: 'warn' }] : [])],
+              pctText: pct !== null ? `${pct.toFixed(0)}%` : formatCredits(wb.credits_remaining),
+              pctSmall: pct === null,
+              pct,
+              floor: wbMin,
+              floorTitle: `低余量线 ${wbMin}%`,
+              tone: pct === null ? 'muted' : (low ? 'red' : (pct < 30 ? 'amber' : 'green')),
+              breached: false,
+              unavailable: false,
+              meta: [
+                { text: `${formatCredits(wb.credits_remaining)} / ${formatCredits(wb.credits_total)}` },
+                { text: `可用 ${wb.healthy_accounts ?? '—'}/${wb.total_accounts ?? '—'}` }
+              ]
+            })
+          } else {
+            const isErr = wb?.status === 'error'
+            const last = wb?.last_known || lastWb
+            const lastPct = numOrNull(last?.remaining_percent)
+            cards.push({
+              key: 'wb2api',
+              provider: 'wb2api',
+              window: 'credits',
+              title: 'wb2api · 积分',
+              source: 'DeepSeek 池',
+              tags: [{ text: 'DeepSeek 池', cls: 'src' }, { text: isErr ? '不可用' : '待刷新', cls: isErr ? 'err' : '' }],
+              pctText: lastPct !== null ? `${lastPct.toFixed(0)}%` : '—',
+              pct: lastPct,
+              floor: null,
+              tone: isErr ? 'red' : 'muted',
+              breached: false,
+              unavailable: true,
+              meta: [{ text: last ? `上次 · ${formatLocalTime(last.captured_at || last.read_at)}` : '尚未采集' }]
+            })
+          }
         }
 
-        // 兜底 3（常驻）：FreeCode 第三层首发额度卡片（启用时常驻显示，未运行/不可读时降级）。
-        const fcSummary = quota?.freecode || null
-        const fcCfgEnabled = state?.config?.freecode?.enabled
+        // FreeCode：未启用 / disabled 彻底隐藏不占地
+        const fc = quota?.freecode || null
+        const fcCfgEnabled = cfg?.freecode?.enabled
         const fcEnabled = fcCfgEnabled === false
           ? false
-          : (fcSummary ? fcSummary.enabled !== false : fcCfgEnabled === true)
+          : (fc ? (fc.enabled !== false && fc.status !== 'disabled' && fc.reason !== 'freecode_disabled') : fcCfgEnabled === true)
         if (fcEnabled) {
-          renderFreecodeRow(list, fcSummary)
+          const daily = fc?.shared_daily || null
+          const dailyPct = numOrNull(fc?.shared_daily?.remaining_percent)
+          const minPct = Number(fc?.min_remaining_percent ?? 10)
+          const eligible = Boolean(fc?.eligible && fc?.status === 'ok')
+          const low = dailyPct !== null && dailyPct < minPct
+          cards.push({
+            key: 'freecode',
+            provider: 'freecode',
+            window: 'daily',
+            title: 'FreeCode',
+            source: 'DeepSeek / Muse',
+            tags: [{ text: 'DeepSeek / Muse', cls: 'src' }, eligible ? { text: 'L3 首发', cls: 'ok' } : { text: '降级→wb2api', cls: 'warn' }],
+            pctText: dailyPct !== null ? formatPct(dailyPct) : (eligible ? '在线' : '降级'),
+            pctSmall: dailyPct === null,
+            pct: dailyPct,
+            floor: dailyPct !== null ? minPct : null,
+            floorTitle: `共享每日最低 ${minPct}%`,
+            tone: !eligible || low ? 'red' : (dailyPct === null ? 'muted' : 'green'),
+            breached: false,
+            unavailable: !eligible,
+            meta: [daily?.resets_at ? { text: `重置 ${formatLocalTime(daily.resets_at)}` } : { text: '共享每日额度' }]
+          })
         }
 
-        // Config DIY fields
-        const cfg = state?.config
-        if (cfg) {
-          syncExecChoiceLabels(cfg)
-          const qf = cfg.diy?.quota_fields || {}
-          if (qf.neon_20x_weekly_min_remaining_percent != null) $('mainQuota').value = qf.neon_20x_weekly_min_remaining_percent
-          if (qf.gpt_pro_weekly_min_remaining_percent != null) $('solQuota').value = qf.gpt_pro_weekly_min_remaining_percent
-          const layers = cfg.diy?.layers || {}
-          const r = layers.router?.choices?.dsh || {}
-          $('routerAgent').value = r.agent || 'dsh'
-          $('routerModel').value = r.model || 'nas/group/deepseek-v4-1-flash'
-          const n = layers.analysis?.choices?.neon || {}
-          $('neonAgent').value = n.agent || 'antigravity'
-          $('neonModel').value = n.model || 'gemini-4-neon'
-          $('neonEffort').value = n.effort || 'high'
-          const s = layers.analysis?.choices?.sol || {}
-          $('solAgent').value = s.agent || 'codex'
-          $('solModel').value = s.model || 'nas/group/gpt-6-2-sol'
-          $('solEffort').value = s.effort || 'medium'
-          const cl = layers.analysis?.choices?.claude || {}
-          $('claudeAgent').value = cl.agent || 'claude'
-          $('claudeModel').value = cl.model || 'claude-opus-5-6'
-          $('claudeEffort').value = cl.effort || 'high'
-          $('claudeEnabled').checked = cl.enabled === true
-          const execMeta = computeEffectiveExecMeta(cfg, quota)
-          const effectiveExec = execMeta.choice
-          if (!execChoiceTouched && $('execChoice').querySelector(`option[value="${effectiveExec}"]`)) {
-            $('execChoice').value = effectiveExec
-          }
-          renderExecFields($('execChoice').value)
-          if (!execDefaultTouched) {
-            const dc = layers.execution?.default_choice || 'auto'
-            const execDefSel = $('execDefaultChoice')
-            execDefSel.value = execDefSel.querySelector(`option[value="${dc}"]`) ? dc : 'auto'
-            $('execRedirectHelium').checked = cfg.execution_routing?.redirect_dsh_to_helium === true
-          }
-          const badgeInfo = effectiveExecBadgeLabel(effectiveExec, cfg, execMeta)
-          const badgeEl = $('execEffectiveBadge')
-          badgeEl.textContent = badgeInfo.text
-          badgeEl.className = badgeInfo.cls
-          const prem = cfg.premium_upgrade_policy || {}
-          const premMode = prem.mode || 'off'
-          const premSel = $('premiumMode')
-          if (premSel && premSel.querySelector(`option[value="${premMode}"]`)) {
-            premSel.value = premMode
-          }
-          const premHint = $('premiumPolicyHint')
-          if (premHint) {
-            const modeLabel = premMode === 'auto' ? '自动模式' : (premMode === 'suggest' ? '建议模式' : '已关闭')
-            const overrides = prem.account_tier_overrides || {}
-            const entries = Array.isArray(quota?.entries) ? quota.entries : []
-            const detectTier = (prov) => {
-              const ov = String(overrides[prov] || '').toLowerCase()
-              if (['20x', '5x', 'standard'].includes(ov)) return ov
-              const e = entries.find((x) => x && x.provider === prov && x.window === 'weekly' && x.status === 'ok')
-                || entries.find((x) => x && x.provider === prov && x.status === 'ok')
-              const raw = String(e?.tier || e?.plan || '').toLowerCase()
-              if (prov === 'gemini-neon') {
-                if (['20x', 'ultra-20x'].includes(raw)) return '20x'
-                if (['5x', 'ultra-5x', 'ultra'].includes(raw)) return '5x'
-                return 'standard'
-              }
-              if (['pro', 'pro-20x', '20x'].includes(raw)) return '20x'
-              if (['5x', '5x-pro', 'pro-5x'].includes(raw)) return '5x'
-              return 'standard'
+        return { cards, hidden5h, gptSource, geminiFloor, gptFloor, shortMin, decision: dec }
+      }
+
+      function buildHeadline(state) {
+        const quota = state?.quota
+        const dec = quota?.routing?.decision
+        if (!quota || !dec) return { title: '点击「刷新」读取额度', time: '暂无快照', dot: 'idle' }
+        if (quota.restored_from_snapshot) {
+          return { title: '显示上次成功快照', time: `${formatLocalTime(quota.generated_at)} · 历史快照`, dot: 'idle' }
+        }
+        const time = formatClock(quota.generated_at) || formatLocalTime(quota.generated_at)
+        if (dec.status === 'ok') {
+          const name = dec.provider === 'gemini-neon' ? 'Gemini' : 'GPT'
+          return { title: `当前在用: ${name} (周 ${formatPct(dec.remaining_percent)})`, time, dot: 'ok' }
+        }
+        return { title: 'Gemini 与 GPT 均低于底线', time, dot: 'warn' }
+      }
+
+      function buildAlerts(state) {
+        const out = []
+        const db = state?.quota?.routing?.dynamic_budget
+        if (db) {
+          if (db.sprint_active) {
+            const prov = db.sprint_provider === 'gemini-neon' ? 'Gemini · Neon' : 'GPT · Sol'
+            out.push({ cls: 'sprint', pulse: true, text: `冲刺中 ${prov} · 直接重置 ${formatLocalTime(db.sprint_reset_at)}` })
+          } else {
+            const near = [['gemini-neon', 'Gemini'], ['gpt-sol', 'GPT']].filter(([p]) => db[p]?.budget_tier === 'sprint')
+            if (near.length > 0) {
+              out.push({
+                cls: 'sprint',
+                pulse: true,
+                text: `临近重置冲刺 ${near.map(([p, l]) => `${l} · 距重置 ${formatHours(db[p].hours_to_reset)}`).join(' ｜ ')}`
+              })
             }
-            const tierDesc = (t, target) => (
-              t === '20x' ? `20x 档可升 ${target}` : (t === '5x' ? `5x 档按时间择优` : `普通档禁升顶配`)
-            )
-            const gptTier = detectTier('gpt-sol')
-            const gemTier = detectTier('gemini-neon')
-            premHint.textContent = `顶配升档：${modeLabel}（GPT ${tierDesc(gptTier, 'Astra')} / Gemini ${tierDesc(gemTier, 'Carbon')}）`
           }
         }
+        const surges = Array.isArray(state?.quota?.quota_surges) ? state.quota.quota_surges : []
+        if (surges.length > 0) {
+          const s = surges[0]
+          out.push({
+            cls: 'ok',
+            text: `周余量突增 ${s.provider} ${Number(s.previous_percent).toFixed(0)}% → ${Number(s.current_percent).toFixed(0)}%`
+          })
+        }
+        const sig = state?.resetSignals?.signals
+        const pending = sig && !Array.isArray(sig) && typeof sig === 'object'
+          ? Object.values(sig).filter((x) => x && x.action === 'notify_owner' && !x.notify_acked)
+          : []
+        if (pending.length > 0) out.push({ cls: 'warn', text: `${pending.length} 条重置信号待老大拍板` })
+        return out
+      }
 
-        // Fixed Layer 2 chats & L1/L2 watermarks (strictly 0-token actions only)
-        const analysisMap = cfg?.analysis_chats || {}
-        const vendorMap = cfg?.analysis_chats_by_vendor || {}
-        const analysisKeys = Array.from(new Set([...Object.keys(analysisMap), ...Object.keys(vendorMap)])).sort()
-        const exemptList = Array.isArray(cfg?.three_layer_exempt_bots) ? cfg.three_layer_exempt_bots : []
-        $('analysisCount').textContent = exemptList.length > 0
-          ? `${analysisKeys.length} Bot（豁免：${exemptList.join('/')}）`
-          : `${analysisKeys.length} Bot`
-        const analysisList = $('analysisList')
-        analysisList.innerHTML = ''
-        const vendorLabels = { agy: '💎agy主控', codex: '🧭gpt主控' }
-        for (const botName of analysisKeys) {
-          const rec = analysisMap[botName] || {}
-          const vendors = vendorMap[botName] && typeof vendorMap[botName] === 'object' ? vendorMap[botName] : {}
-          const targets = Object.keys(vendors)
-            .sort((a, b) => (a === 'agy' ? -1 : b === 'agy' ? 1 : a.localeCompare(b)))
-            .map((v) => ({ label: vendors[v]?.title || vendorLabels[v] || v, sid: vendors[v]?.session_id || '', tag: v }))
-            .filter((t) => t.sid)
-          if (targets.length === 0 && rec.session_id) {
-            targets.push({ label: rec.title || '0.🧭主控：分析与规划，Neon', sid: rec.session_id, tag: 'legacy' })
-          }
-          const lv = contextLevelsMap[botName]
-          const el = document.createElement('div')
-          el.className = 'issue-item'
-          const lvlHtml = lv
-            ? `<div class="chat-meta">
-                 <span class="badge ${levelBadgeClass(lv.home?.level)}">${levelText('L1', lv.home)}</span>
-                 <span class="badge ${levelBadgeClass(lv.analysis?.level)}">${levelText('L2', lv.analysis)}</span>
-               </div>`
-            : ''
-          const kindNote = targets.length > 1 ? '双底座' : (targets[0]?.tag === 'legacy' ? '旧单聊' : '')
-          el.innerHTML = `
-            <div class="issue-head">
-              <span class="issue-title">${escText(botName)}</span>
-              <span class="muted">${kindNote}</span>
-            </div>
-            ${lvlHtml}
-            <div class="vendor-list"></div>
-          `
-          const vlist = el.querySelector('.vendor-list')
-          if (targets.length === 0) vlist.innerHTML = '<div class="muted">未登记主控聊天</div>'
-          for (const t of targets) {
-            const row = document.createElement('div')
-            row.className = 'vendor-row'
-            row.innerHTML = `<span class="vendor-name">${escText(t.label)}</span><span class="issue-btns"></span>`
-            const btns = row.querySelector('.issue-btns')
-            const inspectBtn = document.createElement('button')
-            inspectBtn.className = 'secondary small'
-            inspectBtn.textContent = '看模型'
-            inspectBtn.onclick = async () => {
-              try {
-                const res = await orca.plugin.request('qr.inspectChat', { sessionId: t.sid })
-                setToast('inspectToast', `${botName} L2 ${t.label}：${res.agent} / ${res.model} (${res.effort || 'default'})`)
-              } catch (err) {
-                setToast('inspectToast', `${botName} 探测失败：${err.message}`, true)
-              }
-            }
-            btns.appendChild(inspectBtn)
-            const openBtn = document.createElement('button')
-            openBtn.className = 'secondary small'
-            openBtn.textContent = '打开'
-            openBtn.onclick = async () => {
-              try {
-                await orca.plugin.request('qr.openChat', { chatId: t.sid, bot: botName })
-              } catch (err) {
-                setToast('inspectToast', `打开失败：${err.message}`, true)
-              }
-            }
-            btns.appendChild(openBtn)
-            vlist.appendChild(row)
-          }
-          analysisList.appendChild(el)
+      function buildArchitecture(state) {
+        const cfg = state?.config || {}
+        const quota = state?.quota || null
+        const layers = cfg?.diy?.layers || {}
+        const dec = quota?.routing?.decision || {}
+        const db = quota?.routing?.dynamic_budget || {}
+        const entries = Array.isArray(quota?.entries) ? quota.entries.filter(Boolean) : []
+        const plan = planQuotaCards(state)
+        const gptSource = plan.gptSource
+
+        const router = layers.router || {}
+        const rChoice = router.choices?.[router.default_choice] || {}
+        const l1 = {
+          agent: router.agent || rChoice.agent || '',
+          model: router.model || rChoice.model || '',
+          effort: router.effort || rChoice.effort || ''
+        }
+        l1.label = `${agentLabel(l1.agent)} · ${prettyModel(l1.model)}`
+
+        const weeklyState = (provider) => {
+          const c = plan.cards.find((x) => x.provider === provider && x.window === 'weekly')
+          if (!c) return 'idle'
+          if (c.unavailable) return 'down'
+          return c.tone === 'amber' ? 'warn' : 'ok'
+        }
+        const entryPct = (provider, win) => {
+          const e = entries.find((x) => x.provider === provider && x.window === win && x.status === 'ok')
+          return numOrNull(e?.remaining_percent)
         }
 
-        // Supervise issues (read-only + open chat)
-        renderModelChats(state?.modelChats)
-        renderFailedQueues(state?.failedQueues)
+        const vendorMap = cfg.analysis_chats_by_vendor && typeof cfg.analysis_chats_by_vendor === 'object' ? cfg.analysis_chats_by_vendor : {}
+        const countVendor = (v) => Object.values(vendorMap).filter((x) => x && typeof x === 'object' && x[v]).length
+        let agyBots = countVendor('agy')
+        const codexBots = countVendor('codex')
+        if (agyBots === 0 && codexBots === 0) agyBots = Object.keys(cfg.analysis_chats || {}).length
+        const analysis = layers.analysis?.choices || {}
+        const prem = cfg.premium_upgrade_policy || {}
+        const geminiTier = detectPlanTier('gemini-neon', entries.find((e) => e.provider === 'gemini-neon'), cfg)
+        const gptEntry = entries.find((e) => e.provider === 'gpt-sol' && e.active) || entries.find((e) => e.provider === 'gpt-sol')
+        const gptTier = detectPlanTier('gpt-sol', gptEntry, cfg)
+        const withUpgrade = (base, upgrade, tier) => (tier === 'standard' ? base : `${base} / ${prettyModel(upgrade)}`)
+        const l2 = [
+          {
+            key: 'agy',
+            title: '💎agy主控',
+            provider: 'gemini-neon',
+            base: 'AGY',
+            models: withUpgrade(prettyModel(analysis.neon?.model || 'gemini-4-neon'), prem.gemini_upgrade_model || 'carbon', geminiTier),
+            effort: analysis.neon?.effort || '',
+            bots: agyBots,
+            tier: geminiTier
+          },
+          {
+            key: 'codex',
+            title: '🧭gpt主控',
+            provider: 'gpt-sol',
+            base: `Codex · ${sourceLabel(gptSource)}`,
+            models: withUpgrade(prettyModel(analysis.sol?.model || 'gpt-6-2-sol'), prem.gpt_direct_reset_upgrade_model || 'astra', gptTier),
+            effort: analysis.sol?.effort || '',
+            bots: codexBots,
+            tier: gptTier
+          }
+        ].map((n) => ({
+          ...n,
+          primary: dec.status === 'ok' && dec.provider === n.provider,
+          sprint: Boolean((db.sprint_active && db.sprint_provider === n.provider) || db[n.provider]?.budget_tier === 'sprint'),
+          state: weeklyState(n.provider)
+        }))
+        const claude = analysis.claude?.enabled === true
+          ? { label: `${prettyModel(analysis.claude.model)} · 手动专属` }
+          : null
 
-        const sup = state?.supervise
-        const issueList = $('issueList')
-        issueList.innerHTML = ''
-        if (!sup) {
-          $('scanSummary').textContent = '（未扫描）'
-        } else {
-          const sum = sup.summary || {}
-          $('scanSummary').textContent = `· 失败 ${sum.model_or_quota_failures || 0} / 活动Neon ${sum.active_neon_candidates || 0}`
-          const issues = sup.issues || []
-          if (issues.length === 0) {
-            issueList.innerHTML = '<div class="muted">无异常</div>'
-          }
-          for (const item of issues) {
-            const botName = item.bot || item.workspace || ''
-            const el = document.createElement('div')
-            el.className = 'issue-item'
-            el.innerHTML = `
-              <div class="issue-head">
-                <span class="badge ${item.kind === 'model_or_quota_failure' ? 'err' : 'warn'}">${item.kind}</span>
-                <span class="muted">${botName}</span>
-              </div>
-              <div class="issue-title">${item.title || item.chat_id || item.session_id || ''}</div>
-              <div class="issue-btns"></div>
-            `
-            if (item.chat_id && item.bot) {
-              const openBtn = document.createElement('button')
-              openBtn.className = 'secondary small'
-              openBtn.textContent = '打开聊天'
-              openBtn.onclick = async () => {
-                try {
-                  await orca.plugin.request('qr.openChat', { chatId: item.chat_id, bot: item.bot })
-                } catch (err) {
-                  setToast('inspectToast', `打开失败：${err.message}`, true)
-                }
-              }
-              el.querySelector('.issue-btns').appendChild(openBtn)
-            }
-            issueList.appendChild(el)
-          }
+        const exec = layers.execution || {}
+        const choices = exec.choices || {}
+        const er = cfg.execution_routing || {}
+        const strategy = exec.default_choice || 'auto'
+        const strategyLabel = {
+          auto: 'auto · 智能分流',
+          helium: '固定 Helium',
+          dsh: '固定 DeepSeek',
+          terra: '固定 Terra',
+          free: '固定 free'
+        }[strategy] || strategy
+        const gemWeekly = entryPct('gemini-neon', 'weekly')
+        const gem5h = entryPct('gemini-neon', '5h')
+        const heliumState = (() => {
+          const s = weeklyState('gemini-neon')
+          if (s === 'down') return 'down'
+          if (gem5h !== null && gem5h <= Number(cfg?.routing_policy?.short_window_min_remaining_percent ?? 2)) return 'down'
+          return s
+        })()
+        const heliumPreferred = heliumState === 'ok'
+          && gemWeekly !== null && gemWeekly >= Number(er.prefer_helium_when_neon_weekly_min_percent ?? 30)
+          && (gem5h === null || gem5h >= Number(er.prefer_helium_when_neon_5h_min_percent ?? 10))
+        const wb = quota?.wb2api || null
+        const wbMin = Number(er.wb2api_min_remaining_percent ?? 15)
+        const wbPct = wb?.status === 'ok' ? numOrNull(wb.remaining_percent) : null
+        const dshState = !wb || wb.enabled === false
+          ? 'ok'
+          : (wb.status !== 'ok' ? 'down' : (wbPct !== null && wbPct < wbMin ? 'warn' : 'ok'))
+        const pools = []
+        if (choices.helium) {
+          pools.push({ key: 'helium', name: 'Helium', sub: agentLabel(choices.helium.agent), state: heliumState, preferred: heliumPreferred })
+        }
+        if (choices.terra) {
+          pools.push({ key: 'terra', name: 'Terra', sub: gptSource === 'magpie' ? 'Magpie GPT' : 'Codex GPT', state: weeklyState('gpt-sol'), preferred: false })
+        }
+        if (choices.dsh) {
+          pools.push({ key: 'dsh', name: 'DeepSeek', sub: wbPct !== null ? `wb2api ${wbPct.toFixed(0)}%` : agentLabel(choices.dsh.agent), state: dshState, preferred: false })
+        }
+        const free = choices.free ? { key: 'free', name: 'free', sub: '简单活 / 兜底' } : null
+        const notes = [`策略 ${strategyLabel}`, `≤${Math.max(pools.length, 1)} 轨并行`]
+        if (er.redirect_dsh_to_helium === true) notes.push('拦截 dsh→Helium')
+
+        const exempt = Array.isArray(cfg.three_layer_exempt_bots) ? cfg.three_layer_exempt_bots : []
+        return {
+          l1,
+          l2,
+          claude,
+          l3: { strategy, strategyLabel, pools, free, note: notes.join(' · ') },
+          managedBots: Math.max(agyBots, codexBots),
+          exempt
         }
       }
 
-      $('execChoice').addEventListener('change', () => {
-        execChoiceTouched = true
-        renderExecFields($('execChoice').value)
-      })
-      $('execDefaultChoice').addEventListener('change', () => { execDefaultTouched = true })
-      $('execRedirectHelium').addEventListener('change', () => { execDefaultTouched = true })
+      function buildHealth(state, nowMs = Date.now()) {
+        const patrol = state?.patrol || null
+        const ar = state?.autoRollover || null
+        const mc = state?.modelChats || null
+        const row1 = []
+        if (patrol?.checked_at) {
+          const ps = patrol.summary || {}
+          const keys = ['auto_switchable', 'auto_retryable', 'auto_clearable_queues', 'auto_resend_queue', 'needs_owner_items', 'worker_waiting_human', 'worker_stalled']
+          const tot = keys.reduce((acc, k) => acc + (Number(ps[k]) || 0), 0)
+          const age = nowMs - Date.parse(patrol.checked_at)
+          const stale = Number.isFinite(age) && age > 45 * 60 * 1000
+          row1.push({
+            text: `15m 巡查 ${formatClock(patrol.checked_at)} ${tot === 0 ? '全绿' : `待处 ${tot}`}${stale ? ' · 超时' : ''}`,
+            cls: stale ? 'warn' : (tot === 0 ? 'ok' : 'warn')
+          })
+        } else {
+          row1.push({ text: '15m 巡查 未运行', cls: '' })
+        }
+        const rh = patrol?.rollover_health || null
+        const lastRoll = ar?.last_run_at || rh?.last_run_at || null
+        if (rh?.stalled) {
+          row1.push({ text: `换卷停摆${rh.stalled_hours != null ? ` ${Number(rh.stalled_hours).toFixed(0)}h` : ''}`, cls: 'err' })
+        } else if (lastRoll) {
+          row1.push({ text: `换卷 ${formatClock(lastRoll)} 正常`, cls: 'ok' })
+        } else {
+          row1.push({ text: '换卷 待首轮', cls: '' })
+        }
+        if (Number(rh?.automation_bound_overflow) > 0) {
+          row1.push({ text: `自动化子聊超线 ${rh.automation_bound_overflow}`, cls: 'warn' })
+        }
+        const row2 = []
+        const c = mc?.counts || null
+        if (c) {
+          row2.push({ text: `${c.total_bots || 0} Bot`, cls: 'cyan' })
+          row2.push({ text: `GPT ${c.gpt || 0}`, cls: '' })
+          row2.push({ text: `Gemini ${c.gemini || 0}`, cls: '' })
+          row2.push({ text: `Flash ${c.dsh || 0}`, cls: '' })
+          row2.push({ text: `Free ${c.free || 0}`, cls: '' })
+          if (c.claude) row2.push({ text: `Claude ${c.claude}`, cls: '' })
+          if (c.other) row2.push({ text: `其他 ${c.other}`, cls: '' })
+        } else {
+          row2.push({ text: '模型计数 待扫描', cls: '' })
+        }
+        return { row1, row2, scannedAt: mc?.scanned_at || null }
+      }
+      // </qr-pure>
+
+      const $ = (id) => document.getElementById(id)
+      let currentState = null
+      let modelScanKicked = false
+
+      function chipHtml(t) {
+        if (!t || !t.text) return ''
+        return `<span class="chip ${t.cls || ''}">${escText(t.text)}</span>`
+      }
+
+      function clampPct(v) {
+        const n = Number(v)
+        if (!Number.isFinite(n)) return 0
+        return Math.max(0, Math.min(100, n))
+      }
+
+      function quotaCardHtml(c) {
+        const hasBar = numOrNull(c.pct) !== null
+        const hasFloor = numOrNull(c.floor) !== null
+        const floorTick = hasFloor
+          ? `<span class="q-floor" style="left:${clampPct(c.floor)}%" title="${escText(c.floorTitle || `底线 ${formatFloor(c.floor)}`)}"></span>`
+          : ''
+        const meta = (c.meta || [])
+          .filter((m) => m && m.text)
+          .map((m) => (m.cls ? `<span class="${m.cls}">${escText(m.text)}</span>` : escText(m.text)))
+          .join(' · ')
+        return `
+          <div class="q-top">
+            <div class="q-title"><span class="q-dot"></span><span>${escText(c.title)}</span></div>
+            <div class="q-pct${c.pctSmall ? ' small' : ''}">${escText(c.pctText)}</div>
+          </div>
+          <div class="q-chips">${(c.tags || []).map(chipHtml).join('')}</div>
+          <div class="q-bar">${hasBar ? `<span class="q-fill" style="width:${clampPct(c.pct)}%"></span>` : ''}${floorTick}</div>
+          ${meta ? `<div class="q-meta">${meta}</div>` : ''}
+        `
+      }
+
+      function renderQuota(state) {
+        const plan = planQuotaCards(state)
+        const list = $('quotaList')
+        list.innerHTML = plan.cards.length
+          ? plan.cards.map((c) => `<div class="q tone-${c.tone}${c.breached ? ' breach' : ''}">${quotaCardHtml(c)}</div>`).join('')
+          : '<div class="empty">暂无额度数据</div>'
+        $('quotaHint').textContent = plan.hidden5h.length > 0
+          ? '刻度 = 实时动态底线 · 20x 5h 折入周卡'
+          : '刻度 = 实时动态底线'
+      }
+
+      function nodeHtml(n, extraChips = []) {
+        const cls = ['node', n.primary ? 'primary' : '', n.sprint ? 'sprint' : '', n.state === 'down' ? 'down' : '']
+          .filter(Boolean)
+          .join(' ')
+        const chips = [
+          n.primary ? { text: '主路由', cls: 'ok' } : null,
+          n.sprint ? { text: '冲刺', cls: 'warn' } : null,
+          n.preferred ? { text: '优先', cls: 'ok' } : null,
+          ...extraChips
+        ].filter(Boolean)
+        return `
+          <div class="${cls}">
+            <div class="node-name"><span class="node-dot ${n.state || 'ok'}"></span><span>${escText(n.title || n.name)}</span></div>
+            <div class="node-sub" title="${escText(n.subTitle || n.sub || '')}">${escText(n.sub || '')}</div>
+            ${n.sub2 ? `<div class="node-sub">${escText(n.sub2)}</div>` : ''}
+            <div class="node-chips">${chips.map(chipHtml).join('')}</div>
+          </div>
+        `
+      }
+
+      function renderArch(state) {
+        const a = buildArchitecture(state)
+        const l1Node = nodeHtml(
+          { title: a.l1.label, sub: `主聊天 · 总入口${a.l1.effort ? ` · ${a.l1.effort}` : ''}`, state: a.l1.model ? 'ok' : 'idle' }
+        )
+        const l2Nodes = a.l2.map((n) => nodeHtml(
+          { ...n, sub: n.base, sub2: `${n.models}${n.effort ? ` · ${n.effort}` : ''}`, subTitle: `${n.base} · ${n.models}${n.effort ? ` · ${n.effort}` : ''}` },
+          [{ text: `${n.bots} Bot`, cls: '' }]
+        )).join('')
+        const l3Nodes = a.l3.pools.map((p) => nodeHtml(p)).join('')
+        const freeRow = a.l3.free
+          ? `<div class="node ghost"><div class="ghost-row"><span class="node-dot idle"></span><span>${escText(a.l3.free.name)} · ${escText(a.l3.free.sub)}</span></div></div>`
+          : ''
+        $('archMap').innerHTML = `
+          <div class="layer">
+            <div class="layer-tag"><b>L1 Leader</b><span class="muted">切模型 / 换卷唯一控制权</span></div>
+            <div class="nodes">${l1Node}</div>
+          </div>
+          <div class="link" aria-hidden="true"></div>
+          <div class="layer">
+            <div class="layer-tag"><b>L2 Analyze</b><span class="muted">双底座 · 只分析不干活</span></div>
+            <div class="nodes n2">${l2Nodes}</div>
+            <div class="layer-note">${a.claude ? `+ Claude ${escText(a.claude.label)}` : ''}</div>
+          </div>
+          <div class="link" aria-hidden="true"></div>
+          <div class="layer">
+            <div class="layer-tag"><b>L3 Worker</b><span class="muted">三主力并行池</span></div>
+            <div class="nodes n3">${l3Nodes || '<div class="empty">未配置第三层</div>'}</div>
+            ${freeRow}
+            <div class="layer-note">${escText(a.l3.note)}</div>
+          </div>
+          <div id="archExempt" class="exempt-row">
+            <span class="exempt-label">三层豁免 Bot</span>
+            ${a.exempt.length ? a.exempt.map((b) => chipHtml({ text: b, cls: 'cyan' })).join('') : '<span class="muted">无</span>'}
+          </div>
+        `
+        $('archMeta').textContent = `${a.managedBots} Bot 纳管`
+      }
+
+      function renderHealth(state) {
+        const h = buildHealth(state)
+        $('patrolHeartbeat').innerHTML = h.row1.map(chipHtml).join('')
+        $('modelCounts').innerHTML = h.row2.map(chipHtml).join('')
+          + (h.scannedAt ? `<span class="muted">扫描 ${escText(formatLocalTime(h.scannedAt))}</span>` : '')
+      }
+
+      function renderAlerts(state) {
+        $('alertStrips').innerHTML = buildAlerts(state)
+          .map((s) => `<div class="strip ${s.cls}">${s.pulse ? '<span class="pulse"></span>' : ''}<span>${escText(s.text)}</span></div>`)
+          .join('')
+      }
+
+      function render(state) {
+        currentState = state
+        const head = buildHeadline(state)
+        $('decisionTitle').textContent = head.title
+        $('quotaTime').textContent = head.time
+        $('liveDot').className = `live-dot ${head.dot === 'ok' ? '' : head.dot}`.trim()
+        renderAlerts(state)
+        renderQuota(state)
+        renderArch(state)
+        renderHealth(state)
+      }
+
+      // 只读看盘：模型计数快照超过 30 分钟时，后台静默 0-Token 重扫一次（无需任何按钮）
+      async function maybeRescanModels(state) {
+        if (modelScanKicked) return
+        const at = Date.parse(state?.modelChats?.scanned_at || '') || 0
+        if (Date.now() - at < 30 * 60 * 1000) return
+        modelScanKicked = true
+        try {
+          render(await orca.plugin.request('qr.scanModelChats', {}))
+        } catch {
+          // 静默：计数徽章保留上次快照
+        } finally {
+          setTimeout(() => { modelScanKicked = false }, 10 * 60 * 1000)
+        }
+      }
 
       $('btnRefresh').addEventListener('click', async () => {
         const btn = $('btnRefresh')
         btn.disabled = true
         btn.textContent = '刷新中…'
+        $('mainToast').textContent = ''
         try {
-          render(await orca.plugin.request('qr.refreshQuota', {}))
-        } catch (err) {
-          setToast('inspectToast', `刷新失败：${err.message || err}`, true)
-        } finally {
-          btn.disabled = false
-          btn.textContent = '刷新额度'
-        }
-      })
-
-      $('btnLevels').addEventListener('click', async () => {
-        const btn = $('btnLevels')
-        btn.disabled = true
-        btn.textContent = '检测中…'
-        try {
-          const data = await orca.plugin.request('qr.contextLevels', {})
-          contextLevelsMap = {}
-          for (const row of (data.bots || [])) {
-            contextLevelsMap[row.bot] = row
-          }
-          const s = data.summary || {}
-          $('levelsSummary').textContent = `L1 预警 ${s.home_warn || 0} / 换卷 ${s.home_rollover || 0} · L2 预警 ${s.analysis_warn || 0} / 换卷 ${s.analysis_rollover || 0}`
-          if (currentState) render(currentState)
-        } catch (err) {
-          setToast('inspectToast', `水位检测失败：${err.message || err}`, true)
-        } finally {
-          btn.disabled = false
-          btn.textContent = '查双水位'
-        }
-      })
-
-      $('btnScanModels').addEventListener('click', async () => {
-        const btn = $('btnScanModels')
-        btn.disabled = true
-        btn.textContent = '核查中…'
-        setToast('modelSwitchToast', '正在 0-Token 扫描全部 Bot（含 Hub / Router）…')
-        try {
-          const state = await orca.plugin.request('qr.scanModelChats', {})
+          const state = await orca.plugin.request('qr.refreshQuota', {})
           render(state)
-          const c = state?.modelChats?.counts || {}
-          setToast('modelSwitchToast', `扫描完成：GPT ${c.gpt || 0} 条 · Gemini ${c.gemini || 0} 条 · Claude ${c.claude || 0} 条 · 其他 ${c.other || 0} 条`)
+          void maybeRescanModels(state)
         } catch (err) {
-          setToast('modelSwitchToast', `核查失败：${err.message || err}`, true)
+          $('mainToast').textContent = `刷新失败：${err.message || err}`
         } finally {
           btn.disabled = false
-          btn.textContent = '核查 GPT/Gemini'
+          btn.textContent = '刷新'
         }
       })
-
-      $('btnSelectPage').addEventListener('click', () => {
-        for (const item of getFilteredModelChats()) {
-          if (!item.busy) selectedSessions.add(item.session_id)
-        }
-        renderModelChats(currentState?.modelChats)
-      })
-
-      $('btnClearSel').addEventListener('click', () => {
-        selectedSessions.clear()
-        renderModelChats(currentState?.modelChats)
-      })
-
-      $('btnSwitchSelGemini').addEventListener('click', () => {
-        const ids = Array.from(selectedSessions)
-        if (ids.length === 0) {
-          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
-          return
-        }
-        void runBatchSwitch({ target: 'gemini', sessionIds: ids }, `勾选 ${ids.length} 条 → Gemini`)
-      })
-
-      $('btnSwitchSelGpt').addEventListener('click', () => {
-        const ids = Array.from(selectedSessions)
-        if (ids.length === 0) {
-          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
-          return
-        }
-        void runBatchSwitch({ target: 'gpt', sessionIds: ids }, `勾选 ${ids.length} 条 → GPT`)
-      })
-
-      $('btnSwitchSelClaude').addEventListener('click', () => {
-        const ids = Array.from(selectedSessions)
-        if (ids.length === 0) {
-          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
-          return
-        }
-        void runBatchSwitch({ target: 'claude', ownerApproved: true, sessionIds: ids }, `勾选 ${ids.length} 条 → Claude`)
-      })
-
-      $('btnSwitchSelFree').addEventListener('click', () => {
-        const ids = Array.from(selectedSessions)
-        if (ids.length === 0) {
-          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
-          return
-        }
-        void runBatchSwitch({ target: 'free', sessionIds: ids }, `勾选 ${ids.length} 条 → Free(免费)`)
-      })
-
-      $('btnSwitchSelDsh').addEventListener('click', () => {
-        const ids = Array.from(selectedSessions)
-        if (ids.length === 0) {
-          setToast('modelSwitchToast', '请先勾选要切换的聊天', true)
-          return
-        }
-        void runBatchSwitch({ target: 'dsh', sessionIds: ids }, `勾选 ${ids.length} 条 → DSH(Flash)`)
-      })
-
-      let pendingAllConfirm = null
-      let pendingAllTimer = null
-
-      function armOrRunAllSwitch(key, btnId, count, label, payload) {
-        if (count === 0) {
-          setToast('modelSwitchToast', '当前没有可切换的空闲聊天（请先点「核查 GPT/Gemini」）', true)
-          return
-        }
-        if (pendingAllConfirm === key) {
-          pendingAllConfirm = null
-          if (pendingAllTimer) clearTimeout(pendingAllTimer)
-          pendingAllTimer = null
-          void runBatchSwitch(payload, label)
-          return
-        }
-        pendingAllConfirm = key
-        if (pendingAllTimer) clearTimeout(pendingAllTimer)
-        const btn = $(btnId)
-        if (btn) btn.textContent = `再点确认：${label}`
-        setToast('modelSwitchToast', `防误触确认：5 秒内再次点击按钮将执行「${label}」`)
-        pendingAllTimer = setTimeout(() => {
-          pendingAllConfirm = null
-          pendingAllTimer = null
-          if (currentState) renderModelChats(currentState.modelChats)
-        }, 5000)
-      }
-
-      $('btnAllGptToGemini').addEventListener('click', () => {
-        const n = currentState?.modelChats?.counts?.gpt_idle || 0
-        armOrRunAllSwitch(
-          'gpt-to-gemini',
-          'btnAllGptToGemini',
-          n,
-          `全部 ${n} 条 GPT→Gemini`,
-          { target: 'gemini', fromFamily: 'gpt' }
-        )
-      })
-
-      $('btnAllGeminiToGpt').addEventListener('click', () => {
-        const n = currentState?.modelChats?.counts?.gemini_idle || 0
-        armOrRunAllSwitch(
-          'gemini-to-gpt',
-          'btnAllGeminiToGpt',
-          n,
-          `全部 ${n} 条 Gemini→GPT`,
-          { target: 'gpt', fromFamily: 'gemini' }
-        )
-      })
-
-      $('btnScanQueues').addEventListener('click', async () => {
-        const btn = $('btnScanQueues')
-        btn.disabled = true
-        btn.textContent = '扫描中…'
-        setToast('queueToast', '正在 0-Token 扫描全服失败排队消息…')
-        try {
-          const state = await orca.plugin.request('qr.scanFailedQueues', {})
-          render(state)
-          const s = state?.failedQueues?.summary || {}
-          setToast('queueToast', `扫描完成：${s.chats_with_failed || 0} 个聊天共 ${s.failed_cards || 0} 条失败排队消息`)
-        } catch (err) {
-          setToast('queueToast', `扫描失败：${err.message || err}`, true)
-        } finally {
-          btn.disabled = false
-          btn.textContent = '查失败队列'
-        }
-      })
-
-      $('btnClearAllQueues').addEventListener('click', async () => {
-        const n = currentState?.failedQueues?.summary?.failed_cards || 0
-        if (n === 0) {
-          setToast('queueToast', '当前没有需要清理的失败排队消息（可先点「查失败队列」）')
-          return
-        }
-        const btn = $('btnClearAllQueues')
-        btn.disabled = true
-        setToast('queueToast', `正在清理全部 ${n} 条失败排队消息…`)
-        try {
-          const res = await orca.plugin.request('qr.clearFailedQueues', { allFailed: true })
-          const cs = res?.clearResult?.summary || {}
-          if (res?.state) render(res.state)
-          setToast('queueToast', `清理完成：删除 ${cs.messages_deleted || 0} 条失败排队消息（失败 ${cs.failed || 0}）`, (cs.failed || 0) > 0)
-        } catch (err) {
-          setToast('queueToast', `清理失败：${err.message || err}`, true)
-        } finally {
-          btn.disabled = false
-        }
-      })
-
-      $('btnScan').addEventListener('click', async () => {
-        const btn = $('btnScan')
-        btn.disabled = true
-        btn.textContent = '巡查中…'
-        try {
-          render(await orca.plugin.request('qr.scanBots', {}))
-        } catch (err) {
-          setToast('inspectToast', `巡查失败：${err.message || err}`, true)
-        } finally {
-          btn.disabled = false
-          btn.textContent = '巡查异常'
-        }
-      })
-
-      $('btnSaveQuota').addEventListener('click', async () => {
-        try {
-          const state = await orca.plugin.request('qr.saveQuota', {
-            neonWeekly: Number($('mainQuota').value),
-            solWeekly: Number($('solQuota').value)
-          })
-          render(state)
-          setToast('quotaSaveToast', '已保存')
-        } catch (err) {
-          setToast('quotaSaveToast', err.message || String(err), true)
-        }
-      })
-
-      $('btnSavePremium')?.addEventListener('click', async () => {
-        try {
-          const state = await orca.plugin.request('qr.savePremiumPolicy', {
-            mode: $('premiumMode').value
-          })
-          render(state)
-          setToast('premiumToast', '已保存')
-        } catch (err) {
-          setToast('premiumToast', err.message || String(err), true)
-        }
-      })
-
-      $('btnSaveLayers').addEventListener('click', async () => {
-        try {
-          const state = await orca.plugin.request('qr.saveLayers', {
-            updates: [
-              { layer: 'router', choice: 'dsh', agent: $('routerAgent').value.trim(), model: $('routerModel').value.trim() },
-              { layer: 'analysis', choice: 'neon', agent: $('neonAgent').value.trim(), model: $('neonModel').value.trim(), effort: $('neonEffort').value },
-              { layer: 'analysis', choice: 'sol', agent: $('solAgent').value.trim(), model: $('solModel').value.trim(), effort: $('solEffort').value },
-              {
-                layer: 'analysis',
-                choice: 'claude',
-                agent: $('claudeAgent').value.trim(),
-                model: $('claudeModel').value.trim(),
-                effort: $('claudeEffort').value,
-                enabled: $('claudeEnabled').checked
-              },
-              {
-                layer: 'execution',
-                choice: $('execChoice').value,
-                defaultChoice: $('execDefaultChoice').value,
-                redirectDshToHelium: $('execRedirectHelium').checked,
-                agent: $('execAgent').value.trim(),
-                model: $('execModel').value.trim(),
-                effort: $('execEffort').value
-              }
-            ]
-          })
-          execChoiceTouched = false
-          execDefaultTouched = false
-          render(state)
-          setToast('layerSaveToast', '已保存')
-        } catch (err) {
-          setToast('layerSaveToast', err.message || String(err), true)
-        }
-      })
-
-      $('pageTabLive')?.addEventListener('click', () => switchPage('live'))
-      $('pageTabResets')?.addEventListener('click', () => switchPage('resets'))
-
-      // 每 30 秒纯本地刷新倒计时文本（0 RPC / 0 Token）
-      setInterval(() => {
-        if (activePage === 'resets') updateResetCountdownsOnly()
-      }, 30000)
 
       orca.plugin.on('qr.updated', (state) => render(state))
 
       async function boot() {
         try {
-          render(await orca.plugin.request('qr.state', {}))
+          const state = await orca.plugin.request('qr.state', {})
+          render(state)
+          void maybeRescanModels(state)
         } catch (err) {
           $('decisionTitle').textContent = `连接失败：${err.message || err}`
         }
