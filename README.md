@@ -105,8 +105,10 @@ orca-quota-router/
 ├── auto_patrol_rescue.py                  # 30m 0-Token precheck + 规则内自动救援 + 规则外 Needs you + 0-Token 工作者停滞/弹窗看门狗（`scan_stalled_workers`）
 ├── configure_router.py                    # 宿主探测（detect-env）、新用户 4 步逐层咨询（onboarding-plan）、原子应用（apply-onboarding）与 DIY 阈值直改 CLI
 ├── install_orca_integration.py            # 全服 Bot SOUL 顶置硬禁令 + 技能双路径同步 + `<QUOTA_ROUTER_DIR>` 自动渲染 + 更名自动迁移
+├── scripts/
+│   └── ratchet_check.py                   # 1s 自动棘轮检查（隐私/CLI --help/GBK/config.example 默认值）
 ├── fixtures/                              # 脱敏离线测试夹具
-└── test_*.py                              # 11 组单元测试（276 用例，离线秒跑）
+└── test_*.py                              # 12 组单元测试（离线秒跑）
 ```
 
 ---
@@ -450,6 +452,19 @@ python dispatch_review.py --reviewer lite --task "<验收目标>" --context "<�
 - 桌面 relay 只讲 Anthropic `/v1/messages` 且要引擎身份头（`user-agent: opencode/latest/<ver>/desktop` + `x-freecode-conversation*`）→ 本机可起回环小桥 `docs/win-freecode-bridge/freecode_desktop_bridge.py`（`relayOrigin/relayKey` 按 `opencode.json` mtime 现读，重启换端口/key 免改配置）。
 - 如需在生产配置启用，请手动将 `config.json` 中 `freecode.enabled` 设为 `true`，并将 `freecode.plugin_dir` 设为本机 `dsh-freecode-connect` 插件目录（或通过环境变量 `FREECODE_PLUGIN_DIR` 传入）。
 - 建组 CLI、依赖链、验证与回滚见 [docs/WIN-LOCAL-FREECODE-GROUP.md](docs/WIN-LOCAL-FREECODE-GROUP.md)。
+
+---
+
+## 工程护栏与编排规范（棘轮 / 并行轻审 / Worktree 冷静期）
+
+- **1 秒自动棘轮验收**：每次推送 GitHub 前先运行 `python scripts/ratchet_check.py`（零第三方依赖、纯标准库；支持 `--repo <dir>` 与 `--json`），自动校验 4 项硬指标：
+  1. **隐私泄漏扫描**：全量 git 跟踪文件禁含本机真实路径、内网 IP、私人端口、私人主机/账号、非 `example` 邮箱与 API Key/Token；
+  2. **主 CLI `--help` 冒烟**：并发实跑 8 个主 CLI `--help` 确保全部 `exit 0`；
+  3. **GBK 默认编码安全**：`PYTHONIOENCODING=gbk` 下校验 `configure_router.py --help` 与 `detect-env` 无 `UnicodeEncodeError`；
+  4. **`config.example.json` 开箱默认安全**：确认 `freecode.enabled: false`、`prefer_freecode_first: false`、`redirect_dsh_to_helium: false`、`sol.quota_source: "orca"` 且 L1/L3 默认模型不含私有组名。
+- **并发 ≤3 轨 + 公共出口串行合入**：按文件依赖拆小 PR，互不撞文件并发 **≤3 轨**；公共入口/导出文件统一最后串行合入。
+- **轻审与 CI 并行**：小改动（`<=8` 文件）主控直接审 Diff（0 冷启动）；中等 PR 推 Draft PR 跑云端 CI 同时并发起轻量只读 Diff 审（`dispatch_review.py --reviewer dsh|free`，**严禁重跑全仓测试**，必要时仅跑 `<=10s` 单点冒烟）。
+- **PR 临时 Worktree 24h 冷静期**（仅针对代码仓独立 git worktree PR 临时树）：手动树（`main`、常驻树、探索树）永久受保护，Bot 绝不自动删；自动建的 PR 临时 worktree 合入 `main` 后默认留 **24 小时冷静期**，满 24h 确认 `MERGED`、工作区干净且无活跃终端再清。Bot 任务 `[工作者]` 会话仍保持干完 **2 分钟自动关闭归档**。
 
 ---
 
