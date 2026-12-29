@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Read-only bot memory hygiene audit; reports are candidates for human review."""
+"""Read-only Bot memory hygiene and optional Orca policy drift audit."""
 from __future__ import annotations
 import argparse
 import datetime as dt
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -51,7 +52,9 @@ def scan(bots_dir: Path, max_bytes: int, max_lines: int, warn_soul_bytes: int):
 
 def markdown(report):
     s = report["summary"]
-    out = ["# 全服记忆洁净巡检", "", f"Bot：{s['bot_count']}；MEMORY 超标：{s['over_limit']}；疑似 Skill 重叠：{s['skill_overlap_bots']}；SOUL 体积告警：{s['soul_warnings']}。", "", "候选仅供主人拍板；禁止自动修改或删除记忆。", ""]
+    out = ["# 全服记忆洁净巡检", "", f"Bot：{s['bot_count']}；MEMORY 超标：{s['over_limit']}；疑似 Skill 重叠：{s['skill_overlap_bots']}；SOUL 体积告警：{s['soul_warnings']}。", "", "候选须核实，完成原文归档及 SHA256 校验后才可瘦身。", ""]
+    if settings := report.get("orca_settings"):
+        out.extend([f"受管设定漂移：{len(settings['managed_changes'])}；AGENTS 引用异常：{len(settings['agents_attention'])}。", ""])
     for b in report["bots"]:
         out += [f"## {b['bot']}", "", f"MEMORY：{b['memory_bytes']} 字节 / {b['memory_lines']} 行；SOUL：{b['soul_bytes']} 字节 / {b['soul_lines']} 行；归档：{b['archive_files']} 个；超标：{'是' if b['over_limit'] else '否'}。", ""]
         out += [f"- 第 {c['line']} 行（{', '.join(c['reasons'])}）：{c['excerpt']} — {c['recommendation']}" for c in b['candidates']]
@@ -67,6 +70,17 @@ def write_report(path, text, bots_dir):
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, encoding="utf-8")
 
+def check_orca_settings(bots_dir: Path) -> dict:
+    installer = Path(__file__).with_name("install_orca_integration.py")
+    proc = subprocess.run(
+        [sys.executable, "-X", "utf8", str(installer), "--dry-run", "--bot-root", str(bots_dir)],
+        capture_output=True, encoding="utf-8", check=True, timeout=30,
+    )
+    result = json.loads(proc.stdout)
+    return {"bot_count": result["count"], "managed_changes": result["changed_files"],
+            "agents_attention": result["agents_attention"]}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Read-only bot memory hygiene audit")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -78,10 +92,15 @@ def main(argv=None):
         p.add_argument("--max-bytes", type=int, default=3072)
         p.add_argument("--max-lines", type=int, default=40)
         p.add_argument("--warn-soul-bytes", type=int, default=16384)
+        p.add_argument("--check-orca-settings", action="store_true", help="Also check managed SOUL/skill drift and Orca AGENTS references.")
     args = parser.parse_args(argv)
     try:
         report = scan(args.bots_dir, args.max_bytes, args.max_lines, args.warn_soul_bytes)
         alert = report["summary"]["over_limit"] or report["summary"]["skill_overlap_bots"]
+        if args.check_orca_settings:
+            settings = check_orca_settings(args.bots_dir)
+            report["orca_settings"] = settings
+            alert = alert or bool(settings["managed_changes"] or settings["agents_attention"])
         if args.command == "precheck" and not alert: return 1
         encoded = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
         write_report(args.out, encoded, args.bots_dir)

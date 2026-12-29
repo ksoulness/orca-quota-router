@@ -23,6 +23,15 @@ OLD_MARKER = "## Quota Router · automatic branch policy"
 MARKER = "## Quota Router · v3 三层强分流铁律（最高优先级）"
 TOP_GUARD_MARKER = "## ⛔ 第一层主聊天工具硬禁令（高于本文件其余所有规则）"
 DEFAULT_EXEMPT_BOTS = {"router", "hub"}
+SELF_REPAIR_HEADING = "## Quota Router · 自主排障与升级边界"
+SELF_REPAIR_END = "<!-- quota-router:self-repair:end -->"
+SELF_REPAIR_BLOCK = f"""\
+{SELF_REPAIR_HEADING}
+
+技术故障、脚本 Bug、工作者归属错配和失败救援，按既有职责和授权主动调查、修复、复核。受管制 L1/L2 按三层分工派发并验收，内部故障沿派发链交接处理。只有涉及花钱、破坏性操作或经排查仍需主人介入的真实外部阻塞，才请主人拍板。所有付费和破坏性操作仍须遵守原审批边界。
+
+{SELF_REPAIR_END}
+"""
 
 
 def render_quota_router_dir(text: str, root: Path | None = None) -> str:
@@ -40,10 +49,31 @@ def render_patrol_prompt(root: Path, *, write: bool = True) -> str | None:
         return None
     rendered = render_quota_router_dir(template.read_text(encoding="utf-8"), root)
     out_path = root / PATROL_PROMPT_RENDERED
-    if write:
+    if write and (not out_path.is_file() or out_path.read_text(encoding="utf-8") != rendered):
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(rendered, encoding="utf-8")
     return str(out_path)
+
+
+def update_self_repair_section(path: Path, *, write: bool = True) -> bool:
+    """Maintain the fleet-wide policy independently of business and three-layer settings."""
+    if not path.is_file():
+        return False
+    text = path.read_bytes().decode("utf-8")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    block = SELF_REPAIR_BLOCK.replace("\n", newline)
+    managed = rf"(?ms)^{re.escape(SELF_REPAIR_HEADING)}\r?\n(?:(?!^## ).)*?^{re.escape(SELF_REPAIR_END)}(?:\r?\n|\Z)"
+    updated, replaced = re.subn(managed, lambda _: block, text, count=1)
+    if not replaced:
+        if SELF_REPAIR_HEADING in text:
+            raise ValueError(f"Unclosed quota-router policy in {path}")
+        separator = newline if text.endswith(newline) else newline * 2
+        updated = text + separator + block if text else block
+    if updated == text:
+        return False
+    if write:
+        path.write_bytes(updated.encode("utf-8"))
+    return True
 
 
 def load_config_safe(config_path: Path | None = None) -> dict[str, Any]:
@@ -325,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     exempt_bots = load_exempt_bots(config)
     synced: list[str] = []
     changed: list[str] = []
+    agents_attention: list[str] = []
     bot_id_to_name: dict[str, str] = {}
 
     for bot_dir in sorted(bot_root.iterdir()):
@@ -336,6 +367,12 @@ def main(argv: list[str] | None = None) -> int:
         bid = str(meta.get("id") or "").strip()
         if bid:
             bot_id_to_name[bid] = name
+        soul_path = bot_dir / "SOUL.md"
+        agents_path = bot_dir / "AGENTS.md"
+        if not agents_path.is_file() or "SOUL.md" not in agents_path.read_text(encoding="utf-8-sig"):
+            agents_attention.append(str(agents_path))
+        if update_self_repair_section(soul_path, write=not dry_run):
+            changed.append(str(soul_path))
 
         if name.lower() == "router" or bot_dir.name.lower() == "router":
             for sup_dir in (
@@ -353,8 +390,8 @@ def main(argv: list[str] | None = None) -> int:
             continue
 
         if name.lower() in exempt_bots or bot_dir.name.lower() in exempt_bots:
-            if remove_policy_section(bot_dir / "SOUL.md", write=not dry_run, bot_name=name):
-                changed.append(str(bot_dir / "SOUL.md"))
+            if remove_policy_section(soul_path, write=not dry_run, bot_name=name) and str(soul_path) not in changed:
+                changed.append(str(soul_path))
             synced.append(f"{name}(exempt)")
             continue
 
@@ -370,8 +407,8 @@ def main(argv: list[str] | None = None) -> int:
                 if not dry_run:
                     skill_dir.mkdir(parents=True, exist_ok=True)
                     target.write_text(skill_text, encoding="utf-8", newline="\n")
-        if update_policy_section(bot_dir / "SOUL.md", name, write=not dry_run, config=config):
-            changed.append(str(bot_dir / "SOUL.md"))
+        if update_policy_section(soul_path, name, write=not dry_run, config=config) and str(soul_path) not in changed:
+            changed.append(str(soul_path))
         synced.append(name)
 
     migrated = [] if dry_run else reconcile_analysis_chat_keys(bot_id_to_name)
@@ -383,6 +420,7 @@ def main(argv: list[str] | None = None) -> int:
                 "count": len(synced),
                 "changed_files": changed,
                 "changed_count": len(changed),
+                "agents_attention": agents_attention,
                 "dry_run": dry_run,
                 "migrated_analysis_keys": migrated,
                 "patrol_prompt_rendered": rendered_patrol,

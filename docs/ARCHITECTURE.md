@@ -31,7 +31,7 @@
 | **第三层（执行层）** | `dispatch_execution.py` 派发 `[工作者]` | Helium、Terra、DeepSeek 按并发、冲刺和额度分流，`low` 固定走 `free` | 完成后 2 分钟自动归档 |
 
 > **三层豁免（`three_layer_exempt_bots`）与全聊天分级作用域**：
-> - 纯中转或监督型 Bot（如 `Router`、`Hub`）不建 `0.🧭主控`，保留单主聊轻架构；`Router` 另挂专用 30m 巡查子聊 `1.🛡️`。
+> - 纯中转或监督型 Bot（如 `Router`、`Hub`）不建 `0.🧭主控`，保留单主聊轻架构；`Router` 另挂专用 15m 巡查子聊 `1.🛡️`。
 > - 受管制 Bot 的三层分流约束 Home 和注册的第二层主控。手动新建的独立或临时聊天可直接执行，保持原模型，豁免冲刺、回落和撞限自动切换。硬错误只提醒人工处理。固定自动化聊天依照其绑定执行巡查。普通支线达到换卷线时，同名续接沿用原底座、模型和 effort。 除 `three_layer_exempt_bots` 外，L1 Home 只派发、管理自己直派的 L3、收到回执后用 3–5 句明文汇报，并为待决事项建 `Needs you`。L1 禁止亲自改文件、读代码、跑业务命令或排查脚本、做复杂分析。无需分析的明确工作由 L1 直派 L3，且只由 L1 管理。复杂任务交 `💎agy主控` 或 `🧭gpt主控`，由接单的 L2 管理自己派出的 L3 并验收回报。
 
 ### 跨 Bot 派活：单业主建单 / 单口出卡（防重复事项与双弹窗）
@@ -169,16 +169,16 @@ Step 4 · 均不可用
 
 - **事件去重 / 状态升级**：按 `event_id`（`reset-watch-<ID>`）存储；同一事件从 `possible` / `estimated` 升级到 `exact` / `completed` 会覆盖更新，同级或更低状态才被去重忽略。
 - **时间提取优先级（#163 口径）**：正文会把「公告时间」与「详细重置时间」分开写，因此解析按序取时间 —— ① `精确时间\s*[：:]`；② `(?:详细重置时间|预计重置时间|重置时间|到期时间)\s*[：:]`（允许中间带 `约/估算` 前缀）；③ 都没有才回退扫描全文，且先整行剔除以 `公告时间 / 发布时间 / 检测时间 / 发帖时间` 开头的行，避免把公告时间误当成重置时间。
-- **30m 巡查 0-Token 收件箱兜底**：`auto_patrol_rescue.py` 每轮先跑 `reset_signals.sync_from_orca_inbox()`（`orca orchestration inbox --full --json --limit 50`，读 `config.json -> reset_signals.inbox_thread`，默认 `codex-gemini-reset-forward`），只认正文含 `reset-watch-<ID>` 的真实 Muse 重置事件（`转发格式` / `对齐补充` / `纳入…口径` / `回执确认` 等规则对齐帖一律忽略，`#161/#163/#166` 绝不当真事件），按消息时间顺序 `ingest` 入库并输出 `muse_reset_status`（`inbox_checked` / `inbox_matched` / `newly_ingested` / `active_sprints` / `pending_owner_notifications` / `recent_signals_24h` / `has_reset_feedback` / 中文 `summary`）。重置卡或可能重置只记 `has_reset_feedback` 保持 precheck 全绿 0 唤醒；精确时间直接重置或已重置落地会立刻驱动紧随其后的 `collect_quota.py` 刷新并进冲刺/恢复。
+- **15m 巡查 0-Token 收件箱兜底**：`auto_patrol_rescue.py` 每轮先跑 `reset_signals.sync_from_orca_inbox()`（`orca orchestration inbox --full --json --limit 50`，读 `config.json -> reset_signals.inbox_thread`，默认 `codex-gemini-reset-forward`），只认正文含 `reset-watch-<ID>` 的真实 Muse 重置事件（`转发格式` / `对齐补充` / `纳入…口径` / `回执确认` 等规则对齐帖一律忽略，`#161/#163/#166` 绝不当真事件），按消息时间顺序 `ingest` 入库并输出 `muse_reset_status`（`inbox_checked` / `inbox_matched` / `newly_ingested` / `active_sprints` / `pending_owner_notifications` / `recent_signals_24h` / `has_reset_feedback` / 中文 `summary`）。重置卡或可能重置只记 `has_reset_feedback` 保持 precheck 全绿 0 唤醒；精确时间直接重置或已重置落地会立刻驱动紧随其后的 `collect_quota.py` 刷新并进冲刺/恢复。
 
 ---
 
-## 6. 30 分钟 0-Token 自动巡查救援与降噪
+## 6. 15 分钟 0-Token 自动巡查救援与降噪
 
 `auto_patrol_rescue.py` 采用「**0-Token `precheck` + 规则内自动救援 + 规则外 `Needs you`**」三段式闭环：
 
 1. **并行扫描（~18s）**：`ThreadPoolExecutor(max_workers=5)` 同时跑实时额度、`supervise_bots`、全服模型盘点（`scan_model_chats`）、失败队列扫描（`manage_queues`）、0-Token 工作者看门狗（`scan_stalled_workers`）、Muse 收件箱兜底与 `runsIn: new` 定时任务检查。
-2. **全绿 0 Token 跳过 + 防假绿**：无任何异常时 `precheck` 输出 `ALL_CLEAN` 并返回 **exit code 1**，Orca 调度器直接跳过本次唤醒（消耗 0 Token）；扫描自身抛错时顶层 `try/except` 写 `out/patrol-precheck-error.json` 并返回 **exit 0**（唤醒巡查建 `Needs you`），绝不伪装全绿。
+2. **全绿 0 Token 跳过 + 防假绿**：无任何异常时 `precheck` 输出 `ALL_CLEAN` 并返回 **exit code 1**，Orca 调度器直接跳过本次唤醒（消耗 0 Token）；扫描自身抛错时顶层 `try/except` 写 `out/patrol-precheck-error.json` 并返回 **exit 0**（唤醒巡查向 Router Home 静默交接自修），绝不伪装全绿。
 3. **误报降噪（`supervise_bots.py`）**：
    - 仅扫描 6 小时内活跃未关闭聊天；
    - 优先识别真实硬错误前缀（`[error]`、`ENOENT:`、`DeepSeek couldn't start`、`unknown model option`、`429`、`用量上限`）；
@@ -187,7 +187,7 @@ Step 4 · 均不可用
    - 过滤正常复盘/汇报正文中顺带提及“额度/ENOENT/quota-router”的段落，确保异常清单 0 误报。
 4. **分层处置**：
    - **明确规则内**：空闲 Gemini↔GPT 互切（附 2h 冷却与 24h ≥2 次防震荡熔断）、清理已知瞬态授权/限流失败排队、精确时间直接重置冲刺切空闲固定分析聊（并在冲刺结束后切回）、周余量突增 `>= 15%` 清救援冷却。
-   - **规则外一律建 `Needs you`**：双额度同低、未约定模型（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude）出错、**尾部 `kind == "error"` 实读命中但属非 Neon/Sol 通道**（`dsh / wb2api` 429 / `code:6004` / `rate_limit_error` → `trailing_error_needs_owner`，绝不再静默漏报）、受保护模型（Astra/Carbon/Opus）出错、`ENOENT` 会话损坏、运行中聊天需确认强停、`runsIn: new` 定时任务滞留耗尽通道、**已确认直接重置但未给具体时间**、**插件自动换卷停摆超 6h**（`out/auto-rollover-state.json` 超 6h 未更新 → `auto_rollover_stalled`）、**自动化固定子聊超硬线**（`automation_chat_needs_migration`）、`precheck` 自检崩溃。
+   - **规则外一律建 `Needs you`**：双额度同低、未约定模型（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude）出错、**尾部 `kind == "error"` 实读命中但属非 Neon/Sol 通道**（`dsh / wb2api` 429 / `code:6004` / `rate_limit_error` → `trailing_error_needs_owner`，绝不再静默漏报）、受保护模型（Astra/Carbon/Opus）出错、`ENOENT` 会话损坏、运行中聊天需确认强停、`runsIn: new` 定时任务滞留耗尽通道、**已确认直接重置但未给具体时间**、**插件自动换卷停摆超 6h**（`out/auto-rollover-state.json` 超 6h 未更新 → `auto_rollover_stalled`）、**自动化固定子聊超硬线**（`automation_chat_needs_migration`）。脚本自检崩溃由 Router Home 静默自修。
 5. **巡查战报（严禁 `NO_REPLY` 隐身）**：被唤醒后即使本轮 0 切换、0 清理、`needs_owner_items` 为空，也要在巡查子聊内输出 4 行精简战报（北京时间 + 战报 / Gemini·GPT 余量与动态档位 / **Muse 重置反馈** `muse_reset_status.summary` / 全服状态）；`muse_reset_status` 随 `out/patrol-findings-live.json` 输出。
 
 ### 6.1 Antigravity Cloud Code 瞬时 503（`unknown model key MODEL_PLACEHOLDER_*`）识别与两级轻兜底
@@ -253,6 +253,6 @@ Step 4 · 均不可用
 
 向上、向下及跨 Bot 派单时，原样转达主人原话、适用 SKILL.md 路径与硬边界；使用 `--owner-verbatim` 传递原文，不得添油加醋或放大解读。适用工作区/Bot 的 SKILL.md 优先于派单口头转述；禁止把局部 Case 或与 Skill 重叠的规则写入 MEMORY.md。
 
-## 每周日 20:00 全服记忆洁净巡检（人拍板再删，绝不盲删）
+## 每周日 20:00 全服记忆洁净巡检（自主无损瘦身）
 
-运行 `python <QUOTA_ROUTER_DIR>/audit_memory_hygiene.py precheck --out <report.json>`；全绿 exit 1 跳过，有超标或疑似 Skill 重叠 exit 0。执行 `python <QUOTA_ROUTER_DIR>/audit_memory_hygiene.py audit --out <report.json> --md-out <report.md>` 生成只读候选报告，可用 `--bots-dir` 和 `--max-bytes`、`--max-lines`、`--warn-soul-bytes` 覆盖默认值。每周日 20:00 使用 `templates/memory-hygiene-automation-prompt.md`；只建 Needs you 请主人确认候选，确认后才允许按其具体决定处理，绝不盲删。
+超 3 KB / 40 行或发现与 Skill 重叠时，先原样归档完整 MEMORY.md 到各自的 `memory/archive-memory-YYYY-MM-DD.md`，核验 SHA256，再以 UTF-8 Python 调用 `orca bot memory forget --bot <name> --fact <完整原行> --json` 保留长期定案及归档指针。复跑预检，exit 1 后在巡查子聊报告前后差异。仅瘦身失败、遇到真实规则冲突或复检仍有异常时建 `Needs you`。周检同时使用 `--check-orca-settings` 检测 SOUL/SKILL 受管设定漂移和 AGENTS 引用缺失，发现受管漂移运行安装器并二次验证零变更。详见巡查模板 `templates/memory-hygiene-automation-prompt.md`。

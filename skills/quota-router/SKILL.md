@@ -58,6 +58,7 @@ All owner messages enter the main chat first. Triage by task weight:
    - **Whoever receives the task directly from the owner is the single owner** allowed to build the Item and raise the right-sidebar `Needs you` card (e.g. a task started in the control Bot and `handoff`-ed to a child Bot is owned by the control Bot).
    - A Bot that receives a **cross-Bot `handoff`** **MUST NOT create a new Item for the same work and MUST NOT hang its own `Needs you` card**. Any owner-decision / stop-approval point must be sent back to the initiating Bot via `orca orchestration reply` (options + evidence); the initiating Bot raises the single card on its own Item and re-dispatches after approval.
    - Only when the owner starts the task directly in this Bot's chat, or this Bot's own scheduled patrol finds it independently (no upstream control Bot), does this Bot create the Item and card.
+   - **Failed Worker rescue from fleet patrol**: Treat the handoff as an alert for the existing dispatch. Verify the original Item and any prior retry before acting. Resume along the original dispatch chain once when the failure is recoverable. If recovery fails or there is a confirmed blocker, return it to the original Item owner for a single `Needs you` decision.
    - When sending a cross-Bot `handoff`, append: 「【单口出卡：本台已建单跟踪，请勿重复建单或另挂 Needs you，需拍板请回传本台统一出卡】」.
 
 ## Scheduled Tasks & Model Naming Rules
@@ -169,6 +170,10 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
 
 - **可选专项底座**：`pi` 用于自定义专项网关链路，`opencode` 用于第三方 CLI 包装；两者均仅主人显式指定（`owner_specified_only`），不进入自动主力池。按需通过 `special_workers` 或 `apply-onboarding --add-choice` 显式配置；自行确保其不成为自动默认项。
 
+
+## 自主排障与升级边界
+
+技术故障、脚本 Bug、工作者归属错配和失败救援先按现有三层职责调查、修复、复核。L1/L2 负责派发与验收，工作者执行授权范围内的修复。仅涉及花钱、破坏性操作或经排查仍确需主人介入的真实外部阻塞，才请主人拍板。
 
 ## 派单与跨 Bot 协作防添油加醋铁律
 

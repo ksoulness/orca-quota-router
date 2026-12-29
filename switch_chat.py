@@ -488,6 +488,7 @@ def switch_chat(
     config: dict[str, Any] | None = None,
     config_path: str | Path | None = None,
     cli_info: dict[str, Any] | None = None,
+    same_agent_only: bool = False,
 ) -> dict[str, Any]:
     """Switch one existing Orca chat in-place (same-agent option update or cross-agent handoff)."""
     info = cli_info or resolve_chat_model_cli(config)
@@ -500,6 +501,11 @@ def switch_chat(
     current_agent = before.get("agent")
     cross_agent = bool(current_agent and target_agent and current_agent != target_agent)
     cli_model = normalize_cli_model_id(target_agent or current_agent, target_model)
+    if same_agent_only:
+        if current_agent != target_agent:
+            return {"switched": False, "mode": "current_agent_changed", "sessionId": session_id}
+        if before.get("model") == cli_model and (not target_effort or before.get("effort") == target_effort):
+            return {"switched": False, "mode": "already_on_target", "sessionId": session_id}
 
     cmd = [
         *info["command"],

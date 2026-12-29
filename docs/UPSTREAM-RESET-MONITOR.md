@@ -12,7 +12,7 @@
 flowchart TD
     SRC["官方 / 公开数据源<br/>公开重置追踪页 · 官方状态页 / 产品公告 · 维护者公开公告"] --> AGENT["上游监控 Agent<br/>（Muse 或任意自定义定时监控脚本）"]
     AGENT -->|"核对确认后按模板生成<br/>一条带 reset-watch-ID 的标准消息"| A["方式 A：中转 thread（默认 codex-gemini-reset-forward）<br/>中转 Bot handoff 直转 bot:Router"]
-    A -->|"每 30m 0-Token 兜底"| INBOX["orca orchestration inbox<br/>reset_signals.sync_from_orca_inbox()"]
+    A -->|"每 15m 0-Token 兜底"| INBOX["orca orchestration inbox<br/>reset_signals.sync_from_orca_inbox()"]
     AGENT -->|"方式 B：外部脚本 / Webhook"| CLI["reset_signals.py ingest / record"]
     INBOX --> STORE["out/reset-signals.json<br/>（运行态文件，不入库）"]
     CLI --> STORE
@@ -61,7 +61,7 @@ flowchart TD
 | 5 | `direct_reset` + `completed`（已重置落地） | `refresh_now` | 终结该通道全部活跃冲刺信号并强刷实时额度 |
 
 - 状态等级 `state_rank = (kind, certainty, time_precision)`，从低到高：`unknown(0) < reset_card(1) < direct_reset(2)`、`possible(0) < confirmed_scheduled(1) < completed(2)`、`none(0) < estimated(1) < exact(2)`。
-- `reset_card` / `possible` 两类信号**绝不**触发 30m 巡查唤醒，保持全绿 0 Token 跳过。
+- `reset_card` / `possible` 两类信号**绝不**触发 15m 巡查唤醒，保持全绿 0 Token 跳过。
 
 ---
 
@@ -156,7 +156,7 @@ flowchart TD
 ```
 
 - 解析结果：`provider=gemini-neon`、`kind=direct_reset`、`certainty=confirmed_scheduled`、`time_precision=none`、`reset_at=None`。
-- 本机动作：规则 4 → **`notify_owner`**（`needs_owner_push=True`）：不自动冲刺、不擅自切模型；30m 巡查把未 ack 的信号写进 `needs_owner_items`，由 Router 建 `Needs you` 卡片请负责人拍板。
+- 本机动作：规则 4 → **`notify_owner`**（`needs_owner_push=True`）：不自动冲刺、不擅自切模型；15m 巡查把未 ack 的信号写进 `needs_owner_items`，由 Router 建 `Needs you` 卡片请负责人拍板。
 - 负责人拍板后执行 `reset_signals.py ack-notify --event-id reset-watch-162` 关闭重复推送。
 
 ### 示例 3 · 重置卡发卡 → `ignore`（忽略）
@@ -206,14 +206,14 @@ flowchart TD
 
 ## 4. 与本机 Router 的两种接入方式
 
-### 方式 A：经 Orca 中转通道 thread → `handoff` 直转 `bot:Router`（+ 30m 巡查 0-Token 扫收件箱兜底）
+### 方式 A：经 Orca 中转通道 thread → `handoff` 直转 `bot:Router`（+ 15m 巡查 0-Token 扫收件箱兜底）
 
 适合云端 Agent：它没有本机文件系统权限，也不该拿本机权限。
 
 1. 上游 Agent 把标准消息发到约定的中转 thread（默认 `codex-gemini-reset-forward`，可用 `config.json -> reset_signals.inbox_thread` 改）。
 2. 中转 Bot（挂在同一 thread 上）收到真实事件后，把原文 `handoff` 直转 `bot:Router`。
 3. Router 收到即执行 `reset_signals.py ingest --text "<原文>"` 入库并判定；漏转也不怕，下有兜底。
-4. **兜底：30m 巡查 0-Token 扫收件箱**——`auto_patrol_rescue.py precheck` 每轮在 `collect_quota` 之前先跑 `reset_signals.sync_from_orca_inbox()`，自动把 thread 里的真实事件同步进 `out/reset-signals.json`。
+4. **兜底：15m 巡查 0-Token 扫收件箱**——`auto_patrol_rescue.py precheck` 每轮在 `collect_quota` 之前先跑 `reset_signals.sync_from_orca_inbox()`，自动把 thread 里的真实事件同步进 `out/reset-signals.json`。
 
 | 项 | 值 / 行为 |
 | --- | --- |
@@ -299,4 +299,4 @@ python reset_signals.py prune --keep-days 7
 
 - [../README.md](../README.md) — 总览、Muse 重置信号 5 条判定规则与常用 CLI
 - [ARCHITECTURE.md](ARCHITECTURE.md) — v3 三层架构、双窗口路由与防膨胀换卷
-- [ROUTER-BOT-GUIDE.md](ROUTER-BOT-GUIDE.md) — Router 监督 Bot 与 30m 0-Token 自动巡查完整落地方式
+- [ROUTER-BOT-GUIDE.md](ROUTER-BOT-GUIDE.md) — Router 监督 Bot 与 15m 0-Token 自动巡查完整落地方式

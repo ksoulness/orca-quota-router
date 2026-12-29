@@ -173,7 +173,7 @@ class InstallOrcaIntegrationTests(unittest.TestCase):
                 self.assertEqual(out["patrol_prompt_rendered"], str(rendered))
                 body = rendered.read_text(encoding="utf-8")
                 self.assertNotIn(PLACEHOLDER, body)
-                self.assertIn(f"python {root_str}/auto_patrol_rescue.py execute", body)
+                self.assertIn(f'python "{root_str}/auto_patrol_rescue.py" execute', body)
             else:
                 self.assertIsNone(out["patrol_prompt_rendered"])
 
@@ -195,6 +195,29 @@ class InstallOrcaIntegrationTests(unittest.TestCase):
             self.assertNotIn(inst.MARKER, hub_soul)
             self.assertIn("# Hub", hub_soul)
             self.assertFalse((bots / "hub" / "skills").exists())
+
+    def test_self_repair_policy_preserves_business_text_and_applies_to_all_bots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self._set_config(tmp, ["Router", "Hub"])
+            bots = self._make_bots_root(tmp)
+            argv = ["--bot-root", str(bots), "--render-root", str(tmp / "clone")]
+            for bot in ("biz", "hub", "router"):
+                soul = bots / bot / "SOUL.md"
+                with soul.open("a", encoding="utf-8") as stream:
+                    stream.write("\n## Existing business settings\n\nLeave this section intact.\n")
+                _write(bots / bot / "AGENTS.md", "Orca-generated reference to SOUL.md\n")
+
+            self.assertEqual(_run(argv)[0], 0)
+            for bot in ("biz", "hub", "router"):
+                soul = (bots / bot / "SOUL.md").read_text(encoding="utf-8")
+                self.assertIn("Leave this section intact.", soul)
+                self.assertEqual(soul.count(inst.SELF_REPAIR_HEADING), 1)
+                self.assertIn("真实外部阻塞", soul)
+                self.assertEqual((bots / bot / "AGENTS.md").read_text(encoding="utf-8"),
+                                 "Orca-generated reference to SOUL.md\n")
+            self.assertEqual(_run(argv)[1]["changed_count"], 0)
+            self.assertEqual(_run(argv + ["--dry-run"])[1]["agents_attention"], [])
 
     def test_dry_run_reports_changes_without_writing_anything(self):
         with tempfile.TemporaryDirectory() as tmp:

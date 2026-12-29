@@ -1,6 +1,6 @@
 # Router 监督 Bot 实现指南（v3.1）
 
-本文档完整记录 **Router Bot** 本身在 Orca 中是如何设计、配置并稳定运行的，包含目录结构、人设（`SOUL.md`）、记忆（`MEMORY.md`）、专用 30m 巡查子聊天、Muse 重置信号接入与异常处理边界。
+本文档完整记录 **Router Bot** 本身在 Orca 中是如何设计、配置并稳定运行的，包含目录结构、人设（`SOUL.md`）、记忆（`MEMORY.md`）、专用 15m 巡查子聊天、Muse 重置信号接入与异常处理边界。
 
 ---
 
@@ -52,7 +52,7 @@ Router 是 Orca 里的**独立监督 Bot**，与其他业务 Bot 严格隔离：
      Set-Content "$env:USERPROFILE\.orca\bots\router\SOUL.md" -Encoding utf8
    ```
 
-4. 跑安装脚本（先 `--dry-run` 预览）：`python install_orca_integration.py` —— 它把 `<QUOTA_ROUTER_DIR>` 渲染成本机克隆目录后写入 `skills/` 与 `.agents/skills/` **双路径**，同时把 `bot-templates/router/patrol-prompt.txt` 渲染成 `out/patrol-prompt.rendered.txt`（下一节建 30m 自动化直接取用）。
+4. 跑安装脚本（先 `--dry-run` 预览）：`python install_orca_integration.py` —— 它把 `<QUOTA_ROUTER_DIR>` 渲染成本机克隆目录后写入 `skills/` 与 `.agents/skills/` **双路径**，同时把 `bot-templates/router/patrol-prompt.txt` 渲染成 `out/patrol-prompt.rendered.txt`（下一节建 15m 自动化直接取用）。
 
 ---
 
@@ -61,13 +61,13 @@ Router 是 Orca 里的**独立监督 Bot**，与其他业务 Bot 严格隔离：
 Router 侧边栏保持极简，仅留 **2 条常驻聊天**：
 
 1. **`主聊天（Home）`**：与主人直接对话、处理临时全服巡查/切换/插件开发/规则同步（可用强推理模型，如 `antigravity / gemini-4-neon (high)`）。
-2. **`1.🛡️ 全服额度与模型自动巡查救援（每30m）`**（专用子聊天）：
+2. **`1.🛡️ 全服额度与模型自动巡查救援（每15m）`**（专用子聊天）：
    - **为什么要单独建子聊天？** 不污染主聊天对话流，每次巡查轨迹集中留档。
    - **为什么巡查子聊天选用 `dsh / nas/group/deepseek-v4-1-flash (low)` 而不用 Gemini / GPT？**
      1. 平时全绿时 `--precheck` 返回 `exit 1`，**0 Token 不唤醒**；
      2. 真出异常（尤其是 **Gemini 与 GPT 同时额度归零**）时，如果巡查自己也挂在 Gemini/GPT 上，巡查本身就会撞限瘫痪！挂在廉价独立的 `dsh Flash` 上，任何时候都能稳定拉起并给主人建 `Needs you` 卡片。
 
-### 一键创建巡查子聊天与 30m 自动化
+### 一键创建巡查子聊天与 15m 自动化
 
 ```bash
 # 1. 启动专用子聊天
@@ -76,17 +76,17 @@ orca agent launch \
   --agent dsh \
   --model nas/group/deepseek-v4-1-flash \
   --effort low \
-  --prompt "你是 Router 的 30 分钟全服巡查自动救援专用子聊天。请只回复「已就绪」三个字，不要调用任何工具。" \
+  --prompt "你是 Router 的 15 分钟全服巡查自动救援专用子聊天。请只回复「已就绪」三个字，不要调用任何工具。" \
   --json
 
 # 2. 重命名子聊天（记下上一步返回的 sessionId）
-orca chat rename --session <SUBCHAT_ID> --name "1.🛡️ 全服额度与模型自动巡查救援（每30m）"
+orca chat rename --session <SUBCHAT_ID> --name "1.🛡️ 全服额度与模型自动巡查救援（每15m）"
 
-# 3. 绑定每 30m 0-Token --precheck 自动化
+# 3. 绑定每 15m 0-Token --precheck 自动化
 #    prompt 用上一步装好的渲染件 out/patrol-prompt.rendered.txt（模板原文 = bot-templates/router/patrol-prompt.txt）
 orca automations create --bot Router \
-  --name "🛡️ 全服 Bot 额度与模型自动巡查救援（每30m）" \
-  --trigger "*/30 * * * *" \
+  --name "🛡️ 全服 Bot 额度与模型自动巡查救援（每15m）" \
+  --trigger "*/15 * * * *" \
   --timezone Asia/Shanghai \
   --runs-in chat:<SUBCHAT_ID> \
   --results-to chat \
@@ -101,6 +101,12 @@ orca automations run <AUTOMATION_ID>
 > **巡查 prompt 从哪来**：`bot-templates/router/patrol-prompt.txt` 就是 `bot-templates/router/patrol-automation.example.json` 里 `prompt` 字段的明文版（两者逐字一致，由 `test_install_orca_integration.py` 单测锁定）。
 > 装好第 0 步的安装脚本后直接用渲染件 `out/patrol-prompt.rendered.txt`（其中 3 处 `<QUOTA_ROUTER_DIR>` 已换成本机克隆目录）；不想用渲染件就直接拿模板，把 3 处 `<QUOTA_ROUTER_DIR>` 换成本机目录即可。
 > PowerShell 用户把 `--prompt "$(cat ...)"` 换成 `--prompt (Get-Content out/patrol-prompt.rendered.txt -Raw)`；当前 Orca CLI（实测 1.4.304）只接受 `--prompt <text>`，没有 `--prompt-file`（传了会报 `Unknown flag --prompt-file`）。
+
+### 失败 Worker 与最终冲刺
+
+`auto_patrol_rescue.py precheck` 每 15 分钟只读发现失败 Worker。首次失败时由 `execute` 按 Orca worktree/folder ID 与 Bot 清单、主控注册表核对归属，以 `handoff` 唤醒唯一所属 Bot 的 L1 Home，并按 dispatch 记录交接。归属不明、交接失败和脚本错误进入 `internal_faults`，静默 handoff 到 Router Home 自修。仅救援确认仍受外部条件阻塞时建去重的 `Needs you`，确认卡片成功后用 `ack-failed-worker --dispatch <id>` 留痕。停滞 Worker 自动刹车续跑，等审批弹窗立即升级。
+
+T-6h 和 T-3h 按底座独立复检，20x/5x 的主控通过周余量及 5h 硬门控且空闲时同底座原地升 Astra/Carbon。各底座重置落地后独立回落 Sol/Neon。standard 禁升顶配，已在目标模型的主控不重复切换。
 
 ### 巡查 prompt 的 v3.1 口径（4 行战报，严禁 `NO_REPLY` 隐身）
 
@@ -124,7 +130,7 @@ python <QUOTA_ROUTER_DIR>/auto_patrol_rescue.py execute
 | 分类 | 典型场景 | Router 动作 |
 | :--- | :--- | :--- |
 | **规则内自动完成** | Gemini 5h/周跌破动态底线且 GPT Pro 可用（或反向）且目标聊天空闲；瞬态授权/429 过期失败排队；**精确时间直接重置冲刺**（Codex→Sol / Gemini→Neon）；周余量单次突增 `>= 15%`（手动兑换重置卡） | 自动原地切换模型 / 清理队列 / 冲刺切换 / 清救援冷却，仅向主聊天发 1 条精炼汇总 |
-| **规则外必建 `Needs you`** | ① 双通道同时低于动态底线；② **其他未约定模型**（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude 等）报错无替代；③ 受保护模型（Astra/Carbon/Opus）出错；④ `ENOENT` 底层会话损坏；⑤ 运行中聊天需确认强停；⑥ 24h 内连续救援 ≥2 次仍失败；⑦ `runsIn=new` 定时任务绑在耗尽通道；⑧ **已确认直接重置但未给具体时间**；⑨ **插件自动换卷停摆超 6h**（`auto_rollover_stalled`）；⑩ **自动化固定子聊超 `120` 条 / `18` 万字**（`automation_chat_needs_migration`）；⑪ `precheck` 自检崩溃（`out/patrol-precheck-error.json`） | 严禁擅自猜测或越界切换；先查 `orca bot item list` 去重，再为每类问题单独建一条带选项的 `Needs you` 事项 |
+| **规则外必建 `Needs you`** | ① 双通道同时低于动态底线；② **其他未约定模型**（DeepSeek / wb2api / `lite` 兜底耗尽 / `free` / Claude 等）报错无替代；③ 受保护模型（Astra/Carbon/Opus）出错；④ `ENOENT` 底层会话损坏；⑤ 运行中聊天需确认强停；⑥ 24h 内连续救援 ≥2 次仍失败；⑦ `runsIn=new` 定时任务绑在耗尽通道；⑧ **已确认直接重置但未给具体时间**；⑨ **插件自动换卷停摆超 6h**（`auto_rollover_stalled`）；⑩ **自动化固定子聊超 `120` 条 / `18` 万字**（`automation_chat_needs_migration`） | 严禁擅自猜测或越界切换；先查 `orca bot item list` 去重，再为每类问题单独建一条带选项的 `Needs you` 事项 |
 | **被唤醒但无实效动作** | 0 切换、0 清理且 0 `needs_owner_items`（含手动 Run Now / 复检全绿） | 在巡查子聊输出 4 行战报（含 Muse 重置反馈），**不向主聊天刷屏，也不回 `NO_REPLY` 隐身** |
 
 ---

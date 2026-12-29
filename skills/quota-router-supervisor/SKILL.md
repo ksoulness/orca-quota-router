@@ -5,7 +5,7 @@ description: 监督所有 Orca Bot 的 v4 三层额度路由、双常驻底座�
 
 # Quota Router Supervisor (v4)
 
-这是 Router Bot 的专用技能。负责全机 Bot 额度巡查、30 分钟自动救援与 `Needs you` 异常上报、二维动态底线与冲刺路由、Muse 重置信号入库判定、固定第二层分析聊原地切换与全聊天分级防膨胀换卷、全服模型盘点/批量切换、失败排队清理与路由资产维护，不替代业务 Bot 执行具体业务任务。
+这是 Router Bot 的专用技能。负责全机 Bot 额度巡查、15 分钟自动救援与 `Needs you` 异常上报、二维动态底线与冲刺路由、Muse 重置信号入库判定、固定第二层分析聊原地切换与全聊天分级防膨胀换卷、全服模型盘点/批量切换、失败排队清理与路由资产维护，不替代业务 Bot 执行具体业务任务。
 
 ## 1. v3 三层分工与豁免边界
 
@@ -157,8 +157,10 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 
 ## 7. `1.🛡️` 15m 巡查兜底（v4 · `*/15 * * * *`）
 
+- **最终冲刺 T-6h / T-3h**：各底座独立复检。20x/5x 已注册空闲主控过周与 5h 双窗口即原地切 Sol→Astra 或 Neon→Carbon，沿用纯名，仍忙则等下轮。各底座实际重置后独立恢复 Sol/Neon。standard 禁升档。本规则已获授权，巡查直接执行，常规顶配提示只记战报。
+
 - **Antigravity Cloud Code 瞬时 503（`unknown model key MODEL_PLACEHOLDER_*`）两级轻兜底**：AGY 把 503 写成普通 `assistant` 消息（`⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found`），Orca 记 `completed (error: null)` 不生成 `kind == "error"`；`supervise_bots.py` 用 `HARD_SYSTEM_ERROR_RE` / `FAILURE_RE` / `is_agy_transient_model_key_error()` 精准识别，尾部实读命中给出 `error_source = "trailing_hard_error_message"` + `failure_subtype = "agy_transient_model_key"`（复盘/汇报正文引用该字符串绝不误报）。巡查两级处置：**第 1 级**（聊天空闲 + `agy.usage` `ok == True` + 距上次活动 `>= 120s` + 2h 内未轻试 + 无 `<= 30m` 正点定时冲突）→ `auto_retryable`，`execute` 原位 `orca agent send` 轻推 1 次并写 `agy_503_retries` 冷却（每聊每 2h 至多 1 次），结果在 `retried`；**第 2 级**（轻试已用过仍再败 / `agy.usage` 仍失败）→ `gpt-sol` 可用（高于动态底线且 `5h > 2%`）则 `auto_switchable` 原地切 `sol`，不可用则 `agy_503_no_fallback` 进 `needs_owner_items` 请老大拍板；绑定启用定时任务的聊天 `nextRunAt <= 30m` 一律跳过补推记 `skipped_soon_automation_retry`；**绝不切 AGY 账号**。
-- `auto_patrol_rescue.py precheck`：真正全绿才返回 exit 1（0 Token 跳过）；有可行动项返回 exit 0；**脚本自身崩溃（顶层 try/except）写 `out/patrol-precheck-error.json` 并返回 exit 0**，唤醒巡查建 `Needs you`，绝不伪装全绿。
+- `auto_patrol_rescue.py precheck`：真正全绿才返回 exit 1（0 Token 跳过）；有可行动项返回 exit 0；**脚本自身崩溃（顶层 try/except）写 `out/patrol-precheck-error.json` 并返回 exit 0**，唤醒巡查向 Router Home 静默交接自修。
 - 规则内自动处理：原地切模型、清过期失败队列、精确时间直接重置冲刺切空闲固定分析聊、未给具体时间重置推送 `needs_owner_items`、周余量突增清救援冷却。
 - **群会话（`bot-group-*`）巡查口径（主人 2026-12-25 拍板）**：`classify_patrol` 尾段后处理群会话的 `auto_switchable` 条目——**同 agent → 保留自动切换**（标 `group_same_agent_sidecar: true`，`switch_chat` 同 agent 分支只跑 sidecar `chat model` setOption，绝不发消息）；**跨 agent → 不重试**（Orca 拒绝 `bot-group-*` 走单聊 `send` 发 handoff）→ 转 `needs_owner_items`（`category = group_session_cross_agent_needs_owner`）挂 `Needs you` 请老大拍板。
 - **换卷健康兜底（只读本地状态文件，0 额外开销）**：`out/auto-rollover-state.json` 超过 6h 未更新 → `auto_rollover_stalled`；自动化固定子聊超硬线 → `automation_chat_needs_migration`。
@@ -166,7 +168,7 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 - **CLI 解析**：全脚本统一 `resolve_orca_bin()` / `resolve_agy_bin()`（`ORCA_BIN`/`AGY_BIN` → `shutil.which` → 常见安装路径 → 字面量兜底），Orca 调度器 PATH 无 `orca.exe` 时不再 `FileNotFoundError`。
 - **0-Token 工作者停滞/弹窗看门狗（`config.json -> worker_monitor`，默认 `{"enabled": true, "stalled_minutes": 25}`，硬夹在 20~30 分钟之间）**：`auto_patrol_rescue.scan_stalled_workers()` 纯只读 `orca agent list --json`（`state` / `updatedAt` / `kind` / `title` / `workspace`）与 `orca orchestration worker-list --json`，并对活跃/非终态 dispatch 按需 `worker-show --dispatch` 看 `waitingOnHuman`：
   - **规则 A（等人工弹窗，立刻告警）**：任意在途 worker / agent `waitingOnHuman == True`（或 `"yes"`）或 `state` 为 `blocked` / `waiting_permission` → **立刻**进 `needs_owner_items`（`category = worker_waiting_human`），**不等待 25 分钟**；
-  - **规则 C（失败兜底）**：`worker_failed_unhandled` 逐条建 `Needs you` 并告知老大；仅在确认事项创建成功后执行 `python "<QUOTA_ROUTER_DIR>/auto_patrol_rescue.py" ack-failed-worker --dispatch <dispatch_id>` 记录去重；`worker_monitor_error` 表示巡查不完整，须告警而非视作全绿。
+  - **规则 C（失败救援）**：预检只读发现近期失败 Worker。执行阶段按 worktree/folder ID 与 Bot 清单、主控注册表精确核实唯一归属，按 dispatch 只发一次 `handoff` 唤醒当前 L1 Home，成功在 `worker_handoffs` 留痕。归属不明、交接失败与 `worker_monitor_error` 进 `internal_faults`，静默 handoff 到 Router Home 自修。仅救援确认仍受外部条件阻塞时查重后建 `Needs you`，成功建卡后执行 `python "<QUOTA_ROUTER_DIR>/auto_patrol_rescue.py" ack-failed-worker --dispatch <dispatch_id>`。
   - **规则 B（静默停滞，>= `stalled_minutes` 才告警 — 按 Item 612 直接处置）**：`state == working` 的第三层工作者/子会话 `updatedAt` 距今 `>= 25m` 无任何活动推进 → `category = worker_stalled`（写明 Bot/workspace、session/dispatch、标题与已停滞分钟数）。**按老大 Item 612 定规**：巡查发现 `worker_stalled` 后**直接执行 `orca chat stop` 刹车 + `orca agent send` 发续跑指令重排 + 记 `comment` 结单，不再逐次建 `Needs you` 问老大**；仅 `worker_waiting_human` 立刻建 `Needs you`。
   - 正常活跃 / 空闲 / 已完成工作者零误报；orca 命令失败只记 `errors` 平滑降级不阻断主巡查，全绿仍 `exit 1`。巡查 JSON 输出附 `worker_monitor_summary`（`checked` / `waiting_human_count` / `stalled_count`）。
 
@@ -179,7 +181,7 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 
 - **二维动态门控**：`5h > 2%` 硬门控不变；周余量按上面的动态底线判定（日常 Gemini 优先、GPT Pro 接管；精确时间直接重置冲刺优先锁目标通道）。
 - **规则外必建 `Needs you`**：凡双额度均不足、未约定模型（DeepSeek/wb2api/`lite` 兜底耗尽/`free`/Claude 等）出错无替代、受保护模型出错、`ENOENT` 会话损坏、`runsIn=new` 定时任务停在耗尽通道、24h 连续救援仍失败、**已确认直接重置但未给具体时间、插件自动换卷停摆超 6h、自动化固定子聊超硬线**，严禁擅自猜测，立即单独建 `Needs you` 事项请老大拍板。
-- 所有切换与派发显式传 `effort`；Astra / Carbon / Opus / `pjdsh` / `pjpi` / `self-neon` / `self-sol` 必须有老大明确授权；**凡点名 Opus 且当次未指定底座/版本，必先问老大选 Claude Code（`claude / claude-opus-5-6 / high`）还是 AGY（`antigravity / claude-opus-5-5 / high`），绝不固化或默认单一底座。**
+- 所有切换与派发显式传 `effort`；Astra / Carbon 的定时补切按上述授权执行，其他手动顶配调用及 Opus / `pjdsh` / `pjpi` / `self-neon` / `self-sol` 须有老大明确授权；**凡点名 Opus 且当次未指定底座/版本，必先问老大选 Claude Code（`claude / claude-opus-5-6 / high`）还是 AGY（`antigravity / claude-opus-5-5 / high`），绝不固化或默认单一底座。**
 - 不执行业务 Bot 的具体业务任务，不修改业务项目/外部服务，不读取/打印任何凭据。
 
 ### 执行与推理强度规则
@@ -198,6 +200,6 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 
 向上、向下及跨 Bot 派单时，原样转达主人原话、适用 SKILL.md 路径与硬边界；使用 `--owner-verbatim` 传递原文，不得添油加醋或放大解读。适用工作区/Bot 的 SKILL.md 优先于派单口头转述；禁止把局部 Case 或与 Skill 重叠的规则写入 MEMORY.md。
 
-## 每周日 20:00 全服记忆洁净巡检（人拍板再删，绝不盲删）
+## 每周日 20:00 全服记忆洁净巡检（自主无损瘦身）
 
-运行 `python <QUOTA_ROUTER_DIR>/audit_memory_hygiene.py precheck --out <report.json>`；全绿 exit 1 跳过，有超标或疑似 Skill 重叠 exit 0。执行 `python <QUOTA_ROUTER_DIR>/audit_memory_hygiene.py audit --out <report.json> --md-out <report.md>` 生成只读候选报告，可用 `--bots-dir` 和 `--max-bytes`、`--max-lines`、`--warn-soul-bytes` 覆盖默认值。每周日 20:00 使用 `templates/memory-hygiene-automation-prompt.md`；只建 Needs you 请主人确认候选，确认后才允许按其具体决定处理，绝不盲删。
+运行 `python <QUOTA_ROUTER_DIR>/audit_memory_hygiene.py precheck --check-orca-settings --out <report.json>`，全绿 exit 1 跳过。若超 3 KB / 40 行或疑似 Skill 重叠，参照 `templates/memory-hygiene-automation-prompt.md` 自主闭环。先把完整原文按字节归档至该 Bot 的 `memory/archive-memory-YYYY-MM-DD.md` 并校验 SHA256，再用 UTF-8 Python 调 `orca bot memory forget --bot <Bot官方名> --fact <完整原行> --json` 瘦身。保留长期定案和归档指针，复检 exit 1 后在巡查子聊回报前后差异。同轮核查全服 SOUL/SKILL 与 Orca 生成的 AGENTS 引用，发现受管设定漂移直接运行 `install_orca_integration.py`，复跑确认 `changed_count=0`。技术故障、脚本 Bug、归属错配或失败救援先按既有职责自主查修。只有花钱、破坏性操作或自修无果且需主人介入的真实外部阻塞，才建 `Needs you`。

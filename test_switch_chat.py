@@ -125,6 +125,21 @@ class SwitchChatAndV3Tests(unittest.TestCase):
         self.assertNotIn("--agent", switch_cmd)
         self.assertNotIn("--text", switch_cmd)
 
+    def test_same_agent_only_skips_changed_provider_or_already_applied_settings(self):
+        cli_info = {"available": True, "source": "official", "command": ["orca"]}
+        for agent, expected in (("antigravity", "current_agent_changed"), ("codex", "already_on_target")):
+            with self.subTest(agent=agent), mock.patch.object(
+                switch_chat, "_run_cli_json",
+                return_value={"result": {"agent": agent, "model": "nas/group/gpt-6-3-astra", "effort": "medium"}},
+            ) as run:
+                result = switch_chat.switch_chat(
+                    "s2", target_agent="codex", target_model="nas/group/gpt-6-3-astra", target_effort="medium",
+                    cli_info=cli_info, same_agent_only=True,
+                )
+                self.assertFalse(result["switched"])
+                self.assertEqual(result["mode"], expected)
+                run.assert_called_once()
+
     def test_v3_dispatch_branch_reuses_and_switches_fixed_analysis_chat(self):
         cfg = json.loads(json.dumps(self.config))
         cfg["analysis_chats"] = {"Win": {"session_id": "fixed-win-l2", "title": "2.🧭 分析与规划"}}

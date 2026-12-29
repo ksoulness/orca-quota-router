@@ -9,11 +9,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
+import re
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -32,11 +35,17 @@ HERE = Path(__file__).resolve().parent
 OUT_DIR = HERE / "out"
 FINDINGS_PATH = OUT_DIR / "patrol-findings-live.json"
 STATE_PATH = OUT_DIR / "auto-rescue-state.json"
+FAILED_WORKER_HANDOFF_DIR = OUT_DIR / "failed-worker-handoffs"
 RESET_SIGNALS_PATH = OUT_DIR / "reset-signals.json"
 PRECHECK_ERROR_PATH = OUT_DIR / "patrol-precheck-error.json"
+EXECUTION_ERROR_PATH = OUT_DIR / "patrol-execution-error.json"
 ROLLOVER_STATE_PATH = OUT_DIR / "auto-rollover-state.json"
 ROLLOVER_STALL_HOURS = 6.0
 COOLDOWN_HOURS = 2.0
+INTERNAL_PATROL_CATEGORIES = frozenset({
+    "worker_failed_handoff_failed", "worker_failed_unhandled", "worker_monitor_error", "patrol_precheck_error",
+    "patrol_execution_error", "switch_execution_failed",
+})
 
 
 # ---- Antigravity Cloud Code 瞬时 503（unknown model key）通用两级轻兜底 --------------------
@@ -72,6 +81,7 @@ WORKER_SHOW_PROBE_LIMIT = 12
 PROVIDER_FAMILY = {"gemini-neon": "gemini", "gpt-sol": "gpt"}
 PRESET_FAMILY = {"neon": "gemini", "sol": "gpt", "astra": "gpt", "carbon": "gemini"}
 VENDOR_ALLOWED_FAMILY = {"agy": "gemini", "codex": "gpt"}
+VENDOR_REGULAR_PRESET = {"agy": "neon", "codex": "sol"}
 
 PROTECTED_MODELS = ("astra", "carbon", "opus", "claude", "sonnet", "fable", "haiku")
 
@@ -121,6 +131,20 @@ def utc_now() -> datetime:
 
 def utc_now_iso() -> str:
     return utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_reset_time(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else None
+    except ValueError:
+        return None
+
+
+def final_sprint_stage(hours: float | None, checkpoints: list[float]) -> float | None:
+    if hours is None or hours <= 0:
+        return None
+    return min((checkpoint for checkpoint in checkpoints if hours <= checkpoint), default=None)
 
 
 def load_state(path: Path = STATE_PATH) -> dict[str, Any]:
@@ -584,6 +608,7 @@ def evaluate_premium_upgrade(
     db_cfg = config.get("dynamic_budget") if isinstance(config.get("dynamic_budget"), dict) else {}
     auto_sprint_countdown_hours = float(db_cfg.get("auto_sprint_countdown_hours", 12.0))
     sprint_floor = float(db_cfg.get("sprint_floor_percent", 1.0))
+    checkpoints = policy.get("final_sprint_checkpoints_hours", [6, 3])
 
     entries = quota.get("entries") or []
     rp = config.get("routing_policy") or {}
@@ -683,6 +708,12 @@ def evaluate_premium_upgrade(
     gpt_min_weekly = float(gpt_tcfg.get("min_weekly_percent", policy.get("gpt_before_reset_min_weekly_percent", 40.0)))
     gpt_min_5h = float(gpt_tcfg.get("min_5h_percent", h5_min))
     gpt_5h_ok = gpt_5h_rem is None or (gpt_5h_rem > h5_min and gpt_5h_rem >= gpt_min_5h)
+    gpt_final_stage = final_sprint_stage(gpt_hours, checkpoints)
+    gpt_final_ready = (
+        gpt_final_stage is not None
+        and gpt_weekly_rem is not None and gpt_weekly_rem > sprint_floor
+        and gpt_5h_rem is not None and gpt_5h_rem > h5_min
+    )
 
     # 向后兼容 gpt_upgrade_allowed_plans
     raw_allowed_plans = policy.get("gpt_upgrade_allowed_plans")
@@ -707,27 +738,29 @@ def evaluate_premium_upgrade(
     )
     gpt_window_hit = (
         gpt_hours is not None
-        and gpt_hours <= gpt_before_hours
+        and 0 < gpt_hours <= gpt_before_hours
         and gpt_weekly_rem is not None
         and gpt_weekly_rem >= gpt_min_weekly
         and gpt_5h_ok
     )
     if (
-        bool(gpt_tcfg.get("allow_upgrade", False))
+        gpt_tier != "standard"
+        and bool(gpt_tcfg.get("allow_upgrade", False))
         and gpt_plan_allowed
-        and (gpt_sprint_allowed or gpt_countdown_hit or gpt_window_hit)
+        and (gpt_final_ready if gpt_final_stage is not None else (gpt_sprint_allowed or gpt_countdown_hit or gpt_window_hit))
         and gpt_target
     ):
         eligible_gpt = [
             (b, sid, chat)
             for b, sid, chat, locked_vendor in analysis_entries
             if preset_allowed_for_vendor(gpt_target, locked_vendor)
+            and (gpt_final_stage is None or (locked_vendor == "codex" and chat.get("family") == "gpt"))
             and gpt_target not in str(chat.get("model") or "").lower()
             and gpt_target not in str(chat.get("model_short") or "").lower()
         ]
         selective_note = "（5x 档：按时间与重活选择性切用，不要全量常驻）" if gpt_scope == "selective_by_time" else ""
         if eligible_gpt:
-            if mode == "auto" or gpt_countdown_hit:
+            if mode == "auto" or gpt_countdown_hit or gpt_final_ready:
                 trigger_text = (
                     f"倒数 {gpt_hours:.1f}h <= {auto_sprint_countdown_hours:g}h 自动冲刺"
                     if (gpt_countdown_hit and gpt_hours is not None)
@@ -748,11 +781,13 @@ def evaluate_premium_upgrade(
                         "plan_tier": gpt_tier,
                         "scope": gpt_scope,
                         "sprint_provider": "gpt-sol",
+                        "sprint_reset_at": gpt_reset_at,
+                        "final_sprint_checkpoint_hours": gpt_final_stage,
                         "sprint_event_id": dynamic_budget.get("sprint_event_id"),
                         "from_family": chat.get("family"),
                         "reason": (
                             f"顶配升档[{gpt_tier}/{gpt_scope}]"
-                            f"{'（倒数自动全切）' if gpt_countdown_hit else '（mode=auto）'}：GPT {trigger_text}，"
+                            f"{f'（T-{gpt_final_stage:g}h 复检补切）' if gpt_final_stage else '（倒数自动全切）' if gpt_countdown_hit else '（mode=auto）'}：GPT {trigger_text}，"
                             f"空闲主控自动升配至 {gpt_target}{selective_note}（重置后自动回落 Sol）"
                         ),
                     })
@@ -794,8 +829,16 @@ def evaluate_premium_upgrade(
                     notified[dedup_key] = {"at": ref_iso, "provider": "gpt-sol", "upgrade_model": gpt_target, "plan_tier": gpt_tier, "scope": gpt_scope, "count": len(eligible_gpt), **({"stage": stage} if stage else {})}
                     notified_keys.append(dedup_key)
 
-    # ---- Gemini 侧：非单边 GPT 冲刺期（或双边 simultaneous_reset），按 infer_plan_tier("gemini-neon") 匹配 plan_tiers ----
-    if (not gpt_sprint_hit) or simultaneous_reset:
+    # Final checks follow the Gemini reset independently of the currently selected provider.
+    neon_dyn = dynamic_budget.get("gemini-neon") if isinstance(dynamic_budget.get("gemini-neon"), dict) else {}
+    neon_reset_at = str(
+        neon_dyn.get("effective_reset_at")
+        or next((row.get("reset_at") for row in entries if row.get("provider") == "gemini-neon" and row.get("window") == "weekly"), None)
+        or "unknown"
+    )
+    neon_hours = _hours_fallback(neon_dyn, None if neon_reset_at == "unknown" else neon_reset_at)
+    gem_final_stage = final_sprint_stage(neon_hours, checkpoints)
+    if not gpt_sprint_hit or simultaneous_reset or gem_final_stage is not None:
         neon_weekly = next(
             (e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "weekly"),
             None,
@@ -804,13 +847,6 @@ def evaluate_premium_upgrade(
             (e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "5h" and e.get("status") == "ok"),
             None,
         )
-        neon_dyn = dynamic_budget.get("gemini-neon") if isinstance(dynamic_budget.get("gemini-neon"), dict) else {}
-        neon_reset_at = str(
-            neon_dyn.get("effective_reset_at")
-            or (neon_weekly.get("reset_at") if neon_weekly else None)
-            or "unknown"
-        )
-        neon_hours = _hours_fallback(neon_dyn, None if neon_reset_at == "unknown" else neon_reset_at)
         neon_weekly_rem = (
             float(neon_weekly["remaining_percent"])
             if neon_weekly is not None and neon_weekly.get("remaining_percent") is not None
@@ -820,6 +856,11 @@ def evaluate_premium_upgrade(
             float(neon_5h["remaining_percent"])
             if neon_5h is not None and neon_5h.get("remaining_percent") is not None
             else None
+        )
+        gem_final_ready = (
+            gem_final_stage is not None
+            and neon_weekly_rem is not None and neon_weekly_rem > sprint_floor
+            and neon_5h_rem is not None and neon_5h_rem > h5_min
         )
         gem_tier = infer_plan_tier("gemini-neon", neon_weekly or neon_5h, config)
         gem_tcfg = _tier_cfg(gem_tier)
@@ -843,7 +884,7 @@ def evaluate_premium_upgrade(
                 gem_countdown_hit
                 or (
                     neon_hours is not None
-                    and neon_hours <= gem_before_hours
+                    and 0 < neon_hours <= gem_before_hours
                     and neon_weekly_rem is not None
                     and neon_weekly_rem >= gem_min_weekly
                     and neon_5h_rem is not None
@@ -851,11 +892,15 @@ def evaluate_premium_upgrade(
                 )
             )
         )
-        if gem_hit and gem_target:
+        gem_triggered = gem_final_ready if gem_final_stage is not None else (
+            gem_hit and (not gpt_sprint_hit or simultaneous_reset)
+        )
+        if gem_tier != "standard" and gem_tcfg.get("allow_upgrade") and gem_triggered and gem_target:
             eligible_gem = [
                 (b, sid, chat)
                 for b, sid, chat, locked_vendor in analysis_entries
                 if preset_allowed_for_vendor(gem_target, locked_vendor)
+                and (gem_final_stage is None or (locked_vendor == "agy" and chat.get("family") == "gemini"))
                 and (
                     locked_vendor == "agy"
                     or "neon" in (str(chat.get("model") or "").lower() + " " + str(chat.get("model_short") or "").lower())
@@ -865,7 +910,7 @@ def evaluate_premium_upgrade(
             ]
             selective_note = "（5x 档：按时间与重活选择性切用，不要全量常驻）" if gem_scope == "selective_by_time" else ""
             if eligible_gem:
-                if mode == "auto" or gem_countdown_hit:
+                if mode == "auto" or gem_countdown_hit or gem_final_ready:
                     h5_desc = f"5h {neon_5h_rem:.1f}%" if neon_5h_rem is not None else "5h 未知"
                     hrs_desc = f"距重置 {neon_hours:.1f}h" if neon_hours is not None else "倒数冲刺"
                     for b, sid, chat in eligible_gem:
@@ -883,11 +928,13 @@ def evaluate_premium_upgrade(
                             "plan_tier": gem_tier,
                             "scope": gem_scope,
                             "sprint_provider": "gemini-neon",
+                            "sprint_reset_at": neon_reset_at,
+                            "final_sprint_checkpoint_hours": gem_final_stage,
                             "sprint_event_id": dynamic_budget.get("sprint_event_id"),
                             "from_family": chat.get("family"),
                             "reason": (
                                 f"顶配升档[{gem_tier}/{gem_scope}]"
-                                f"{'（倒数自动全切）' if gem_countdown_hit else '（mode=auto）'}：Gemini {hrs_desc}、周余 {neon_weekly_rem:.1f}%、{h5_desc}，"
+                                f"{f'（T-{gem_final_stage:g}h 复检补切）' if gem_final_stage else '（倒数自动全切）' if gem_countdown_hit else '（mode=auto）'}：Gemini {hrs_desc}、周余 {neon_weekly_rem:.1f}%、{h5_desc}，"
                                 f"空闲主控自动升配至 {gem_target}{selective_note}（重置后自动回落 Neon）"
                             ),
                         })
@@ -1402,55 +1449,65 @@ def classify_patrol(
                 ),
             })
             seen_sids.add(sid)
-    elif sprint_switched and target_preset and target_preset != sprint_preset and str(sprint_provider or "").strip().lower() != "both":
-        auto_restore = bool((config.get("premium_upgrade_policy") or {}).get("auto_restore_after_reset", True))
-        if auto_restore:
-            for sid, info in list(sprint_switched.items()):
-                if not _can_switch(sid):
+    cleared_sprint_sessions: list[str] = []
+    observed_reset_sessions: list[str] = []
+    if (config.get("premium_upgrade_policy") or {}).get("auto_restore_after_reset", True):
+        for sid, info in sprint_switched.items():
+            if not _can_switch(sid) or sid in seen_sids or not isinstance(info, dict):
+                continue
+            chat = by_sid.get(sid)
+            if not chat or is_manual_claude_chat(chat):
+                continue
+            manual_until = parse_reset_time(info.get("manual_sprint_until"))
+            if manual_until and manual_until > ref:
+                continue
+
+            locked_vendor = vendor_locked_map.get(sid, (None, None))[1]
+            provider = info.get("sprint_provider")
+            planned_reset = parse_reset_time(info.get("sprint_reset_at"))
+            if locked_vendor and provider in PROVIDER_FAMILY and planned_reset:
+                # A switch in one provider's window must not wait for the other provider's sprint to end.
+                provider_budget = dynamic_budget.get(provider) or {}
+                current_reset = parse_reset_time(provider_budget.get("effective_reset_at"))
+                switched_at = parse_reset_time(info.get("switched_at"))
+                reset_observed = bool(info.get("reset_observed_at")) or any(s.get("provider") == provider for s in quota_surges)
+                reset_observed = reset_observed or bool(switched_at and any(
+                    signal.get("provider") == provider
+                    and (signal.get("classification") or {}).get("clears_sprints")
+                    and (parse_reset_time(signal.get("updated_at")) or switched_at) > switched_at
+                    for signal in reset_signal_engine.iter_signals(reset_signals)
+                ))
+                if not reset_observed and not (current_reset and ref >= planned_reset and current_reset > planned_reset):
                     continue
-                # 老大手动拍板的冲刺（无精确信号）：窗口内不自动回落，到点后才回落
-                _until = info.get("manual_sprint_until") if isinstance(info, dict) else None
-                if _until:
-                    try:
-                        if datetime.fromisoformat(str(_until).replace("Z", "+00:00")) > ref:
-                            continue
-                    except Exception:
-                        pass
-                chat = by_sid.get(sid)
-                if chat is None or is_manual_claude_chat(chat):
-                    continue
-                locked_vendor = vendor_locked_map.get(sid, (None, None))[1]
-                restore_preset = (
-                    ("neon" if locked_vendor == "agy" else "sol")
-                    if locked_vendor in ("agy", "codex")
-                    else target_preset
-                )
-                want_family = PRESET_FAMILY.get(restore_preset)
-                if locked_vendor and not preset_allowed_for_vendor(restore_preset, locked_vendor):
-                    continue
-                cur_model_text = (str(chat.get("model") or "") + " " + str(chat.get("model_short") or "")).lower()
-                is_on_target_model = (
-                    bool(want_family)
-                    and chat.get("family") == want_family
-                    and restore_preset in cur_model_text
-                )
-                if is_on_target_model:
-                    sprint_switched.pop(sid, None)  # 已在常规主力模型上（非 Astra/Carbon 顶配），清空标记
-                    continue
-                if chat.get("busy") or sid in seen_sids:
-                    continue
-                auto_switchable.append({
-                    "bot": (info or {}).get("bot") or chat.get("bot"),
-                    "session_id": sid,
-                    "title": chat.get("title") or "",
-                    "from_model": chat.get("model_short") or chat.get("model") or "",
-                    "to_preset": restore_preset,
-                    "busy": False,
-                    "restore_sprint": True,
-                    "from_family": chat.get("family"),
-                    "reason": f"冲刺/顶配窗口结束（重置已落地），原地回落常规主力 {restore_preset}",
-                })
-                seen_sids.add(sid)
+                if reset_observed and not info.get("reset_observed_at"):
+                    info["reset_observed_at"] = ref_iso
+                    observed_reset_sessions.append(sid)
+            elif sprint_active or not target_preset:
+                continue  # Backward compatibility for undated sprint records.
+
+            if chat.get("busy"):
+                continue
+            restore_preset = VENDOR_REGULAR_PRESET.get(locked_vendor, target_preset)
+            cur_model_text = f"{chat.get('model') or ''} {chat.get('model_short') or ''}".lower()
+            if chat.get("family") == PRESET_FAMILY.get(restore_preset) and restore_preset in cur_model_text:
+                cleared_sprint_sessions.append(sid)
+                continue
+            if locked_vendor and not any(p in cur_model_text for p in ("astra", "carbon")):
+                continue
+            _enqueue_switch({
+                "bot": info.get("bot") or chat.get("bot"),
+                "session_id": sid,
+                "title": chat.get("title") or "",
+                "from_model": chat.get("model_short") or chat.get("model") or "",
+                "to_preset": restore_preset,
+                "busy": False,
+                "restore_sprint": True,
+                "from_family": chat.get("family"),
+                "reason": f"冲刺/顶配窗口结束（重置已落地），原地回落常规主力 {restore_preset}",
+            })
+            seen_sids.add(sid)
+    for sid in cleared_sprint_sessions:
+        sprint_switched.pop(sid, None)
 
     # 3. Check stuck failed queued messages
     for row in failed_queues.get("chats") or []:
@@ -1606,6 +1663,8 @@ def classify_patrol(
         "quota_surges": quota_surges,
         "cleared_cooldown_sessions": cleared_cooldown_sessions,
         "premium_notified_keys": premium_notified_keys,
+        "cleared_sprint_sessions": cleared_sprint_sessions,
+        "observed_reset_sessions": observed_reset_sessions,
         "sprint_active": sprint_active,
         "sprint_provider": sprint_provider,
         "summary": {
@@ -1864,6 +1923,180 @@ def _worker_show_waiting_probe(dispatch_id: str) -> Any:
     return payload
 
 
+def _handoff_record_path(dispatch_id: str) -> Path:
+    if not re.fullmatch(r"ctx_[A-Za-z0-9_-]+", dispatch_id):
+        raise ValueError("无效的 Worker dispatch ID")
+    return FAILED_WORKER_HANDOFF_DIR / f"{dispatch_id}.json"
+
+
+def _read_handoff_record(dispatch_id: str) -> dict[str, Any]:
+    path = _handoff_record_path(dispatch_id)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        # An interrupted writer may have created the claim without completing the record.
+        return {"status": "pending", "at": path.stat().st_mtime * 1000}
+
+
+def _write_handoff_record(path: Path, record: dict[str, Any]) -> None:
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as stream:
+        json.dump(record, stream, ensure_ascii=False)
+    Path(stream.name).replace(path)
+
+
+def _failed_worker_owners(
+    workspace_ids: set[str], config: dict[str, Any],
+) -> dict[str, dict[str, str]]:
+    payload, error = _worker_orca_json(["bot", "list", "--environment", "local"])
+    if error or not isinstance(payload, dict) or payload.get("ok") is not True:
+        raise RuntimeError("无法读取本机 Bot 清单")
+    bots = {row["name"]: row for row in _payload_rows(payload, "bots") if row.get("name") and row.get("id")}
+    owners: dict[str, set[str]] = {}
+
+    def add(name: str, record: dict[str, Any]) -> None:
+        bot = bots.get(name)
+        if not bot or (record.get("bot_id") and record["bot_id"] != bot["id"]):
+            return
+        for field in ("workspaceId", "worktreeId", "worktree", "folderId", "folder"):
+            workspace = record.get(field)
+            if not isinstance(workspace, str) or not workspace:
+                continue
+            if field.startswith("folder") and not workspace.startswith("folder:"):
+                workspace = f"folder:{workspace}"
+            if workspace in workspace_ids:
+                owners.setdefault(workspace, set()).add(name)
+
+    for name, bot in bots.items():
+        add(name, bot)
+    for name, record in (config.get("analysis_chats") or {}).items():
+        if isinstance(record, dict):
+            add(name, record)
+    for name, vendors in (config.get("analysis_chats_by_vendor") or {}).items():
+        if isinstance(vendors, dict):
+            for record in vendors.values():
+                if isinstance(record, dict):
+                    add(name, record)
+
+    # Older Orca bot-list receipts omit folder IDs. Corroborate the registry and cover unregistered Bots.
+    payload, _ = _worker_orca_json(["worktree", "ps", "--limit", "100", "--environment", "local"])
+    for row in _payload_rows(payload, "worktrees"):
+        if row.get("hostId", "local") == "local":
+            add(row.get("bot"), row)
+    return {
+        workspace: {"id": str(bots[name]["id"]), "name": name}
+        for workspace, names in owners.items() if len(names) == 1
+        for name in names
+    }
+
+
+def _send_failed_worker_handoff(dispatch_id: str, bot_id: str) -> None:
+    # No --chat: the Bot's active Home is the L1 destination, even after a rollover.
+    body = (
+        f"15 分钟巡查发现工作者 {dispatch_id} 失败，请在 L1 核对原任务、事项和后续重派结果。"
+        "已完成的任务请结单。未完成的任务沿原派发链交回负责的主控或工作者，瞬时或占仓失败按规则救援一次。"
+        "确认存在真阻塞或救援再次失败时，沿原链回传，由原事项业主告知主人并建 Needs you。"
+    )
+    receipt, error = _worker_orca_json([
+        "orchestration", "send", "--to", f"bot:{bot_id}", "--type", "handoff",
+        "--subject", f"失败工作者救援 {dispatch_id}", "--body", body,
+    ])
+    if error or not isinstance(receipt, dict) or receipt.get("ok") is not True:
+        raise RuntimeError("Orca 未确认 handoff 送达")
+
+
+def _internal_fault_key(item: dict[str, Any]) -> str:
+    identity = item.get("dispatch_id") or item.get("session_id") or item.get("reason") or item.get("title")
+    return hashlib.sha256(f"{item['category']}:{identity}".encode("utf-8")).hexdigest()
+
+
+def _pending_internal_faults(items: list[dict[str, Any]], state: dict[str, Any]) -> list[dict[str, Any]]:
+    reported = state.get("reported_internal_faults") or {}
+    cutoff = utc_now() - timedelta(hours=COOLDOWN_HOURS)
+    return [
+        item for item in items if (
+            _internal_fault_key(item) not in reported
+            or (not item.get("dispatch_id") and (parse_reset_time(reported[_internal_fault_key(item)]) or cutoff) <= cutoff)
+        )
+    ]
+
+
+def _handoff_internal_faults(items: list[dict[str, Any]], state: dict[str, Any]) -> dict[str, Any]:
+    pending = _pending_internal_faults(items, state)
+    if not pending:
+        return {"sent": False, "count": 0}
+    identities = [
+        " ".join(str(part) for part in (item["category"], item.get("dispatch_id"), item.get("workspace_id")) if part)
+        for item in pending
+    ]
+    body = (
+        "15 分钟巡查发现内部故障，请在 Router Home 自主诊断与修复并复核巡查。"
+        "无需向主人建决策卡或汇报。核对本机 out/patrol-findings-live.json、"
+        "out/failed-worker-handoffs/、out/patrol-precheck-error.json 与 out/patrol-execution-error.json。"
+        "故障：" + "、".join(identities)
+    )
+    receipt, error = _worker_orca_json([
+        "orchestration", "send", "--to", "bot:Router", "--type", "handoff", "--subject", "巡查内部故障自修", "--body", body,
+    ])
+    sent = not error and isinstance(receipt, dict) and receipt.get("ok") is True
+    if sent:
+        state.setdefault("reported_internal_faults", {}).update({_internal_fault_key(item): utc_now_iso() for item in pending})
+    return {"sent": sent, "count": len(pending)}
+
+
+def _execute_failed_worker_handoffs(
+    candidates: list[dict[str, Any]], state: dict[str, Any], config: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if not candidates:
+        return [], []
+    sent = []
+    escalations = []
+    owners = {}
+    owner_error = ""
+    candidates = [
+        item for item in candidates if not _read_handoff_record(item["dispatch_id"])
+        and item["dispatch_id"] not in (state.get("reported_failed_workers") or {})
+    ]
+    if not candidates:
+        return sent, escalations
+    def workspace_id(item: dict[str, Any]) -> str:
+        return str(item.get("workspace_id") or item.get("bot") or "")
+
+    try:
+        owners = _failed_worker_owners({workspace_id(item) for item in candidates}, config)
+    except RuntimeError as exc:
+        owner_error = str(exc)
+    for item in candidates:
+        dispatch_id = item["dispatch_id"]
+        path = _handoff_record_path(dispatch_id)
+        bot = owners.get(workspace_id(item))
+        record = {"status": "pending", "at": utc_now_iso(), "finished_at": item.get("finished_at"),
+                  "bot": bot["name"] if bot else None}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            # Exclusive durable claim before delivery: stale findings and concurrent executes cannot send twice.
+            with path.open("x", encoding="utf-8") as stream:
+                json.dump(record, stream, ensure_ascii=False)
+        except FileExistsError:
+            continue
+        try:
+            if not bot:
+                raise RuntimeError(owner_error or "无法唯一确认所属 Bot")
+            _send_failed_worker_handoff(dispatch_id, bot["id"])
+            record.update(status="sent")
+            sent.append({**item, "bot": bot["name"], "destination": "Home"})
+        except RuntimeError as exc:
+            record.update(status="failed", error=str(exc))
+            escalations.append({
+                **item, "category": "worker_failed_handoff_failed",
+                "bot": bot["name"] if bot else item["bot"],
+                "reason": f"{item['reason']}。自动交接失败：{exc}",
+            })
+        _write_handoff_record(path, record)
+    return sent, escalations
+
+
 def _probe_waiting_human(payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
@@ -1908,6 +2141,7 @@ def scan_stalled_workers(
         "checked": 0,
         "waiting_human_count": 0,
         "stalled_count": 0,
+        "auto_failed_worker_handoffs": [],
         "needs_owner_items": [],
         "errors": [],
     }
@@ -1925,7 +2159,7 @@ def scan_stalled_workers(
             cursor = None
             cursors = set()
             while True:
-                args = ["orchestration", "worker-list", "--limit", "100"]
+                args = ["orchestration", "worker-list", "--limit", "100", "--environment", "local"]
                 if cursor:
                     args += ["--cursor", cursor]
                 payload, err = _worker_orca_json(args)
@@ -2020,6 +2254,12 @@ def scan_stalled_workers(
                 reported = (patrol_state or {}).get("reported_failed_workers") or {}
                 if not dispatch_id or dispatch_id in reported:
                     continue
+                record = _read_handoff_record(dispatch_id)
+                status = record.get("status")
+                if status == "acknowledged" or (
+                    status == "pending" and (worker_idle_ms(record.get("at"), now) or 0) < 2 * 60_000
+                ):
+                    continue
                 if failed_show:
                     detail = failed_show(dispatch_id)
                 else:
@@ -2035,7 +2275,9 @@ def scan_stalled_workers(
                 if idle_ms is None:
                     errors.append(f"failed worker {dispatch_id} 缺少可解析的完成时间")
                     continue
-                if idle_ms > 6 * 60 * 60_000:
+                if idle_ms > 6 * 60 * 60_000 and status not in ("failed", "pending"):
+                    continue
+                if status == "sent" and finished == record.get("finished_at"):
                     continue
                 failure = dispatch.get("lastFailure") or dispatch.get("last_failure") or worker.get("lastError") or ""
                 if isinstance(failure, str):
@@ -2045,11 +2287,27 @@ def scan_stalled_workers(
                         pass
                 title = str((failure.get("subject") if isinstance(failure, dict) else "") or dispatch_id)
                 reason = str((failure.get("body") if isinstance(failure, dict) else failure) or "失败原因未提供")[:300]
-                bot = str(row.get("workspace") or row.get("bot") or worker.get("worktreeId") or "全服")
-                _push({"category": "worker_failed_unhandled", "bot": bot, "session_id": dispatch_id,
-                       "dispatch_id": dispatch_id, "title": f"工作者失败待处理：{title}",
-                       "failed_minutes": round(idle_ms / 60_000, 1), "source": "worker_list",
-                       "reason": f"{bot} 的工作者「{title}」失败已 {round(idle_ms / 60_000, 1)} 分钟：{reason}"})
+                workspace_id = str(worker.get("worktreeId") or row.get("workspace") or "").strip()
+                bot = str(record.get("bot") or row.get("bot") or workspace_id or "全服")
+                item = {"bot": bot, "session_id": dispatch_id, "dispatch_id": dispatch_id,
+                        "workspace_id": workspace_id,
+                        "title": f"工作者失败待处理：{title}", "finished_at": finished,
+                        "failed_minutes": round(idle_ms / 60_000, 1), "source": "worker_list",
+                        "reason": f"{bot} 的工作者「{title}」失败已 {round(idle_ms / 60_000, 1)} 分钟：{reason}"}
+                retry_of = dispatch.get("retryOfDispatchId") or dispatch.get("retry_of_dispatch_id")
+                follow_up = dispatch.get("followUpOf") or dispatch.get("follow_up_of")
+                if status in ("failed", "pending"):
+                    tip = record.get("error") or "无法确认上次自动交接结果"
+                    _push({**item, "category": "worker_failed_handoff_failed", "reason": f"{item['reason']}。{tip}"})
+                elif status == "sent" or retry_of or (
+                    isinstance(follow_up, str) and _read_handoff_record(follow_up).get("status") == "sent"
+                ):
+                    _push({**item, "category": "worker_failed_recovery_failed",
+                           "recovery_of": retry_of or follow_up or dispatch_id})
+                elif ((config or {}).get("worker_monitor") or {}).get("failed_worker_auto_handoff", True):
+                    _push({**item, "category": "worker_failed_auto_handoff"})
+                else:
+                    _push({**item, "category": "worker_failed_unhandled"})
                 continue
             if state in WORKER_TERMINAL_STATES or liveness == "exited":
                 continue  # 终态 dispatch 一概不查（0 Token 预算只花在在途工作者上）
@@ -2085,12 +2343,31 @@ def scan_stalled_workers(
                     ),
                 })
 
-        result["needs_owner_items"] = items
+        superseded = {i.get("recovery_of") for i in items if i["category"] == "worker_failed_recovery_failed"}
+        result["needs_owner_items"] = [i for i in items if i["category"] != "worker_failed_auto_handoff"]
+        result["auto_failed_worker_handoffs"] = [
+            i for i in items if i["category"] == "worker_failed_auto_handoff" and i["dispatch_id"] not in superseded
+        ]
         result["waiting_human_count"] = sum(1 for i in items if i["category"] == "worker_waiting_human")
         result["stalled_count"] = sum(1 for i in items if i["category"] == "worker_stalled")
     except Exception as exc:  # 单点失败绝不阻断主巡查
         errors.append(f"{type(exc).__name__}: {str(exc)[:160]}")
     return result
+
+
+def _separate_patrol_alerts(findings: dict[str, Any]) -> None:
+    owner_items = []
+    for item in findings.get("needs_owner_items") or []:
+        category = item.get("category")
+        if category in INTERNAL_PATROL_CATEGORIES:
+            findings.setdefault("internal_faults", []).append(item)
+        elif category == "worker_stalled":
+            findings.setdefault("stalled_workers", []).append(item)
+        elif category == "premium_upgrade_suggestion":
+            findings.setdefault("advisories", []).append(item)
+        else:
+            owner_items.append(item)
+    findings["needs_owner_items"] = owner_items
 
 
 def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
@@ -2134,7 +2411,9 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
         reset_signals=reset_store,
     )
     findings["muse_reset_status"] = reset_signal_engine.muse_reset_status(reset_store, muse_sync)
-    if findings.get("cleared_cooldown_sessions") or findings.get("premium_notified_keys"):
+    if any(findings.get(key) for key in (
+        "cleared_cooldown_sessions", "premium_notified_keys", "cleared_sprint_sessions", "observed_reset_sessions",
+    )):
         save_state(state)
     extra_autos = _scan_runs_in_new_automations(quota, config)
     if extra_autos:
@@ -2176,7 +2455,17 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
         findings["summary"]["needs_owner_items"] = len(findings["needs_owner_items"])
         findings["has_action"] = True
 
-    findings["should_wake"] = bool(findings.get("has_action"))
+    findings["auto_failed_worker_handoffs"] = worker_monitor.get("auto_failed_worker_handoffs") or []
+    findings["summary"]["auto_failed_worker_handoffs"] = len(findings["auto_failed_worker_handoffs"])
+    _separate_patrol_alerts(findings)
+    findings["summary"]["needs_owner_items"] = len(findings["needs_owner_items"])
+    pending_internal = _pending_internal_faults(findings.get("internal_faults") or [], state)
+    findings["summary"]["internal_faults"] = len(pending_internal)
+    findings["has_action"] = bool(pending_internal or any(findings.get(key) for key in (
+        "auto_switchable", "auto_retryable", "auto_clearable_queues", "auto_resend_queue",
+        "auto_failed_worker_handoffs", "stalled_workers", "needs_owner_items", "advisories",
+    )))
+    findings["should_wake"] = findings["has_action"]
     findings["duration_ms"] = int((time.monotonic() - t0) * 1000)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     FINDINGS_PATH.write_text(json.dumps(findings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -2189,23 +2478,40 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
         findings = run_patrol_scan(config_path)
     else:
         findings = json.loads(FINDINGS_PATH.read_text(encoding="utf-8"))
+        checked_at = parse_reset_time(findings.get("checked_at"))
+        if checked_at and utc_now() - checked_at >= timedelta(minutes=15):
+            findings = run_patrol_scan(config_path)
 
     state = load_state()
+    _separate_patrol_alerts(findings)
     cli_info = switch_chat.resolve_chat_model_cli(config)
     switched: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     retried: list[dict[str, Any]] = []
     extra_owner_items: list[dict[str, Any]] = []
+    handoffs, handoff_escalations = _execute_failed_worker_handoffs(
+        findings.get("auto_failed_worker_handoffs") or [], state, config,
+    )
+    extra_owner_items.extend(handoff_escalations)
+    for sid in findings.get("cleared_sprint_sessions") or []:
+        (state.get("sprint_switched") or {}).pop(sid, None)
 
     # 周余量突增 -> 响应扫描阶段已经记下的解冷却会话，确保本次执行也生效
     for sid in findings.get("cleared_cooldown_sessions") or []:
         (state.get("rescued") or {}).pop(sid, None)
 
     vendor_locked_map = build_vendor_locked_analysis_map(config)
+    live_agents = None
     for item in findings.get("auto_switchable") or []:
         sid = item["session_id"]
         preset = item["to_preset"]
         locked_vendor = vendor_locked_map.get(sid, (None, None))[1]
+        checkpoint = item.get("final_sprint_checkpoint_hours")
+        if checkpoint:
+            reset_at = parse_reset_time(item.get("sprint_reset_at"))
+            if not locked_vendor or (reset_at and reset_at <= utc_now()):
+                skipped.append({**item, "skip_reason": "final_sprint_window_closed_or_unregistered"})
+                continue
         if locked_vendor and not preset_allowed_for_vendor(preset, locked_vendor):
             skipped.append({**item, "skip_reason": "vendor_locked_cross_switch_blocked", "locked_vendor": locked_vendor})
             extra_owner_items.append({
@@ -2237,11 +2543,26 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                 if preset in ("astra", "carbon")
                 else switch_chat.resolve_preset(preset, config)
             )
+            same_agent_only = bool(locked_vendor and (item.get("premium_upgrade") or item.get("restore_sprint")))
+            if same_agent_only:
+                if live_agents is None:
+                    payload, error = _worker_orca_json(["agent", "list"])
+                    live_agents = {
+                        str(row.get("orcaSessionId") or row.get("sessionId") or row.get("id")): row
+                        for row in _payload_rows(payload, "agents")
+                    } if not error else {}
+                live = live_agents.get(sid, {})
+                live_state = str(live.get("state") or live.get("status") or "unknown").lower()
+                if live_state == "unknown" or live_state in scan_model_chats.BUSY_STATES or live.get("agent") != resolved["agent"]:
+                    skipped.append({**item, "skip_reason": "same_vendor_idle_chat_unconfirmed"})
+                    continue
             switch_msg = (
                 f"Router 定时巡查按顶配升档策略自动原地切换至 {resolved['agent']} / {resolved['model']}（重置后自动回落常规主力）。请承接上下文继续未完成事项，无未完成事项则仅回复「已就绪」。"
                 if item.get("premium_upgrade")
                 else f"Router 定时巡查检测到当前通道受限，已自动原地切换至 {resolved['agent']} / {resolved['model']}。请承接上下文继续未完成事项，无未完成事项则仅回复「已就绪」。"
             )
+            if item.get("restore_sprint"):
+                switch_msg = f"Router 定时巡查确认重置落地，已原地恢复至 {resolved['agent']} / {resolved['model']}。"
             res = switch_chat.switch_chat(
                 sid,
                 target_agent=resolved["agent"],
@@ -2251,7 +2572,13 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                 config=config,
                 config_path=config_path,
                 cli_info=cli_info,
+                same_agent_only=same_agent_only,
             )
+            if same_agent_only and res.get("switched") is False:
+                if item.get("restore_sprint") and res.get("mode") == "already_on_target":
+                    (state.get("sprint_switched") or {}).pop(sid, None)
+                skipped.append({**item, "skip_reason": res.get("mode")})
+                continue
             record_rescue(state, sid, f"switch:{preset}")
             if item.get("sprint"):
                 state.setdefault("sprint_switched", {})[sid] = {
@@ -2260,6 +2587,7 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                     "to_preset": preset,
                     "sprint_provider": item.get("sprint_provider"),
                     "sprint_event_id": item.get("sprint_event_id"),
+                    "sprint_reset_at": item.get("sprint_reset_at"),
                     "switched_at": utc_now_iso(),
                 }
             elif item.get("restore_sprint"):
@@ -2271,6 +2599,8 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                 "from": res.get("from"),
                 "to": res.get("to"),
                 "mode": res.get("mode"),
+                "final_sprint_checkpoint_hours": checkpoint,
+                "restore_sprint": bool(item.get("restore_sprint")),
             })
         except Exception as exc:
             extra_owner_items.append({
@@ -2338,17 +2668,27 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                 "reason": f"startFailed 自动清卡重发失败，请人工确认：{str(exc)[:180]}",
             })
 
+    findings["needs_owner_items"].extend(extra_owner_items)
+    _separate_patrol_alerts(findings)
+    internal_faults = findings.get("internal_faults") or []
+    internal_handoff = _handoff_internal_faults(internal_faults, state)
     save_state(state)
-    all_owner_items = list(findings.get("needs_owner_items") or []) + extra_owner_items
     return {
         "executed_at": utc_now_iso(),
         "quota_decision": findings.get("quota_decision"),
+        "muse_reset_status": findings.get("muse_reset_status"),
+        "worker_monitor_summary": findings.get("worker_monitor_summary"),
+        "worker_handoffs": handoffs,
+        "stalled_workers": findings.get("stalled_workers") or [],
+        "advisories": findings.get("advisories") or [],
+        "internal_faults": internal_faults,
+        "internal_handoff": internal_handoff,
         "switched": switched,
         "retried": retried,
         "skipped": skipped,
         "cleared_queues": cleared_queues,
         "resent": resent,
-        "needs_owner_items": all_owner_items,
+        "needs_owner_items": findings["needs_owner_items"],
     }
 
 
@@ -2368,25 +2708,29 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "ack-failed-worker":
         findings = json.loads(FINDINGS_PATH.read_text(encoding="utf-8"))
-        if not any(i.get("category") == "worker_failed_unhandled" and i.get("dispatch_id") == args.dispatch
-                   for i in findings.get("needs_owner_items", [])):
+        path = _handoff_record_path(args.dispatch)
+        record = _read_handoff_record(args.dispatch)
+        failed_categories = {"worker_failed_recovery_failed"}
+        if record.get("status") != "acknowledged" and not any(
+            i.get("category") in failed_categories and i.get("dispatch_id") == args.dispatch
+            for i in findings.get("needs_owner_items", [])
+        ):
             raise ValueError("dispatch 不在当前巡查结果中")
-        state = load_state()
-        state.setdefault("reported_failed_workers", {})[args.dispatch] = utc_now_iso()
-        save_state(state)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_handoff_record(path, {**record, "status": "acknowledged", "acknowledged_at": utc_now_iso()})
         print(json.dumps({"acknowledged": args.dispatch}))
         return 0
     if args.command == "precheck":
         try:
             findings = run_patrol_scan(args.config)
         except Exception as exc:
-            # precheck 自身报错绝不能被当成「全绿 exit 1」吞掉：写错误文件并返回 exit 0 唤醒巡查建 Needs you
+            # precheck 报错返回 exit 0，由执行阶段向 Router Home 内部交接。
             payload = {
                 "status": "error",
                 "error": f"{type(exc).__name__}: {exc}",
                 "traceback": traceback.format_exc()[-2000:],
                 "checked_at": utc_now_iso(),
-                "hint": "precheck 自身报错（不是扫描全绿），必须唤醒巡查建 Needs you",
+                "hint": "precheck 自身报错，唤醒巡查向 Router Home 内部交接自修",
             }
             try:
                 OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -2405,7 +2749,31 @@ def main() -> int:
         print(json.dumps(findings["summary"], ensure_ascii=False))
         return 0
 
-    result = execute_patrol(args.config, fresh=args.fresh)
+    def internal_result(category: str, reason: str) -> dict[str, Any]:
+        item = {"category": category, "bot": "Router", "reason": reason}
+        state = load_state()
+        handoff = _handoff_internal_faults([item], state)
+        save_state(state)
+        return {"internal_faults": [item], "internal_handoff": handoff, "needs_owner_items": []}
+
+    try:
+        if PRECHECK_ERROR_PATH.is_file() and not args.fresh:
+            failure = json.loads(PRECHECK_ERROR_PATH.read_text(encoding="utf-8"))
+            checked = parse_reset_time(failure.get("checked_at"))
+            old_findings = not FINDINGS_PATH.is_file() or PRECHECK_ERROR_PATH.stat().st_mtime > FINDINGS_PATH.stat().st_mtime
+            if checked and utc_now() - checked < timedelta(minutes=15) and old_findings:
+                result = internal_result("patrol_precheck_error", str(failure.get("error") or "预检失败"))
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return 0
+        result = execute_patrol(args.config, fresh=args.fresh)
+    except Exception as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        EXECUTION_ERROR_PATH.write_text(json.dumps(
+            {"error": reason, "checked_at": utc_now_iso(), "traceback": traceback.format_exc()[-2000:]},
+            ensure_ascii=False,
+        ) + "\n", encoding="utf-8")
+        result = internal_result("patrol_execution_error", reason)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

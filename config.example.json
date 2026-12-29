@@ -55,6 +55,7 @@
     "gemini_before_reset_min_5h_percent": 20.0,
     "gemini_upgrade_model": "carbon",
     "auto_restore_after_reset": true,
+    "final_sprint_checkpoints_hours": [6, 3],
     "reminder_schedule": {
       "timezone": "Asia/Shanghai",
       "advance_hours": [
@@ -91,7 +92,7 @@
         "note": "普通基础档（GPT Plus/Free；Gemini consumer/2x/1x/free）：额度低，两路一律禁升 Astra 6.3 / Carbon（GPT 冲刺只保持 Sol 6.2，Gemini 保持 Neon）。"
       }
     },
-    "note": "常规期第二层走 Neon/Sol 保续航；按套餐三档（20x/5x/standard）自适应升顶配（GPT→Astra 6.3 medium，Gemini→Carbon high），重置后自动回落常规主力。可选 account_tier_overrides 例如 {\"gemini-neon\": \"20x\", \"gpt-sol\": \"standard\"}。mode=suggest（默认安全）按 T-24h / T-12h 双阶段（23:00–08:30 静默，<4h 跳过）推 Needs you；mode=auto 自动升配。"
+    "note": "顶配常规策略支持 suggest/auto。T-6h/T-3h 复检 20x/5x 已注册空闲主控，双窗口仍可用即同底座自动补切 Astra/Carbon；各底座重置落地分别恢复 Sol/Neon。standard 禁升顶配。"
   },
   "diy": {
     "quota_fields": {
@@ -384,7 +385,8 @@
   "worker_monitor": {
     "enabled": true,
     "stalled_minutes": 25,
-    "note": "0-Token 工作者停滞/弹窗看门狗（Win 事项 433 方案 1）：waitingOnHuman == yes（或 blocked/waiting_permission）立刻告警；state == working 且 >= stalled_minutes 无活动推进才告警（硬夹在 20~30 分钟之间）。纯只读 orca agent list / worker-list / worker-show，绝不消耗 Token。"
+    "failed_worker_auto_handoff": true,
+    "note": "15m 预检只读。执行阶段按 dispatch 将近期首次失败 Worker 一次性交接所属 Bot L1；交接失败、救援再次失败或等人工审批时升级。"
   },
   "analysis_chats": {},
   "analysis_chats_by_vendor": {},

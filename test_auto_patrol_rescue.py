@@ -1162,14 +1162,136 @@ class WorkerMonitorTests(unittest.TestCase):
         detail = {"result": {"dispatch": {"completedAt": self.NOW_MS - 47 * 60_000,
                    "lastFailure": '{"subject":"任务失败","body":"临时错误"}'}}}
         result = self._scan(self._agents(), workers, patrol_state={}, failed_show=lambda _: detail)
-        item = result["needs_owner_items"][0]
-        self.assertEqual(item["category"], "worker_failed_unhandled")
+        item = result["auto_failed_worker_handoffs"][0]
+        self.assertEqual(item["category"], "worker_failed_auto_handoff")
+        self.assertEqual(result["needs_owner_items"], [])
         self.assertEqual(item["failed_minutes"], 47.0)
         self.assertIn("Win", item["reason"])
         self.assertIn("临时错误", item["reason"])
         again = self._scan(self._agents(), workers, patrol_state={"reported_failed_workers": {"ctx_failed": "done"}},
                            failed_show=lambda _: self.fail("reported worker must not be probed"))
         self.assertEqual(again["needs_owner_items"], [])
+        self.assertEqual(again["auto_failed_worker_handoffs"], [])
+
+    def test_handoff_once_to_verified_home_and_linked_retry_escalates(self):
+        worker = {"dispatchId": "ctx_first", "state": "failed", "workspace": "shared-worktree"}
+        finished = self.NOW_MS - 1_000
+        detail = {"result": {"dispatch": {"completedAt": finished}}}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            auto_patrol_rescue, "FAILED_WORKER_HANDOFF_DIR", Path(tmp)
+        ), mock.patch.object(
+            auto_patrol_rescue, "_failed_worker_owners", return_value={"shared-worktree": {"id": "bot-1", "name": "Alpha"}}
+        ), mock.patch.object(auto_patrol_rescue, "_worker_orca_json", return_value=({"ok": True}, None)) as cli:
+            scan = self._scan(self._agents(), self._workers(worker), failed_show=lambda _: detail)
+            candidates = scan["auto_failed_worker_handoffs"]
+            cli.assert_not_called()
+            handed_off, escalated = auto_patrol_rescue._execute_failed_worker_handoffs(candidates, {}, self.cfg)
+            self.assertEqual(escalated, [])
+            self.assertEqual(handed_off[0]["bot"], "Alpha")
+            args = cli.call_args.args[0]
+            self.assertEqual(args[:6], ["orchestration", "send", "--to", "bot:bot-1", "--type", "handoff"])
+            self.assertNotIn("--chat", args)
+            self.assertEqual(auto_patrol_rescue._execute_failed_worker_handoffs(candidates, {}, self.cfg), ([], []))
+            cli.assert_called_once()
+            repeated = self._scan(self._agents(), self._workers(worker), failed_show=lambda _: detail)
+            self.assertEqual(repeated["auto_failed_worker_handoffs"], [])
+            self.assertEqual(repeated["needs_owner_items"], [])
+            retry = {**worker, "dispatchId": "ctx_retry"}
+            retry_detail = {"result": {"dispatch": {"completedAt": finished, "retryOfDispatchId": "ctx_first"}}}
+            retried = self._scan(self._agents(), self._workers(retry), failed_show=lambda _: retry_detail)
+            self.assertEqual(retried["needs_owner_items"][0]["category"], "worker_failed_recovery_failed")
+            self.assertEqual(retried["auto_failed_worker_handoffs"], [])
+
+    def test_handoff_send_error_routes_to_router_once_without_owner_item(self):
+        worker = {"dispatchId": "ctx_failed", "state": "failed", "workspace": "folder:alpha"}
+        detail = {"result": {"dispatch": {"completedAt": self.NOW_MS - 1_000}}}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            auto_patrol_rescue, "FAILED_WORKER_HANDOFF_DIR", Path(tmp)
+        ), mock.patch.object(
+            auto_patrol_rescue, "_failed_worker_owners", return_value={"folder:alpha": {"id": "bot-1", "name": "Alpha"}}
+        ), mock.patch.object(auto_patrol_rescue, "_worker_orca_json", return_value=({"ok": False}, None)) as cli:
+            scan = self._scan(self._agents(), self._workers(worker), failed_show=lambda _: detail)
+            sent, escalated = auto_patrol_rescue._execute_failed_worker_handoffs(scan["auto_failed_worker_handoffs"], {}, self.cfg)
+            self.assertEqual(sent, [])
+            self.assertEqual(escalated[0]["category"], "worker_failed_handoff_failed")
+            again = self._scan(self._agents(), self._workers(worker), failed_show=lambda _: detail)
+            self.assertEqual(again["auto_failed_worker_handoffs"], [])
+            self.assertEqual(again["needs_owner_items"][0]["category"], "worker_failed_handoff_failed")
+            cli.assert_called_once()
+
+            mixed = {"needs_owner_items": [
+                *again["needs_owner_items"],
+                {"category": "worker_monitor_error", "reason": "巡查失败"},
+                {"category": "worker_waiting_human", "reason": "等权限弹窗"},
+                {"category": "worker_stalled", "session_id": "worker-session"},
+            ]}
+            auto_patrol_rescue._separate_patrol_alerts(mixed)
+            self.assertEqual([i["category"] for i in mixed["needs_owner_items"]], ["worker_waiting_human"])
+            self.assertEqual(len(mixed["stalled_workers"]), 1)
+            self.assertEqual(len(mixed["internal_faults"]), 2)
+            cli.reset_mock()
+            cli.return_value = ({"ok": True}, None)
+            state = {}
+            self.assertTrue(auto_patrol_rescue._handoff_internal_faults(mixed["internal_faults"], state)["sent"])
+            self.assertEqual(cli.call_args.args[0][:6], ["orchestration", "send", "--to", "bot:Router", "--type", "handoff"])
+            self.assertEqual(auto_patrol_rescue._handoff_internal_faults(mixed["internal_faults"], state)["count"], 0)
+            cli.assert_called_once()
+
+    def test_owner_resolution_uses_exact_win_folder_and_refuses_ambiguous_attribution(self):
+        win_folder = "folder:22c45710-76cd-470d-8c70-5b6a0d6bec9a"
+        cfg = {
+            "analysis_chats": {
+                "Win": {"worktree": win_folder, "bot_id": "win"},
+                "量化大管家": {"worktree": "folder:quant", "bot_id": "quant"},
+            },
+            "analysis_chats_by_vendor": {
+                "Win": {"codex": {"worktree": win_folder}, "agy": {"worktree": "folder:shared"}},
+                "量化大管家": {"agy": {"worktree": "folder:shared"}},
+            },
+        }
+
+        def fake_orca(args):
+            if args[:2] == ["bot", "list"]:
+                return {"ok": True, "result": {"bots": [
+                    {"id": "quant", "name": "量化大管家"}, {"id": "win", "name": "Win"},
+                    {"id": "router", "name": "Router", "folderId": "router"},
+                ]}}, None
+            self.assertEqual(args[:2], ["worktree", "ps"])
+            return {"ok": True, "result": {"worktrees": []}}, None
+
+        with mock.patch.object(auto_patrol_rescue, "_worker_orca_json", side_effect=fake_orca):
+            owners = auto_patrol_rescue._failed_worker_owners(
+                {"folder:shared", "folder:unmapped", "folder:router", win_folder, "folder:quant"}, cfg
+            )
+        self.assertEqual(owners, {
+            win_folder: {"id": "win", "name": "Win"},
+            "folder:quant": {"id": "quant", "name": "量化大管家"},
+            "folder:router": {"id": "router", "name": "Router"},
+        })
+
+    def test_execute_after_precheck_crash_handoffs_to_router_without_needs_you(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fault = root / "patrol-precheck-error.json"
+            fault.write_text(json.dumps({"checked_at": auto_patrol_rescue.utc_now_iso(), "error": "precheck broke"}))
+            stdout = io.StringIO()
+            with (
+                mock.patch("sys.argv", ["auto_patrol_rescue.py", "execute"]),
+                mock.patch.object(auto_patrol_rescue, "PRECHECK_ERROR_PATH", fault),
+                mock.patch.object(auto_patrol_rescue, "FINDINGS_PATH", root / "missing.json"),
+                mock.patch.object(auto_patrol_rescue, "load_state", return_value={}),
+                mock.patch.object(auto_patrol_rescue, "save_state"),
+                mock.patch.object(auto_patrol_rescue, "execute_patrol") as plan,
+                mock.patch.object(auto_patrol_rescue, "_worker_orca_json", return_value=({"ok": True}, None)) as cli,
+                contextlib.redirect_stdout(stdout),
+            ):
+                self.assertEqual(auto_patrol_rescue.main(), 0)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["needs_owner_items"], [])
+            self.assertEqual(result["internal_faults"][0]["category"], "patrol_precheck_error")
+            self.assertTrue(result["internal_handoff"]["sent"])
+            self.assertIn("bot:Router", cli.call_args.args[0])
+            plan.assert_not_called()
 
     def test_waiting_human_alerts_immediately_without_waiting_25_minutes(self):
         agents = self._agents({
@@ -1402,7 +1524,8 @@ class WorkerMonitorTests(unittest.TestCase):
         self.assertEqual(findings["summary"]["worker_waiting_human"], 1)
         self.assertEqual(findings["summary"]["worker_stalled"], 1)
         cats = [i["category"] for i in findings["needs_owner_items"]]
-        self.assertEqual(cats, ["worker_waiting_human", "worker_stalled"])
+        self.assertEqual(cats, ["worker_waiting_human"])
+        self.assertEqual([i["category"] for i in findings["stalled_workers"]], ["worker_stalled"])
         self.assertTrue(findings["has_action"])
         self.assertTrue(findings["should_wake"])
 
@@ -2066,6 +2189,70 @@ class PremiumUpgradePolicyTests(unittest.TestCase):
 
 class DualBaseVendorLockPatrolTests(unittest.TestCase):
     """30m 巡查绝不对 analysis_chats_by_vendor 中的底座锁定主控做跨底座切换（允许同底座升级）。"""
+
+    def test_final_sprint_rechecks_idle_same_vendor_and_restores_one_provider_at_a_time(self):
+        now = datetime(2026, 12, 29, 16, tzinfo=timezone.utc)
+        cfg = {
+            "premium_upgrade_policy": {
+                "mode": "suggest", "final_sprint_checkpoints_hours": [6, 3],
+                "account_tier_overrides": {"gemini-neon": "5x", "gpt-sol": "20x"},
+                "reminder_schedule": {"timezone": "Asia/Shanghai", "quiet_hours_start": "23:00"},
+            },
+            "analysis_chats_by_vendor": {"Win": {"agy": {"session_id": "agy"}, "codex": {"session_id": "gpt"}}},
+            "analysis_chats": {"Other": {"session_id": "legacy"}},
+        }
+        chats = {"chats": [
+            {"session_id": "agy", "bot": "Win", "title": "agy", "agent": "antigravity", "family": "gemini", "model": "gemini-neon", "busy": True},
+            {"session_id": "gpt", "bot": "Win", "title": "gpt", "agent": "codex", "family": "gpt", "model": "gpt-sol"},
+            {"session_id": "legacy", "bot": "Win", "title": "legacy", "agent": "codex", "family": "gpt", "model": "gpt-sol"},
+        ]}
+        reset_times = {"gpt-sol": "2026-12-29T22:00:00Z", "gemini-neon": "2026-12-29T22:20:00Z"}
+        budget = {"sprint_active": True, "sprint_provider": "gpt-sol",
+                  "gpt-sol": {"hours_to_reset": 6, "effective_reset_at": reset_times["gpt-sol"]},
+                  "gemini-neon": {"hours_to_reset": 6, "effective_reset_at": reset_times["gemini-neon"]}}
+        quota = {"routing": {"decision": {"provider": "gpt-sol"}, "dynamic_budget": budget},
+                 "entries": [
+                     {"provider": provider, "window": window, "status": "ok", "remaining_percent": 10,
+                      "plan": "pro"} for provider in reset_times for window in ("weekly", "5h")
+                 ]}
+        first = auto_patrol_rescue.evaluate_premium_upgrade(quota, cfg, chats, {}, now=now)
+        self.assertEqual([(x["session_id"], x["to_preset"], x["final_sprint_checkpoint_hours"])
+                          for x in first["auto_switchable"]], [("gpt", "astra", 6)])
+        self.assertEqual(first["needs_owner_items"], [])
+
+        chats["chats"][0]["busy"] = False
+        chats["chats"][1]["model"] = "gpt-astra"
+        budget["gpt-sol"]["hours_to_reset"] = 2.5
+        budget["gemini-neon"]["hours_to_reset"] = 3
+        last = auto_patrol_rescue.evaluate_premium_upgrade(quota, cfg, chats, {}, now=now + timedelta(hours=3))
+        self.assertEqual([(x["session_id"], x["to_preset"], x["final_sprint_checkpoint_hours"])
+                          for x in last["auto_switchable"]], [("agy", "carbon", 3)])
+        self.assertEqual(last["needs_owner_items"], [])
+
+        for remaining in (2, None):
+            quota["entries"][-1]["remaining_percent"] = remaining
+            gated = auto_patrol_rescue.evaluate_premium_upgrade(quota, cfg, chats, {}, now=now)
+            self.assertEqual(gated["auto_switchable"], [])
+        quota["entries"][-1]["remaining_percent"] = 10
+        cfg["premium_upgrade_policy"]["account_tier_overrides"]["gemini-neon"] = "standard"
+        cfg["premium_upgrade_policy"]["plan_tiers"] = {"standard": {"allow_upgrade": True}}
+        standard = auto_patrol_rescue.evaluate_premium_upgrade(quota, cfg, chats, {}, now=now)
+        self.assertEqual(standard["auto_switchable"], [])
+
+        chats["chats"][0]["model"] = "gemini-carbon"
+        state = {"sprint_switched": {
+            "gpt": {"bot": "Win", "sprint_provider": "gpt-sol", "sprint_reset_at": reset_times["gpt-sol"]},
+            "agy": {"bot": "Win", "sprint_provider": "gemini-neon", "sprint_reset_at": reset_times["gemini-neon"]},
+        }}
+        budget.update(sprint_provider="gemini-neon")
+        budget["gpt-sol"] = {"hours_to_reset": 167, "effective_reset_at": "2027-01-05T22:00:00Z"}
+        budget["gemini-neon"]["hours_to_reset"] = 0.15
+        restored = auto_patrol_rescue.classify_patrol(
+            quota=quota, config=cfg, model_chats=chats, state=state, supervise={}, failed_queues={},
+            now=now + timedelta(hours=6, minutes=10),
+        )
+        self.assertEqual([(x["session_id"], x["to_preset"]) for x in restored["auto_switchable"]
+                          if x.get("restore_sprint")], [("gpt", "sol")])
 
     def test_sprint_and_premium_upgrade_respect_vendor_lock(self):
         cfg = json.loads(
