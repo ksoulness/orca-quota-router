@@ -265,6 +265,29 @@ class ConfigureRouterTests(unittest.TestCase):
         self.assertIn("helium", updated["diy"]["layers"]["execution"]["choices"])
         self.assertEqual(updated["execution_routing"]["prefer_helium_before_reset_hours"], 48.0)
 
+    def test_optional_special_agents_do_not_change_automatic_recommendations(self):
+        import configure_router
+
+        cfg = json.loads((HERE / "config.example.json").read_text(encoding="utf-8"))
+        def plan(agents):
+            return configure_router.build_onboarding_plan(
+                cfg, installed_payload={"result": {"agents": [{"id": a} for a in agents]}},
+                models_payload={"result": {"models": []}}, bots_payload={"result": {"bots": []}},
+            )
+        with mock.patch("shutil.which", return_value=None):
+            baseline = plan(["codex"])
+            result = plan(["codex", "pi", "opencode", "grok"])
+        options = {entry["agent"]: entry for entry in result["optional_special_agents"]}
+        self.assertEqual(set(options), {"pi", "opencode", "grok"})
+        self.assertTrue(all(entry["manual_only"] for entry in options.values()))
+        self.assertTrue(options["pi"]["owner_specified_only"])
+        self.assertTrue(options["opencode"]["owner_specified_only"])
+        self.assertIn("搜索", options["grok"]["description"])
+        self.assertEqual(result["recommended_layer_matrix"], baseline["recommended_layer_matrix"])
+        self.assertEqual(result["apply_example_command"], baseline["apply_example_command"])
+        self.assertEqual(baseline["optional_special_agents"], [])
+        self.assertIn("opencode", configure_router.format_onboarding_plan_text(result))
+
     def test_detect_env_and_onboarding_plan_three_host_scenarios(self):
         import configure_router
 

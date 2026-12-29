@@ -111,3 +111,5 @@ orca plugin restart local.quota-router --json
 | **`standard`** | GPT `plus`/`free` · Gemini `consumer`/`2x`/`1x`/`free`/空（如 Host B 普通档） | `allow_upgrade: false`，两路一律禁升 `Astra 6.3` / `Carbon`（GPT 冲刺只保持 `Sol 6.2`，Gemini 保持 `Neon`） |
 
 - **作息感知双阶段冲刺提醒（`premium_upgrade_policy.reminder_schedule`）**：`mode = "suggest"` 默认在常规重置或已确认精确直接重置前按 **`T-24h`（18~28h）** 与 **`T-12h`（4~18h）** 各提醒 1 次（去重键按阶段独立）；静默作息时段 **`23:00–08:30`（`Asia/Shanghai`）** 不弹 `Needs you` 卡（顺延至 `08:30` 后再评估）；若届时距重置 **`< 4h`** 则直接跳过不再马后炮打扰（精确直接重置冲刺若距重置 `28~48h` 记为 `sprint_early`）。
+
+可选专项底座：`pi` 可用于自定义专项网关链路，`opencode` 可用于第三方 CLI 包装。两者默认仅主人显式指定（`owner_specified_only`），不进入自动主力池；可按需配置 `special_workers` 或使用 `apply-onboarding --add-choice` 显式扩展，并确保不设为自动默认。`onboarding-plan` 的 `optional_special_agents` 展示已探测的扩展底座；Grok 优先用于搜索，写码仅手动。

@@ -689,8 +689,20 @@ def build_onboarding_plan(
         f"--sol-quota-source {env['sol_quota_source'] or 'orca'}",
     ])
 
+    special_descriptions = {
+        "pi": "仅主人显式指定；可通过 special_workers 或 --add-choice 接入专项链路",
+        "opencode": "仅主人显式指定；可通过 special_workers 或 --add-choice 接入第三方 CLI 包装底座",
+        "grok": "搜索类/X 搜索自动优先，写码仅手动；不进入自动写码主力池",
+    }
+    optional_special_agents = [
+        {"agent": agent, "manual_only": True,
+         "owner_specified_only": agent != "grok", "description": description}
+        for agent, description in special_descriptions.items()
+        if agent in env["installed_agents"]
+    ]
     return {
         "schema_version": 4,
+        "optional_special_agents": optional_special_agents,
         "environment": {
             "host_type": env["host_type"],
             "installed_agents": env["installed_agents"],
@@ -729,6 +741,11 @@ def format_onboarding_plan_text(plan: dict[str, Any]) -> str:
         plan.get("confirmation_prompt", ""),
         "",
     ]
+    if plan.get("optional_special_agents"):
+        lines.append("【已安装的可选专项底座】")
+        for special in plan["optional_special_agents"]:
+            lines.append(f"  - {special['agent']}: {special['description']}")
+        lines.append("")
     ask = plan.get("needs_you_ask") or {}
     if ask.get("options"):
         lines.append(f"【Needs you 询问选项】{ask.get('question', '')}")
