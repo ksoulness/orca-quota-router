@@ -19,7 +19,7 @@
 2. [目录结构](#目录结构) — 全仓文件地图
 3. [快速上手（从零安装 6 步）](#快速上手从零安装-6-步) — 克隆 → 建 Router Bot → 同步技能 → 加载插件 → 建巡查 → 接上游监控
 4. [常用 CLI 速查](#常用-cli-速查) — 10 组常用命令
-5. [二维动态额度预算与 Muse 重置信号](#二维动态额度预算与-muse-重置信号) — 动态底线表 + 5 条判定规则 + 30m 收件箱兜底
+5. [二维动态额度预算与 Muse 重置信号](#二维动态额度预算与-muse-重置信号) — 动态底线表 + 12h 倒数自动冲刺与同时重置正常分配 + 5 条判定规则 + 15m 收件箱兜底
 6. [全聊天分级换卷 + precheck 硬化](#全聊天分级换卷--precheck-硬化) — 全服动态枚举、分级换卷、precheck 防假绿、wb2api 积分、原子写盘与快照兜底
 7. [Antigravity Cloud Code 瞬时 503 识别 + 两级轻兜底](#7-antigravity-cloud-code-瞬时-503-识别--通用两级轻兜底supervise_botspy--auto_patrol_rescuepy) — 普通 assistant 消息里的 503 硬错误识别、原地轻试 1 次与 `sol` 兜底
 8. [0-Token 工作者看门狗 + 按需 `@verifier` 盲审 + 省流定档](#0-token-工作者看门狗--按需-verifier-盲审--省流定档v39--win-事项-433-方案-123) — `worker_monitor`（`waitingOnHuman` 立刻告警 + `>=25m` 停滞告警）、`--steer` 急刹车、`--reviewer dsh|lite` 只读盲审、`conserve` 仅新建/换卷降 `medium`、耗 Token 功能默认绝不自动触发铁律

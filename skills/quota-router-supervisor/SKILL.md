@@ -85,8 +85,13 @@ python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <Bot名> --vendor a
 | `12 ~ 24h` | `3.0%` |
 | `<= 12h` | `1.0%` |
 
-- **冲刺底线**：精确时间直接重置（`<= 48h`，`direct_reset_sprint_max_hours`）或临近自然重置（`<= 18h`，`natural_sprint_hours`）时底线降到 `sprint_floor_percent = 1.0%`；无 `reset_at` 时回退静态 `10.0%`。
-- **档位**：`sprint / abundant / normal / conserve / exhausted`；`decide_route(..., reset_signals=None)` 返回 `dynamic_budget` 摘要（两通道各自 `hours_to_reset` / `dynamic_floor` / `budget_tier` / `effective_reset_at` / `sprint_active`）。
+- **冲刺底线**：精确时间直接重置（`<= 48h`，`direct_reset_sprint_max_hours`）、临近自然重置（`<= 18h`，`natural_sprint_hours`），或**常规周重置/已确认直接重置（含 `estimated` 预估截止时间 `reset_at`；无时间/`none` 或 `possible` 传闻不算）倒数 `<= 12h`（`auto_sprint_countdown_hours`）**时底线降到 `sprint_floor_percent = 1.0%`；无 `reset_at` 时回退静态 `10.0%`。
+- **档位**：`sprint / abundant / normal / conserve / exhausted`；`decide_route(..., reset_signals=None)` 返回 `dynamic_budget` 摘要（两通道各自 `hours_to_reset` / `dynamic_floor` / `budget_tier` / `effective_reset_at` / `sprint_active` / `countdown_auto_sprint` 以及全局 `simultaneous_reset`）。
+- **单边倒数 `<= 12h` 自动冲刺与双边同时重置正常分配**：单边进入 `0 < hours_to_reset <= 12.0h`（`exact` 或已确认 `estimated` 截止 `reset_at`，周余 `> 1%`、`5h > 2%`）自动锁定该通道冲刺（`sol_countdown_auto_sprint` / `neon_countdown_auto_sprint`）；**`20x` 档无需再等 `Needs you` 审批**，由 15m 巡查自动原地同底座升配（`🧭gpt主控` → `Astra 6.3`、`💎agy主控` → `Carbon`，重置落地后自动回落 `Sol`/`Neon`）；**`standard`（`$20+$20`）档严禁升 Astra/Carbon**。当双边同时进入 `<= 12h` 倒数或两路活跃冲刺重置时间相差 `<= 6.0h`（`simultaneous_reset_gap_hours`）时，标记 **`simultaneous_reset = true` / `sprint_provider = "both"`**，双边底线均降 `1.0%`，路由与 `dispatch_branch.py --task-kind` **恢复正常双边分配**（绝不锁单边；`20x` 两边各自同底座升 Carbon + Astra，严禁跨底座互切）。
+  - **冲刺收尾与批量排产铁律**：
+    1. **收尾预留线（Tail-Reserve）**：重置前最后 15–20 分钟或余量仅够验收时，停开新重型 Worker，只收口在途验收与交付，禁止跨期盲目重试。
+    2. **首件校准与读数不变≠免费**：冲刺期批量排多包活前，先用 1 个真实任务校准耗量/耗时，按 `min(余量可做件数, 剩余时间可做件数)` 排下一批；接口缓存致读数未降时，绝不误判零成本狂开并发。
+    3. **多限额短板原则**：周余量、5h 窗口、距重置剩余时间三者取最紧短板（不同通道百分比绝不相加），返修增多时主动收紧下一批并发。
 - **精确时间直接重置冲刺**：Codex/GPT 重置 → 自动优先切 `Sol` 冲刺（`reason = sol_direct_reset_sprint`）；Gemini 重置 → 锁定 `Neon` 冲刺（`neon_direct_reset_sprint`）；超过 `48h` 只提前预期重置时间，待进入 48h 窗自动转冲刺；冲刺结束/已重置后回落常规优先级（Neon → GPT Pro Sol）。
 - **第二层顶配升档三档矩阵（`config.json -> premium_upgrade_policy.plan_tiers`）**：常规期第二层走 `Neon`/`Sol` 保续航；由 `infer_plan_tier()` 按套餐三档自适应（支持 `account_tier_overrides` 显式覆盖），重置后自动回落常规主力（`auto_restore_after_reset: true`）。默认 `mode = "suggest"` 启用**作息感知双阶段提前提醒（`reminder_schedule`）**：在常规重置或已确认精确直接重置前按 **`T-24h`（18~28h）** 与 **`T-12h`（4~18h）** 各推 1 次合并 `Needs you`（`premium_upgrade_suggestion`，两阶段去重键独立）；**`23:00–08:30`（Asia/Shanghai）静默作息时段不弹卡**（顺延至醒来后评估），距重置 **`< 4h` 直接跳过不马后炮打扰**；`mode = "auto"` 自动升配并透传 `owner_approved: true`：
   | 档位 | 适用套餐 | 门槛与行为 |

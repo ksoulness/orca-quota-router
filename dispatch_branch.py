@@ -197,13 +197,16 @@ def _active_direct_reset_sprint(snapshot: dict[str, Any] | None) -> tuple[bool, 
     dyn = routing.get("dynamic_budget") if isinstance(routing.get("dynamic_budget"), dict) else {}
     d_reason = str(decision.get("reason") or "").strip()
     sprint_active = bool(dyn.get("sprint_active") or decision.get("sprint_active"))
-    sprint_provider = dyn.get("sprint_provider") or decision.get("sprint_provider")
-    if d_reason == "sol_direct_reset_sprint":
+    sprint_provider = str(dyn.get("sprint_provider") or decision.get("sprint_provider") or "").strip().lower()
+    simultaneous = bool(dyn.get("simultaneous_reset") or decision.get("simultaneous_reset") or sprint_provider == "both")
+    if simultaneous:
+        return False, "both", "simultaneous_reset_normal_balance"
+    if d_reason in ("sol_direct_reset_sprint", "sol_countdown_auto_sprint"):
         return True, "gpt-sol", d_reason
-    if d_reason == "neon_direct_reset_sprint":
+    if d_reason in ("neon_direct_reset_sprint", "neon_countdown_auto_sprint"):
         return True, "gemini-neon", d_reason
-    if sprint_active and str(sprint_provider or "").strip().lower() in ("gpt-sol", "gemini-neon"):
-        return True, str(sprint_provider).strip().lower(), d_reason or f"{sprint_provider}_sprint"
+    if sprint_active and sprint_provider in ("gpt-sol", "gemini-neon"):
+        return True, sprint_provider, d_reason or f"{sprint_provider}_sprint"
     return False, None, d_reason
 
 

@@ -576,6 +576,14 @@ def evaluate_premium_upgrade(
     dynamic_budget = routing.get("dynamic_budget") or {}
     sprint_active = bool(dynamic_budget.get("sprint_active") or decision.get("sprint_active"))
     sprint_provider = dynamic_budget.get("sprint_provider") or decision.get("sprint_provider")
+    simultaneous_reset = bool(
+        dynamic_budget.get("simultaneous_reset")
+        or decision.get("simultaneous_reset")
+        or str(sprint_provider or "").strip().lower() == "both"
+    )
+    db_cfg = config.get("dynamic_budget") if isinstance(config.get("dynamic_budget"), dict) else {}
+    auto_sprint_countdown_hours = float(db_cfg.get("auto_sprint_countdown_hours", 12.0))
+    sprint_floor = float(db_cfg.get("sprint_floor_percent", 1.0))
 
     entries = quota.get("entries") or []
     rp = config.get("routing_policy") or {}
@@ -686,8 +694,17 @@ def evaluate_premium_upgrade(
     gpt_plan = str((gpt_weekly or {}).get("plan") or (gpt_5h or {}).get("plan") or "").strip().lower()
     gpt_plan_allowed = (not allowed_gpt_plans) or (bool(gpt_plan) and gpt_plan in allowed_gpt_plans) or (gpt_tier == "5x" and bool(gpt_tcfg.get("allow_upgrade")))
 
-    gpt_sprint_hit = sprint_active and sprint_provider == "gpt-sol"
+    gpt_sprint_hit = sprint_active and sprint_provider in ("gpt-sol", "both")
     gpt_sprint_allowed = gpt_sprint_hit and bool(gpt_tcfg.get("allow_direct_reset_sprint", False))
+    gpt_countdown_hit = bool(
+        (
+            bool(gpt_dyn.get("countdown_auto_sprint"))
+            or (gpt_hours is not None and 0.0 < gpt_hours <= auto_sprint_countdown_hours)
+        )
+        and gpt_weekly_rem is not None
+        and gpt_weekly_rem > sprint_floor
+        and (gpt_5h_rem is None or gpt_5h_rem > h5_min)
+    )
     gpt_window_hit = (
         gpt_hours is not None
         and gpt_hours <= gpt_before_hours
@@ -698,7 +715,7 @@ def evaluate_premium_upgrade(
     if (
         bool(gpt_tcfg.get("allow_upgrade", False))
         and gpt_plan_allowed
-        and (gpt_sprint_allowed or gpt_window_hit)
+        and (gpt_sprint_allowed or gpt_countdown_hit or gpt_window_hit)
         and gpt_target
     ):
         eligible_gpt = [
@@ -710,7 +727,12 @@ def evaluate_premium_upgrade(
         ]
         selective_note = "（5x 档：按时间与重活选择性切用，不要全量常驻）" if gpt_scope == "selective_by_time" else ""
         if eligible_gpt:
-            if mode == "auto":
+            if mode == "auto" or gpt_countdown_hit:
+                trigger_text = (
+                    f"倒数 {gpt_hours:.1f}h <= {auto_sprint_countdown_hours:g}h 自动冲刺"
+                    if (gpt_countdown_hit and gpt_hours is not None)
+                    else ("直接重置冲刺" if gpt_sprint_allowed else f"距重置 {gpt_hours:.1f}h 周余 {gpt_weekly_rem:.1f}%")
+                )
                 for b, sid, chat in eligible_gpt:
                     auto_switchable.append({
                         "bot": b,
@@ -722,14 +744,16 @@ def evaluate_premium_upgrade(
                         "sprint": True,
                         "premium_upgrade": True,
                         "owner_approved": True,
+                        "countdown_auto_sprint": bool(gpt_countdown_hit),
                         "plan_tier": gpt_tier,
                         "scope": gpt_scope,
                         "sprint_provider": "gpt-sol",
                         "sprint_event_id": dynamic_budget.get("sprint_event_id"),
                         "from_family": chat.get("family"),
                         "reason": (
-                            f"顶配升档[{gpt_tier}/{gpt_scope}]（mode=auto）：GPT {'直接重置冲刺' if gpt_sprint_allowed else f'距重置 {gpt_hours:.1f}h 周余 {gpt_weekly_rem:.1f}%'}，"
-                            f"空闲 0.🧭主控自动升配至 {gpt_target}{selective_note}（重置后自动回落常规主力）"
+                            f"顶配升档[{gpt_tier}/{gpt_scope}]"
+                            f"{'（倒数自动全切）' if gpt_countdown_hit else '（mode=auto）'}：GPT {trigger_text}，"
+                            f"空闲主控自动升配至 {gpt_target}{selective_note}（重置后自动回落 Sol）"
                         ),
                     })
             else:
@@ -770,8 +794,8 @@ def evaluate_premium_upgrade(
                     notified[dedup_key] = {"at": ref_iso, "provider": "gpt-sol", "upgrade_model": gpt_target, "plan_tier": gpt_tier, "scope": gpt_scope, "count": len(eligible_gpt), **({"stage": stage} if stage else {})}
                     notified_keys.append(dedup_key)
 
-    # ---- Gemini 侧：非 GPT 冲刺期，且按 infer_plan_tier("gemini-neon") 匹配 plan_tiers ----
-    if not gpt_sprint_hit:
+    # ---- Gemini 侧：非单边 GPT 冲刺期（或双边 simultaneous_reset），按 infer_plan_tier("gemini-neon") 匹配 plan_tiers ----
+    if (not gpt_sprint_hit) or simultaneous_reset:
         neon_weekly = next(
             (e for e in entries if e.get("provider") == "gemini-neon" and e.get("window") == "weekly"),
             None,
@@ -804,27 +828,46 @@ def evaluate_premium_upgrade(
         gem_min_weekly = float(gem_tcfg.get("min_weekly_percent", policy.get("gemini_before_reset_min_weekly_percent", 40.0)))
         gem_min_5h = float(gem_tcfg.get("min_5h_percent", policy.get("gemini_before_reset_min_5h_percent", 20.0)))
         gem_target = str(policy.get("gemini_upgrade_model") or "carbon").strip().lower()
+        gem_countdown_hit = bool(
+            (
+                bool(neon_dyn.get("countdown_auto_sprint"))
+                or (neon_hours is not None and 0.0 < neon_hours <= auto_sprint_countdown_hours)
+            )
+            and neon_weekly_rem is not None
+            and neon_weekly_rem > sprint_floor
+            and (neon_5h_rem is None or neon_5h_rem > h5_min)
+        )
         gem_hit = (
             bool(gem_tcfg.get("allow_upgrade", False))
-            and neon_hours is not None
-            and neon_hours <= gem_before_hours
-            and neon_weekly_rem is not None
-            and neon_weekly_rem >= gem_min_weekly
-            and neon_5h_rem is not None
-            and neon_5h_rem >= gem_min_5h
+            and (
+                gem_countdown_hit
+                or (
+                    neon_hours is not None
+                    and neon_hours <= gem_before_hours
+                    and neon_weekly_rem is not None
+                    and neon_weekly_rem >= gem_min_weekly
+                    and neon_5h_rem is not None
+                    and neon_5h_rem >= gem_min_5h
+                )
+            )
         )
         if gem_hit and gem_target:
             eligible_gem = [
                 (b, sid, chat)
                 for b, sid, chat, locked_vendor in analysis_entries
                 if preset_allowed_for_vendor(gem_target, locked_vendor)
-                and "neon" in (str(chat.get("model") or "").lower() + " " + str(chat.get("model_short") or "").lower())
+                and (
+                    locked_vendor == "agy"
+                    or "neon" in (str(chat.get("model") or "").lower() + " " + str(chat.get("model_short") or "").lower())
+                )
                 and gem_target not in str(chat.get("model") or "").lower()
                 and gem_target not in str(chat.get("model_short") or "").lower()
             ]
             selective_note = "（5x 档：按时间与重活选择性切用，不要全量常驻）" if gem_scope == "selective_by_time" else ""
             if eligible_gem:
-                if mode == "auto":
+                if mode == "auto" or gem_countdown_hit:
+                    h5_desc = f"5h {neon_5h_rem:.1f}%" if neon_5h_rem is not None else "5h 未知"
+                    hrs_desc = f"距重置 {neon_hours:.1f}h" if neon_hours is not None else "倒数冲刺"
                     for b, sid, chat in eligible_gem:
                         auto_switchable.append({
                             "bot": b,
@@ -836,18 +879,20 @@ def evaluate_premium_upgrade(
                             "sprint": True,
                             "premium_upgrade": True,
                             "owner_approved": True,
+                            "countdown_auto_sprint": bool(gem_countdown_hit),
                             "plan_tier": gem_tier,
                             "scope": gem_scope,
                             "sprint_provider": "gemini-neon",
                             "sprint_event_id": dynamic_budget.get("sprint_event_id"),
                             "from_family": chat.get("family"),
                             "reason": (
-                                f"顶配升档[{gem_tier}/{gem_scope}]（mode=auto）：Gemini 距重置 {neon_hours:.1f}h、周余 {neon_weekly_rem:.1f}%、5h {neon_5h_rem:.1f}%，"
-                                f"空闲 0.🧭主控自动升配至 {gem_target}{selective_note}（重置后自动回落常规主力）"
+                                f"顶配升档[{gem_tier}/{gem_scope}]"
+                                f"{'（倒数自动全切）' if gem_countdown_hit else '（mode=auto）'}：Gemini {hrs_desc}、周余 {neon_weekly_rem:.1f}%、{h5_desc}，"
+                                f"空闲主控自动升配至 {gem_target}{selective_note}（重置后自动回落 Neon）"
                             ),
                         })
                 else:
-                    gem_sprint_hit = sprint_active and sprint_provider == "gemini-neon"
+                    gem_sprint_hit = sprint_active and sprint_provider in ("gemini-neon", "both")
                     allow_notify, stage = _gate_suggest_reminder("gemini-neon", neon_hours, gem_sprint_hit)
                     dedup_key = f"gemini-neon:{neon_reset_at}:{gem_target}:{stage}" if stage else f"gemini-neon:{neon_reset_at}:{gem_target}"
                     if allow_notify and dedup_key not in notified:
@@ -1324,10 +1369,9 @@ def classify_patrol(
                 ),
             })
             seen_sids.add(sid)
-    elif sprint_switched and target_preset and target_preset != sprint_preset:
+    elif sprint_switched and target_preset and target_preset != sprint_preset and str(sprint_provider or "").strip().lower() != "both":
         auto_restore = bool((config.get("premium_upgrade_policy") or {}).get("auto_restore_after_reset", True))
         if auto_restore:
-            want_family = PRESET_FAMILY.get(target_preset)
             for sid, info in list(sprint_switched.items()):
                 # 老大手动拍板的冲刺（无精确信号）：窗口内不自动回落，到点后才回落
                 _until = info.get("manual_sprint_until") if isinstance(info, dict) else None
@@ -1341,13 +1385,19 @@ def classify_patrol(
                 if chat is None or is_manual_claude_chat(chat):
                     continue
                 locked_vendor = vendor_locked_map.get(sid, (None, None))[1]
-                if locked_vendor and not preset_allowed_for_vendor(target_preset, locked_vendor):
+                restore_preset = (
+                    ("neon" if locked_vendor == "agy" else "sol")
+                    if locked_vendor in ("agy", "codex")
+                    else target_preset
+                )
+                want_family = PRESET_FAMILY.get(restore_preset)
+                if locked_vendor and not preset_allowed_for_vendor(restore_preset, locked_vendor):
                     continue
                 cur_model_text = (str(chat.get("model") or "") + " " + str(chat.get("model_short") or "")).lower()
                 is_on_target_model = (
                     bool(want_family)
                     and chat.get("family") == want_family
-                    and target_preset in cur_model_text
+                    and restore_preset in cur_model_text
                 )
                 if is_on_target_model:
                     sprint_switched.pop(sid, None)  # 已在常规主力模型上（非 Astra/Carbon 顶配），清空标记
@@ -1359,11 +1409,11 @@ def classify_patrol(
                     "session_id": sid,
                     "title": chat.get("title") or "",
                     "from_model": chat.get("model_short") or chat.get("model") or "",
-                    "to_preset": target_preset,
+                    "to_preset": restore_preset,
                     "busy": False,
                     "restore_sprint": True,
                     "from_family": chat.get("family"),
-                    "reason": f"冲刺/顶配窗口结束（重置已落地），常规主力已转为 {target_preset}，原地切回常规主力",
+                    "reason": f"冲刺/顶配窗口结束（重置已落地），原地回落常规主力 {restore_preset}",
                 })
                 seen_sids.add(sid)
 

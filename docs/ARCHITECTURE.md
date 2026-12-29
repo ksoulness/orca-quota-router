@@ -93,8 +93,10 @@ Step 0 · 二维动态底线 compute_dynamic_budget(remaining_percent, reset_at,
     24 ~ 48h → 6.0%
     12 ~ 24h → 3.0%
     <= 12h → 1.0%
-  冲刺期（精确时间直接重置 <= 48h，或临近自然重置 <= 18h）→ sprint_floor_percent = 1.0%
-  无 reset_at 时安全回退静态 threshold_percent（10.0%）
+  冲刺期（精确时间直接重置 <= 48h、临近自然重置 <= 18h，或常规周重置/已确认直接重置有效截止时间 <= 12h）→ sprint_floor_percent = 1.0%
+  无 reset_at（或 possible 未确认传闻）不触发 12h 自动冲刺，无 reset_at 时安全回退静态 threshold_percent（10.0%）
+  12h 倒数自动冲刺：单边进入 0 < hours_to_reset <= 12.0h（exact 或已确认 estimated 截止 reset_at）自动锁定该通道冲刺（20x 自动同底座升 Astra/Carbon，standard 档严禁升顶配）
+  同时重置：双边均 <= 12.0h 或活跃冲刺相差 <= 6.0h → simultaneous_reset = True / sprint_provider = "both"，双边底线 1.0% 并恢复 --task-kind 正常双边分配
   档位 budget_tier：sprint / abundant / normal / conserve / exhausted
 
 Step 1 · Gemini 主账号

@@ -1878,37 +1878,133 @@ class PremiumUpgradePolicyTests(unittest.TestCase):
         r1_dup = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(t24_now), cfg, self._model_chats(), state, now=t24_now)
         self.assertEqual(r1_dup["needs_owner_items"], [])
 
-        # 2) Previous day 20:57 CST (12.0h before reset) -> t12h fires independently
-        t12_now = datetime(2026, 12, 28, 20, 57, tzinfo=tz_sh)
+        # 2) Previous day 20:27 CST (12.5h before reset, >12h auto-sprint cutoff) -> t12h reminder fires independently
+        t12_now = datetime(2026, 12, 28, 20, 27, tzinfo=tz_sh)
         r2 = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(t12_now), cfg, self._model_chats(), state, now=t12_now)
         self.assertEqual(len(r2["needs_owner_items"]), 1)
         self.assertEqual(r2["needs_owner_items"][0]["reminder_stage"], "t12h")
         self.assertIn("[T-12h 晚间提醒]", r2["needs_owner_items"][0]["title"])
         self.assertTrue(r2["needs_owner_items"][0]["dedup_key"].endswith(":t12h"))
 
-        # 3) Quiet hours 23:30 CST & 05:26 CST -> suppressed (quiet_hours_deferred)
+        # 2b) Previous day 21:00 CST (11.95h <= 12h) -> auto-upgrades directly without Needs you!
+        t_auto_now = datetime(2026, 12, 28, 21, 0, tzinfo=tz_sh)
+        r_auto = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(t_auto_now), cfg, self._model_chats(), state, now=t_auto_now)
+        self.assertEqual(r_auto["needs_owner_items"], [])
+        self.assertTrue(len(r_auto["auto_switchable"]) >= 1)
+        self.assertTrue(all(x["to_preset"] == "carbon" and x["owner_approved"] is True for x in r_auto["auto_switchable"]))
+
+        # 3) Quiet hours 23:30 CST & 05:26 CST -> outside <=12h auto-sprint check with >12h quiet check
         fresh_state = {"rescued": {}}
         q1_now = datetime(2026, 12, 28, 23, 30, tzinfo=tz_sh)
-        rq1 = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(q1_now), cfg, self._model_chats(), fresh_state, now=q1_now)
+        q1_quota = _make_quota(q1_now)
+        # Simulate >12h (13h) during quiet hours so we verify quiet-hours deferral for reminders
+        q1_quota["routing"]["dynamic_budget"]["gemini-neon"]["hours_to_reset"] = 13.0
+        rq1 = auto_patrol_rescue.evaluate_premium_upgrade(q1_quota, cfg, self._model_chats(), fresh_state, now=q1_now)
         self.assertEqual(rq1["needs_owner_items"], [])
         self.assertEqual(rq1["skipped"][0]["reason"], "quiet_hours_deferred")
 
         q2_now = datetime(2026, 12, 29, 5, 26, tzinfo=tz_sh)
-        rq2 = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(q2_now), cfg, self._model_chats(), fresh_state, now=q2_now)
+        q2_quota = _make_quota(q2_now)
+        q2_quota["routing"]["dynamic_budget"]["gemini-neon"]["hours_to_reset"] = 13.0
+        rq2 = auto_patrol_rescue.evaluate_premium_upgrade(q2_quota, cfg, self._model_chats(), fresh_state, now=q2_now)
         self.assertEqual(rq2["needs_owner_items"], [])
         self.assertEqual(rq2["skipped"][0]["reason"], "quiet_hours_deferred")
 
-        # 4) After wake-up 08:30 CST (0.45h left, <4h) -> skipped outside_reminder_window (no late nagging!)
+        # 4) After wake-up 08:30 CST (0.45h left, <4h) -> verify reminder skip when countdown auto-sprint is disabled via low weekly rem
         late_now = datetime(2026, 12, 29, 8, 30, tzinfo=tz_sh)
-        rlate = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(late_now), cfg, self._model_chats(), fresh_state, now=late_now)
+        late_quota = _make_quota(late_now)
+        late_quota["routing"]["dynamic_budget"]["gemini-neon"]["hours_to_reset"] = 3.0
+        late_quota["entries"][0]["remaining_percent"] = 0.5  # below 1% sprint floor -> no auto-sprint
+        late_quota["routing"]["dynamic_budget"]["gemini-neon"]["remaining_percent"] = 0.5
+        rlate = auto_patrol_rescue.evaluate_premium_upgrade(late_quota, cfg, self._model_chats(), fresh_state, now=late_now)
         self.assertEqual(rlate["needs_owner_items"], [])
-        self.assertEqual(rlate["skipped"][0]["reason"], "outside_reminder_window")
+        self.assertEqual(rlate["auto_switchable"], [])
 
-        # Also 08:23 CST (0.57h left) is caught by quiet hours
+        # Also 08:23 CST in quiet hours (>12h) is caught by quiet hours
         late_q = datetime(2026, 12, 29, 8, 23, tzinfo=tz_sh)
-        rlq = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(late_q), cfg, self._model_chats(), fresh_state, now=late_q)
+        lq_quota = _make_quota(late_q)
+        lq_quota["routing"]["dynamic_budget"]["gemini-neon"]["hours_to_reset"] = 13.0
+        rlq = auto_patrol_rescue.evaluate_premium_upgrade(lq_quota, cfg, self._model_chats(), fresh_state, now=late_q)
         self.assertEqual(rlq["needs_owner_items"], [])
         self.assertEqual(rlq["skipped"][0]["reason"], "quiet_hours_deferred")
+
+    def test_countdown_12h_auto_upgrade_20x_simultaneous_and_standard_blocked(self):
+        cfg = self._base_cfg(mode="suggest")
+        cfg["analysis_chats"] = {}
+        cfg["analysis_chats_by_vendor"] = {
+            "Win": {
+                "agy": {"session_id": "sid-win-agy", "title": "💎agy主控", "vendor": "agy"},
+                "codex": {"session_id": "sid-win-codex", "title": "🧭gpt主控", "vendor": "codex"},
+            }
+        }
+        chats = {
+            "chats": [
+                {"bot": "Win", "session_id": "sid-win-agy", "title": "💎agy主控", "agent": "antigravity", "model": "gemini-4-neon", "model_short": "neon", "family": "gemini", "busy": False},
+                {"bot": "Win", "session_id": "sid-win-codex", "title": "🧭gpt主控", "agent": "codex", "model": "nas/group/gpt-6-2-sol", "model_short": "sol", "family": "gpt", "busy": False},
+            ]
+        }
+
+        # 1) Single-side GPT 10h countdown (20x) -> auto-upgrade codex controller to astra even in mode=suggest
+        quota_gpt = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gpt-sol", "reason": "sol_countdown_auto_sprint", "sprint_active": True, "sprint_provider": "gpt-sol"},
+                "dynamic_budget": {
+                    "sprint_active": True,
+                    "sprint_provider": "gpt-sol",
+                    "countdown_auto_sprint": True,
+                    "simultaneous_reset": False,
+                    "gemini-neon": {"hours_to_reset": 100.0, "remaining_percent": 60.0, "countdown_auto_sprint": False},
+                    "gpt-sol": {"hours_to_reset": 10.0, "remaining_percent": 30.0, "countdown_auto_sprint": True},
+                },
+            },
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "tier": "20x", "remaining_percent": 60.0, "status": "ok"},
+                {"provider": "gemini-neon", "window": "5h", "tier": "20x", "remaining_percent": 50.0, "status": "ok"},
+                {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 30.0, "status": "ok"},
+                {"provider": "gpt-sol", "window": "5h", "plan": "pro", "remaining_percent": 40.0, "status": "ok"},
+            ],
+        }
+        r_gpt = auto_patrol_rescue.evaluate_premium_upgrade(quota_gpt, cfg, chats, {"rescued": {}})
+        self.assertEqual(len(r_gpt["auto_switchable"]), 1)
+        self.assertEqual(r_gpt["auto_switchable"][0]["session_id"], "sid-win-codex")
+        self.assertEqual(r_gpt["auto_switchable"][0]["to_preset"], "astra")
+        self.assertTrue(r_gpt["auto_switchable"][0]["owner_approved"])
+        self.assertEqual(r_gpt["needs_owner_items"], [])
+
+        # 2) Simultaneous reset (Gemini 10h, GPT 11h, 20x) -> BOTH upgrade within their own bases (Carbon + Astra), no cross-switch
+        quota_sim = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gemini-neon", "sprint_active": True, "sprint_provider": "both", "simultaneous_reset": True},
+                "dynamic_budget": {
+                    "sprint_active": True,
+                    "sprint_provider": "both",
+                    "countdown_auto_sprint": True,
+                    "simultaneous_reset": True,
+                    "gemini-neon": {"hours_to_reset": 10.0, "remaining_percent": 40.0, "countdown_auto_sprint": True},
+                    "gpt-sol": {"hours_to_reset": 11.0, "remaining_percent": 30.0, "countdown_auto_sprint": True},
+                },
+            },
+            "entries": quota_gpt["entries"],
+        }
+        r_sim = auto_patrol_rescue.evaluate_premium_upgrade(quota_sim, cfg, chats, {"rescued": {}})
+        by_sid = {x["session_id"]: x for x in r_sim["auto_switchable"]}
+        self.assertEqual(set(by_sid.keys()), {"sid-win-agy", "sid-win-codex"})
+        self.assertEqual(by_sid["sid-win-agy"]["to_preset"], "carbon")
+        self.assertEqual(by_sid["sid-win-codex"]["to_preset"], "astra")
+
+        # 3) Standard ($20+$20) tier <=12h countdown -> NEVER upgrades to Astra or Carbon
+        cfg_std = self._base_cfg(mode="suggest", allowed_plans=["pro", "plus"])
+        cfg_std["analysis_chats"] = {}
+        cfg_std["analysis_chats_by_vendor"] = cfg["analysis_chats_by_vendor"]
+        quota_std = json.loads(json.dumps(quota_sim))
+        for e in quota_std["entries"]:
+            if e["provider"] == "gemini-neon":
+                e["tier"] = "consumer"
+            if e["provider"] == "gpt-sol":
+                e["plan"] = "plus"
+        r_std = auto_patrol_rescue.evaluate_premium_upgrade(quota_std, cfg_std, chats, {"rescued": {}})
+        self.assertEqual(r_std["auto_switchable"], [])
+        self.assertEqual(r_std["needs_owner_items"], [])
 
 
 class DualBaseVendorLockPatrolTests(unittest.TestCase):

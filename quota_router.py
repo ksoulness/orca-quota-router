@@ -1056,6 +1056,53 @@ def _sprint_signals(reset_signals: Any, now: str, config: dict[str, Any]) -> lis
     return out
 
 
+def _confirmed_estimated_deadline_signals(
+    reset_signals: Any, now: str, config: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """已确认直接重置（direct_reset + confirmed_scheduled）但仅有预估截止时间（estimated + reset_at）的信号。
+
+    仅当存在有效未来 ``reset_at`` 时返回；``possible`` 或无 ``reset_at``（``none``）绝不参与 12h 自动冲刺。
+    """
+    db = config.get("dynamic_budget") or {}
+    countdown_hours = float(db.get("auto_sprint_countdown_hours", 12.0))
+    now_epoch = _iso_to_epoch(now) or 0.0
+    out: list[dict[str, Any]] = []
+    for sig in iter_signals(reset_signals):
+        if str(sig.get("status") or "active") in ("closed", "ignored", "expired"):
+            continue
+        cls = classify_reset_signal(sig, now=now)
+        if cls.get("kind") != "direct_reset" or cls.get("certainty") != "confirmed_scheduled":
+            continue
+        if cls.get("time_precision") != "estimated":
+            continue
+        reset_at = _norm_iso(cls.get("reset_at") or sig.get("reset_at"))
+        reset_epoch = _iso_to_epoch(reset_at) if reset_at else None
+        if reset_epoch is None or reset_epoch <= now_epoch:
+            continue
+        hours = (reset_epoch - now_epoch) / 3600.0
+        synthetic_cls = {
+            **cls,
+            "action": "sprint",
+            "sprint_provider": cls.get("provider"),
+            "reset_at": reset_at,
+            "effective_reset_at": reset_at,
+            "time_precision": "estimated",
+        }
+        out.append(
+            {
+                "event_id": cls.get("event_id") or sig.get("event_id"),
+                "provider": cls.get("provider"),
+                "reset_at": reset_at,
+                "hours_to_reset": round(hours, 2),
+                "in_countdown": 0.0 < hours <= countdown_hours,
+                "time_precision": "estimated",
+                "classification": synthetic_cls,
+            }
+        )
+    out.sort(key=lambda row: row["hours_to_reset"])
+    return out
+
+
 def decide_route(
     entries: list[dict[str, Any]],
     config: dict[str, Any],
@@ -1066,6 +1113,10 @@ def decide_route(
 
     - ``reset_signals`` 默认 None，自动兼容所有旧调用和旧单测。
     - 存在有效 ``action == sprint`` 信号且在 ``direct_reset_sprint_max_hours`` 内时优先冲刺该通道；
+    - 常规周重置或已确认直接重置（exact 或带有效截止时间 ``reset_at`` 的 estimated）进入
+      ``0 < hours_to_reset <= auto_sprint_countdown_hours``（默认 12h）时自动激活冲刺；
+    - 双边同时进入 <=12h 倒数或活跃冲刺重置时间相差 <= ``simultaneous_reset_gap_hours``（默认 6h）时
+      标记 ``simultaneous_reset = True`` / ``sprint_provider = "both"``，双边底线降至冲刺底线并恢复正常分配；
     - 否则走常规优先级（Neon -> GPT Pro Sol），每通道可用性判定使用各自 ``dynamic_floor``。
     """
     now = now or utc_now_iso()
@@ -1075,6 +1126,8 @@ def decide_route(
     short_window_min = float(policy_cfg.get("short_window_min_remaining_percent", 2.0))
     db_cfg = config.get("dynamic_budget") or {}
     sprint_floor = float(db_cfg.get("sprint_floor_percent", 1.0))
+    auto_sprint_countdown_hours = float(db_cfg.get("auto_sprint_countdown_hours", 12.0))
+    simultaneous_reset_gap_hours = float(db_cfg.get("simultaneous_reset_gap_hours", 6.0))
     neon_cfg = config.get("neon", {})
     neon_provider = neon_cfg.get("provider", "gemini-neon")
     sol_cfg = config.get("sol", {})
@@ -1087,8 +1140,21 @@ def decide_route(
     steps: list[dict[str, Any]] = []
 
     sprints = _sprint_signals(reset_signals, now, config)
+    est_deadlines = _confirmed_estimated_deadline_signals(reset_signals, now, config)
     neon_sprint = next((s for s in sprints if s["provider"] == neon_provider), None)
     sol_sprint = next((s for s in sprints if s["provider"] == sol_provider), None)
+    neon_est_cd = next((s for s in est_deadlines if s["provider"] == neon_provider and s["in_countdown"]), None)
+    sol_est_cd = next((s for s in est_deadlines if s["provider"] == sol_provider and s["in_countdown"]), None)
+    neon_effective_sprint_cls = (
+        neon_sprint["classification"]
+        if neon_sprint
+        else (neon_est_cd["classification"] if neon_est_cd else None)
+    )
+    sol_effective_sprint_cls = (
+        sol_sprint["classification"]
+        if sol_sprint
+        else (sol_est_cd["classification"] if sol_est_cd else None)
+    )
     in_window_sprints = [s for s in sprints if s["in_window"]]
     active_sprint = in_window_sprints[0] if in_window_sprints else None
     sprint_active = active_sprint is not None
@@ -1110,7 +1176,7 @@ def decide_route(
         weekly_entry.get("reset_at") if weekly_entry else None,
         now,
         config,
-        sprint_signal=neon_sprint["classification"] if neon_sprint else None,
+        sprint_signal=neon_effective_sprint_cls,
     )
     neon_floor = neon_budget["dynamic_floor"] if weekly_entry else main_weekly_min
 
@@ -1137,7 +1203,7 @@ def decide_route(
             weekly.get("reset_at") if weekly else None,
             now,
             config,
-            sprint_signal=sol_sprint["classification"] if sol_sprint else None,
+            sprint_signal=sol_effective_sprint_cls,
         )
         h5_blocked = bool(
             h5 is not None
@@ -1189,8 +1255,77 @@ def decide_route(
             candidate.get("weekly_reset_at"),
             now,
             config,
-            sprint_signal=sol_sprint["classification"] if sol_sprint else None,
+            sprint_signal=sol_effective_sprint_cls,
         )
+
+    # ---- 精确/预估截止 <=12h 自动冲刺 & 双边同时/相近重置判定 ----
+    neon_h = neon_budget.get("hours_to_reset")
+    neon_remaining_val = weekly_entry.get("remaining_percent") if weekly_entry else None
+    neon_h5_blocked = bool(
+        h5_entry is not None
+        and h5_entry.get("status") == "ok"
+        and h5_entry.get("remaining_percent") is not None
+        and float(h5_entry["remaining_percent"]) <= short_window_min
+    )
+    neon_sprint_eligible = bool(
+        role_cfg
+        and weekly_entry is not None
+        and weekly_entry.get("status") == "ok"
+        and neon_remaining_val is not None
+        and float(neon_remaining_val) > sprint_floor
+        and weekly_entry.get("active")
+        and not neon_h5_blocked
+    )
+    neon_countdown_hit = bool(
+        neon_sprint_eligible
+        and neon_h is not None
+        and 0.0 < float(neon_h) <= auto_sprint_countdown_hours
+    )
+    neon_muse_sprint_hit = bool(neon_sprint_eligible and neon_sprint is not None and neon_sprint.get("in_window"))
+    neon_any_sprint = neon_muse_sprint_hit or neon_countdown_hit
+
+    sol_sprint_rows = sorted(
+        [row for row in sol_candidates if row.get("eligible_sprint")],
+        key=_sol_sort_key,
+    )
+    sol_countdown_rows = sorted(
+        [
+            row
+            for row in sol_sprint_rows
+            if row.get("hours_to_reset") is not None
+            and 0.0 < float(row["hours_to_reset"]) <= auto_sprint_countdown_hours
+        ],
+        key=_sol_sort_key,
+    )
+    sol_countdown_hit = bool(sol_countdown_rows)
+    sol_muse_sprint_hit = bool(sol_sprint_rows and sol_sprint is not None and sol_sprint.get("in_window"))
+    sol_any_sprint = sol_muse_sprint_hit or sol_countdown_hit
+    sol_ref_hours: float | None = None
+    if sol_countdown_rows:
+        sol_ref_hours = float(sol_countdown_rows[0]["hours_to_reset"])
+    elif sol_sprint_rows and sol_sprint_rows[0].get("hours_to_reset") is not None:
+        sol_ref_hours = float(sol_sprint_rows[0]["hours_to_reset"])
+    elif sol_sprint is not None:
+        sol_ref_hours = float(sol_sprint["hours_to_reset"])
+
+    simultaneous_reset = bool(
+        (neon_countdown_hit and sol_countdown_hit)
+        or (
+            neon_any_sprint
+            and sol_any_sprint
+            and neon_h is not None
+            and sol_ref_hours is not None
+            and abs(float(neon_h) - float(sol_ref_hours)) <= simultaneous_reset_gap_hours
+        )
+    )
+    if simultaneous_reset:
+        neon_floor = min(sprint_floor, neon_floor)
+        for row in sol_candidates:
+            if row.get("eligible_sprint"):
+                row["dynamic_floor"] = min(sprint_floor, float(row["dynamic_floor"]))
+                row["budget_tier"] = "sprint"
+                row["eligible"] = True
+                row["reason"] = "ok"
 
     # 已知（有读数）的 Sol 候选里最优的一条：即使本次路由走了 Neon 或无人可用，
     # 也用它来填 dynamic_budget 的 gpt-sol 摘要（否则 GPT 的 hours_to_reset/effective_reset_at 会是空）。
@@ -1206,14 +1341,35 @@ def decide_route(
         sol_candidate: dict[str, Any] | None,
         *,
         sprint_effective: bool = False,
+        override_sprint_provider: str | None = None,
+        override_sprint_reset_at: str | None = None,
+        override_sprint_event_id: str | None = None,
+        countdown_auto_sprint: bool = False,
     ) -> dict[str, Any]:
         sol_budget = _sol_budget(sol_candidate)
+        eff_provider = override_sprint_provider if sprint_effective else None
+        if sprint_effective and eff_provider is None:
+            eff_provider = sprint_provider
+        eff_reset_at = override_sprint_reset_at if sprint_effective else None
+        if sprint_effective and eff_reset_at is None and active_sprint:
+            eff_reset_at = active_sprint["reset_at"]
+        eff_event_id = override_sprint_event_id if sprint_effective else None
+        if sprint_effective and eff_event_id is None and active_sprint:
+            eff_event_id = active_sprint["event_id"]
+        neon_dyn_floor = min(sprint_floor, float(neon_budget["dynamic_floor"])) if simultaneous_reset else neon_budget.get("dynamic_floor")
+        sol_dyn_floor = min(sprint_floor, float(sol_budget["dynamic_floor"])) if simultaneous_reset else sol_budget.get("dynamic_floor")
+        neon_dyn_tier = "sprint" if (simultaneous_reset or neon_countdown_hit) and neon_sprint_eligible else neon_budget.get("budget_tier")
+        sol_dyn_tier = "sprint" if (simultaneous_reset or sol_countdown_hit) and bool(sol_sprint_rows) else sol_budget.get("budget_tier")
         return {
             "computed_at": now,
             "sprint_active": bool(sprint_effective),
-            "sprint_provider": sprint_provider if sprint_effective else None,
-            "sprint_reset_at": active_sprint["reset_at"] if (sprint_effective and active_sprint) else None,
-            "sprint_event_id": active_sprint["event_id"] if (sprint_effective and active_sprint) else None,
+            "sprint_provider": eff_provider if sprint_effective else None,
+            "sprint_reset_at": eff_reset_at,
+            "sprint_event_id": eff_event_id,
+            "countdown_auto_sprint": bool(countdown_auto_sprint),
+            "simultaneous_reset": bool(simultaneous_reset),
+            "auto_sprint_countdown_hours": auto_sprint_countdown_hours,
+            "simultaneous_reset_gap_hours": simultaneous_reset_gap_hours,
             "sprint_signals": [
                 {
                     "event_id": s["event_id"],
@@ -1230,10 +1386,11 @@ def decide_route(
                 "reset_at": neon_budget.get("reset_at"),
                 "effective_reset_at": neon_budget.get("effective_reset_at"),
                 "hours_to_reset": neon_budget.get("hours_to_reset"),
-                "dynamic_floor": neon_budget.get("dynamic_floor"),
-                "floor_source": neon_budget.get("floor_source"),
-                "budget_tier": neon_budget.get("budget_tier"),
-                "sprint_active": neon_budget.get("sprint_active"),
+                "dynamic_floor": neon_dyn_floor,
+                "floor_source": "sprint" if (simultaneous_reset or neon_countdown_hit) else neon_budget.get("floor_source"),
+                "budget_tier": neon_dyn_tier,
+                "sprint_active": bool(neon_budget.get("sprint_active") or neon_countdown_hit or (simultaneous_reset and neon_sprint_eligible)),
+                "countdown_auto_sprint": bool(neon_countdown_hit),
             },
             sol_provider: {
                 "account": sol_candidate.get("account") if sol_candidate else None,
@@ -1241,20 +1398,18 @@ def decide_route(
                 "reset_at": sol_budget.get("reset_at"),
                 "effective_reset_at": sol_budget.get("effective_reset_at"),
                 "hours_to_reset": sol_budget.get("hours_to_reset"),
-                "dynamic_floor": sol_budget.get("dynamic_floor"),
-                "floor_source": sol_budget.get("floor_source"),
-                "budget_tier": sol_budget.get("budget_tier"),
-                "sprint_active": sol_budget.get("sprint_active"),
+                "dynamic_floor": sol_dyn_floor,
+                "floor_source": "sprint" if (simultaneous_reset or sol_countdown_hit) else sol_budget.get("floor_source"),
+                "budget_tier": sol_dyn_tier,
+                "sprint_active": bool(sol_budget.get("sprint_active") or sol_countdown_hit or (simultaneous_reset and bool(sol_sprint_rows))),
+                "countdown_auto_sprint": bool(sol_countdown_hit),
             },
         }
 
-    # ---- 冲刺路由：精确时间直接重置信号优先 ----
-    if sprint_active:
+    # ---- 单边冲刺路由：精确时间直接重置信号优先（双边 simultaneous_reset 时不偏科锁单边） ----
+    if not simultaneous_reset and sprint_active:
         if sprint_provider == sol_provider:
-            sprint_rows = sorted(
-                [row for row in sol_candidates if row.get("eligible_sprint")],
-                key=_sol_sort_key,
-            )
+            sprint_rows = sol_sprint_rows
             if sprint_rows:
                 best = sprint_rows[0]
                 best_windows = pool[best["account"]]["windows"]
@@ -1286,6 +1441,8 @@ def decide_route(
                     "sprint_provider": sol_provider,
                     "sprint_reset_at": active_sprint["reset_at"],
                     "sprint_event_id": active_sprint["event_id"],
+                    "countdown_auto_sprint": bool(sol_countdown_hit),
+                    "simultaneous_reset": False,
                     "short_window": (
                         {
                             "window": WINDOW_5H,
@@ -1302,22 +1459,17 @@ def decide_route(
                     "steps": steps,
                     "sol_candidates": sol_candidates,
                     "threshold_percent": sprint_floor,
-                    "dynamic_budget": _dynamic_summary(best, sprint_effective=True),
+                    "dynamic_budget": _dynamic_summary(
+                        best,
+                        sprint_effective=True,
+                        countdown_auto_sprint=bool(sol_countdown_hit),
+                    ),
                     "policy": POLICY,
                     "decided_at": now,
                 }
         elif sprint_provider == neon_provider and role_cfg:
             neon_remaining = weekly_entry.get("remaining_percent") if weekly_entry else None
-            neon_ok = bool(
-                weekly_entry is not None
-                and weekly_entry.get("status") == "ok"
-                and neon_remaining is not None
-                and float(neon_remaining) > sprint_floor
-                and weekly_entry.get("active")
-            )
-            if neon_ok and h5_entry is not None and h5_entry.get("status") == "ok" and h5_entry.get("remaining_percent") is not None:
-                if float(h5_entry["remaining_percent"]) <= short_window_min:
-                    neon_ok = False
+            neon_ok = neon_sprint_eligible
             if neon_ok:
                 steps.append(
                     {
@@ -1353,6 +1505,8 @@ def decide_route(
                     "sprint_provider": neon_provider,
                     "sprint_reset_at": active_sprint["reset_at"],
                     "sprint_event_id": active_sprint["event_id"],
+                    "countdown_auto_sprint": bool(neon_countdown_hit),
+                    "simultaneous_reset": False,
                     "weekly_remaining_percent": neon_remaining,
                     "weekly_reset_at": weekly_entry.get("reset_at"),
                     "short_window": (
@@ -1371,12 +1525,153 @@ def decide_route(
                     "steps": steps,
                     "sol_candidates": sol_candidates,
                     "threshold_percent": sprint_floor,
-                    "dynamic_budget": _dynamic_summary(best_known_sol, sprint_effective=True),
+                    "dynamic_budget": _dynamic_summary(
+                        best_known_sol,
+                        sprint_effective=True,
+                        countdown_auto_sprint=bool(neon_countdown_hit),
+                    ),
                     "policy": POLICY,
                     "decided_at": now,
                 }
 
-    # ---- 常规优先级：Neon -> GPT Pro Sol（各用自己 dynamic_floor） ----
+    # ---- 单边倒数 <=12h 自动冲刺（精确或已确认预估截止时间） ----
+    if not simultaneous_reset and (sol_countdown_hit != neon_countdown_hit):
+        if sol_countdown_hit:
+            best = sol_countdown_rows[0]
+            best_windows = pool[best["account"]]["windows"]
+            weekly_x = best_windows[WINDOW_WEEKLY]
+            h5_x = best_windows.get(WINDOW_5H)
+            sol_b = _sol_budget(best)
+            eff_reset_at = sol_b.get("effective_reset_at") or weekly_x.get("reset_at")
+            eff_event_id = sol_est_cd["event_id"] if sol_est_cd else (sol_sprint["event_id"] if sol_sprint else None)
+            steps.append(
+                {
+                    "stage": "sol_pro",
+                    "sprint": True,
+                    "countdown_auto_sprint": True,
+                    "eligible": [row["account"] for row in sol_countdown_rows],
+                    "chosen": best["account"],
+                    "dynamic_floor": sprint_floor,
+                    "hours_to_reset": best.get("hours_to_reset"),
+                }
+            )
+            decision = {
+                "provider": sol_provider,
+                "account": best["account"],
+                "model": sol_cfg.get("model", "GPT/Codex Sol"),
+                "window": WINDOW_WEEKLY,
+                "remaining_percent": weekly_x.get("remaining_percent"),
+                "reset_at": weekly_x.get("reset_at"),
+                "status": "ok",
+                "read_at": weekly_x.get("read_at"),
+                "reason": "sol_countdown_auto_sprint",
+                "plan": best.get("plan"),
+                "active": best.get("active"),
+                "sprint_active": True,
+                "sprint_provider": sol_provider,
+                "sprint_reset_at": eff_reset_at,
+                "sprint_event_id": eff_event_id,
+                "countdown_auto_sprint": True,
+                "simultaneous_reset": False,
+                "short_window": (
+                    {
+                        "window": WINDOW_5H,
+                        "remaining_percent": h5_x.get("remaining_percent"),
+                        "reset_at": h5_x.get("reset_at"),
+                        "status": h5_x.get("status"),
+                    }
+                    if h5_x is not None
+                    else None
+                ),
+            }
+            return {
+                "decision": decision,
+                "steps": steps,
+                "sol_candidates": sol_candidates,
+                "threshold_percent": sprint_floor,
+                "dynamic_budget": _dynamic_summary(
+                    best,
+                    sprint_effective=True,
+                    override_sprint_provider=sol_provider,
+                    override_sprint_reset_at=eff_reset_at,
+                    override_sprint_event_id=eff_event_id,
+                    countdown_auto_sprint=True,
+                ),
+                "policy": POLICY,
+                "decided_at": now,
+            }
+        if neon_countdown_hit and role_cfg:
+            neon_remaining = weekly_entry.get("remaining_percent") if weekly_entry else None
+            eff_reset_at = neon_budget.get("effective_reset_at") or (weekly_entry.get("reset_at") if weekly_entry else None)
+            eff_event_id = neon_est_cd["event_id"] if neon_est_cd else (neon_sprint["event_id"] if neon_sprint else None)
+            steps.append(
+                {
+                    "stage": "neon_main",
+                    "sprint": True,
+                    "countdown_auto_sprint": True,
+                    "account": role_cfg.get("account"),
+                    "window": WINDOW_WEEKLY,
+                    "status": weekly_entry.get("status"),
+                    "remaining_percent": neon_remaining,
+                    "reset_at": weekly_entry.get("reset_at"),
+                    "eligible": True,
+                    "reason": "neon_countdown_auto_sprint",
+                    "minimum_remaining_percent": sprint_floor,
+                    "dynamic_floor": sprint_floor,
+                    "hours_to_reset": neon_h,
+                }
+            )
+            decision = {
+                "provider": neon_provider,
+                "account": role_cfg.get("account"),
+                "model": neon_cfg.get("model", "Gemini Neon"),
+                "window": WINDOW_WEEKLY,
+                "remaining_percent": neon_remaining,
+                "reset_at": weekly_entry.get("reset_at"),
+                "status": "ok",
+                "read_at": weekly_entry.get("read_at"),
+                "reason": "neon_countdown_auto_sprint",
+                "account_role": "main",
+                "tier": role_cfg.get("tier"),
+                "active": weekly_entry.get("active"),
+                "source": weekly_entry.get("source"),
+                "sprint_active": True,
+                "sprint_provider": neon_provider,
+                "sprint_reset_at": eff_reset_at,
+                "sprint_event_id": eff_event_id,
+                "countdown_auto_sprint": True,
+                "simultaneous_reset": False,
+                "weekly_remaining_percent": neon_remaining,
+                "weekly_reset_at": weekly_entry.get("reset_at"),
+                "short_window": (
+                    {
+                        "window": WINDOW_5H,
+                        "remaining_percent": h5_entry.get("remaining_percent"),
+                        "reset_at": h5_entry.get("reset_at"),
+                        "status": h5_entry.get("status"),
+                    }
+                    if h5_entry is not None
+                    else None
+                ),
+            }
+            return {
+                "decision": decision,
+                "steps": steps,
+                "sol_candidates": sol_candidates,
+                "threshold_percent": sprint_floor,
+                "dynamic_budget": _dynamic_summary(
+                    best_known_sol,
+                    sprint_effective=True,
+                    override_sprint_provider=neon_provider,
+                    override_sprint_reset_at=eff_reset_at,
+                    override_sprint_event_id=eff_event_id,
+                    countdown_auto_sprint=True,
+                ),
+                "policy": POLICY,
+                "decided_at": now,
+            }
+
+    # ---- 常规优先级：Neon -> GPT Pro Sol（各用自己 dynamic_floor；双边同时重置时正常分配） ----
     if role_cfg:
         entry = weekly_entry
         eligible, why = _eligibility(entry, neon_floor)
@@ -1404,7 +1699,7 @@ def decide_route(
                 "minimum_remaining_percent": neon_floor,
                 "dynamic_floor": neon_floor,
                 "hours_to_reset": neon_budget.get("hours_to_reset"),
-                "budget_tier": neon_budget.get("budget_tier"),
+                "budget_tier": "sprint" if (simultaneous_reset and neon_sprint_eligible) else neon_budget.get("budget_tier"),
                 "weekly_remaining_percent": weekly_entry.get("remaining_percent") if weekly_entry else None,
                 "weekly_reset_at": weekly_entry.get("reset_at") if weekly_entry else None,
                 "h5_remaining_percent": h5_entry.get("remaining_percent") if h5_entry else None,
@@ -1426,7 +1721,10 @@ def decide_route(
                 "tier": role_cfg.get("tier"),
                 "active": entry.get("active"),
                 "source": entry.get("source"),
-                "sprint_active": False,
+                "sprint_active": bool(simultaneous_reset),
+                "sprint_provider": "both" if simultaneous_reset else None,
+                "simultaneous_reset": bool(simultaneous_reset),
+                "countdown_auto_sprint": bool(simultaneous_reset and (neon_countdown_hit or sol_countdown_hit)),
                 "weekly_remaining_percent": weekly_entry.get("remaining_percent") if weekly_entry else None,
                 "weekly_reset_at": weekly_entry.get("reset_at") if weekly_entry else None,
                 "short_window": (
@@ -1445,7 +1743,12 @@ def decide_route(
                 "steps": steps,
                 "sol_candidates": sol_candidates,
                 "threshold_percent": neon_floor,
-                "dynamic_budget": _dynamic_summary(best_known_sol),
+                "dynamic_budget": _dynamic_summary(
+                    best_known_sol,
+                    sprint_effective=bool(simultaneous_reset),
+                    override_sprint_provider="both" if simultaneous_reset else None,
+                    countdown_auto_sprint=bool(simultaneous_reset and (neon_countdown_hit or sol_countdown_hit)),
+                ),
                 "policy": POLICY,
                 "decided_at": now,
             }
@@ -1477,7 +1780,10 @@ def decide_route(
             "reason": "sol_pro_weekly_available",
             "plan": best.get("plan"),
             "active": best.get("active"),
-            "sprint_active": False,
+            "sprint_active": bool(simultaneous_reset),
+            "sprint_provider": "both" if simultaneous_reset else None,
+            "simultaneous_reset": bool(simultaneous_reset),
+            "countdown_auto_sprint": bool(simultaneous_reset and (neon_countdown_hit or sol_countdown_hit)),
             "short_window": (
                 {
                     "window": WINDOW_5H,
@@ -1494,7 +1800,12 @@ def decide_route(
             "steps": steps,
             "sol_candidates": sol_candidates,
             "threshold_percent": best.get("dynamic_floor", sol_weekly_min),
-            "dynamic_budget": _dynamic_summary(best),
+            "dynamic_budget": _dynamic_summary(
+                best,
+                sprint_effective=bool(simultaneous_reset),
+                override_sprint_provider="both" if simultaneous_reset else None,
+                countdown_auto_sprint=bool(simultaneous_reset and (neon_countdown_hit or sol_countdown_hit)),
+            ),
             "policy": POLICY,
             "decided_at": now,
         }

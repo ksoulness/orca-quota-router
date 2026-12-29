@@ -1039,6 +1039,17 @@ class DispatchBranchTaskKindAndUpgradeHintTests(unittest.TestCase):
         self.assertTrue(res["sprint_override"])
         self.assertIn("sprint_priority_over_task_kind", res["reason"])
 
+        snap_cd = self._dual_snap(
+            decision_provider="gpt-sol",
+            decision_reason="sol_countdown_auto_sprint",
+            sprint_active=True,
+            sprint_provider="gpt-sol",
+        )
+        res_cd = dispatch_branch.resolve_task_kind_vendor("architecture", snap_cd, self.cfg)
+        self.assertIsNone(res_cd["selected_vendor"])
+        self.assertTrue(res_cd["sprint_override"])
+        self.assertIn("sol_countdown_auto_sprint", res_cd["reason"])
+
         snap_neon = self._dual_snap(
             decision_provider="gemini-neon",
             decision_reason="neon_direct_reset_sprint",
@@ -1048,6 +1059,28 @@ class DispatchBranchTaskKindAndUpgradeHintTests(unittest.TestCase):
         res_n = dispatch_branch.resolve_task_kind_vendor("backend", snap_neon, self.cfg)
         self.assertIsNone(res_n["selected_vendor"])
         self.assertTrue(res_n["sprint_override"])
+
+    def test_simultaneous_reset_uses_normal_task_kind_balance(self):
+        snap = self._dual_snap(
+            decision_provider="gemini-neon",
+            decision_reason="neon_main_available",
+            sprint_active=True,
+            sprint_provider="both",
+            agy_5h=60.0,
+            codex_5h=55.0,
+        )
+        snap["routing"]["dynamic_budget"]["simultaneous_reset"] = True
+        snap["routing"]["decision"]["simultaneous_reset"] = True
+
+        res_arch = dispatch_branch.resolve_task_kind_vendor("architecture", snap, self.cfg)
+        self.assertFalse(res_arch["sprint_override"])
+        self.assertEqual(res_arch["selected_vendor"], "agy")
+        self.assertEqual(res_arch["reason"], "task_kind_preferred_agy")
+
+        res_back = dispatch_branch.resolve_task_kind_vendor("backend", snap, self.cfg)
+        self.assertFalse(res_back["sprint_override"])
+        self.assertEqual(res_back["selected_vendor"], "codex")
+        self.assertEqual(res_back["reason"], "task_kind_preferred_codex")
 
     def test_standard_tier_5h_rebalance_protects_20_dollar_windows(self):
         cfg = json.loads(json.dumps(self.cfg))

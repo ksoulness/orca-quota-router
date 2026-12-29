@@ -417,6 +417,75 @@ class SprintRoutingTests(unittest.TestCase):
         self.assertEqual(result2["decision"]["provider"], "gemini-neon")
         self.assertFalse(result2["dynamic_budget"]["sprint_active"])
 
+    def test_single_side_countdown_12h_auto_sprints_gpt_sol(self):
+        # GPT 10h left, Gemini 100h left -> auto-sprint GPT Sol
+        entries = [
+            neon("main", "weekly", 80, reset_at="2026-12-25T08:50:00Z"),
+            neon("main", "5h", 60, reset_at="2026-12-21T09:00:00Z"),
+            sol("pro", "weekly", 35, reset_at="2026-12-21T14:50:00Z"),
+            sol("pro", "5h", 50, reset_at="2026-12-21T09:00:00Z", account="codex/pro"),
+        ]
+        result = self.route(entries)
+        self.assertEqual(result["decision"]["provider"], "gpt-sol")
+        self.assertEqual(result["decision"]["reason"], "sol_countdown_auto_sprint")
+        self.assertTrue(result["dynamic_budget"]["sprint_active"])
+        self.assertEqual(result["dynamic_budget"]["sprint_provider"], "gpt-sol")
+        self.assertTrue(result["dynamic_budget"]["countdown_auto_sprint"])
+        self.assertFalse(result["dynamic_budget"]["simultaneous_reset"])
+
+    def test_confirmed_estimated_deadline_triggers_12h_auto_sprint(self):
+        # Confirmed direct reset with estimated deadline 8h away -> triggers 12h auto-sprint
+        entries = [
+            neon("main", "weekly", 80, reset_at="2026-12-25T08:50:00Z"),
+            neon("main", "5h", 60, reset_at="2026-12-21T09:00:00Z"),
+            sol("pro", "weekly", 35, reset_at="2026-12-25T08:50:00Z"),
+            sol("pro", "5h", 50, reset_at="2026-12-21T09:00:00Z", account="codex/pro"),
+        ]
+        est_sig = self._sprint_signal(
+            event_id="reset-watch-est",
+            provider="gpt-sol",
+            time_precision="estimated",
+            reset_at="2026-12-21T12:50:00Z",  # 8h after NOW
+        )
+        result = self.route(entries, reset_signals=[est_sig])
+        self.assertEqual(result["decision"]["provider"], "gpt-sol")
+        self.assertEqual(result["decision"]["reason"], "sol_countdown_auto_sprint")
+        self.assertTrue(result["dynamic_budget"]["sprint_active"])
+        self.assertTrue(result["dynamic_budget"]["countdown_auto_sprint"])
+        self.assertEqual(result["dynamic_budget"]["sprint_provider"], "gpt-sol")
+
+    def test_none_reset_time_or_possible_signal_does_not_auto_sprint(self):
+        entries = [
+            neon("main", "weekly", 80, reset_at="2026-12-25T08:50:00Z"),
+            neon("main", "5h", 60, reset_at="2026-12-21T09:00:00Z"),
+            sol("pro", "weekly", 35, reset_at="2026-12-25T08:50:00Z"),
+            sol("pro", "5h", 50, reset_at="2026-12-21T09:00:00Z", account="codex/pro"),
+        ]
+        no_time = self._sprint_signal(event_id="rw-none", time_precision="none", reset_at=None)
+        possible = self._sprint_signal(event_id="rw-poss", certainty="possible", time_precision="estimated", reset_at="2026-12-21T10:50:00Z")
+        result = self.route(entries, reset_signals=[no_time, possible])
+        self.assertEqual(result["decision"]["provider"], "gemini-neon")
+        self.assertEqual(result["decision"]["reason"], "neon_main_available")
+        self.assertFalse(result["dynamic_budget"]["sprint_active"])
+        self.assertFalse(result["dynamic_budget"]["countdown_auto_sprint"])
+
+    def test_simultaneous_reset_marks_both_and_keeps_normal_allocation(self):
+        # Gemini 10h left, GPT 11h left -> simultaneous_reset=True, sprint_provider="both", floors=1.0
+        entries = [
+            neon("main", "weekly", 40, reset_at="2026-12-21T14:50:00Z"),
+            neon("main", "5h", 60, reset_at="2026-12-21T09:00:00Z"),
+            sol("pro", "weekly", 35, reset_at="2026-12-21T15:50:00Z"),
+            sol("pro", "5h", 50, reset_at="2026-12-21T09:00:00Z", account="codex/pro"),
+        ]
+        result = self.route(entries)
+        self.assertEqual(result["decision"]["provider"], "gemini-neon")
+        self.assertEqual(result["decision"]["reason"], "neon_main_available")
+        self.assertTrue(result["dynamic_budget"]["simultaneous_reset"])
+        self.assertTrue(result["dynamic_budget"]["sprint_active"])
+        self.assertEqual(result["dynamic_budget"]["sprint_provider"], "both")
+        self.assertEqual(result["dynamic_budget"]["gemini-neon"]["dynamic_floor"], 1.0)
+        self.assertEqual(result["dynamic_budget"]["gpt-sol"]["dynamic_floor"], 1.0)
+
     def test_gemini_exact_direct_reset_sprints_neon(self):
         entries = [
             neon("main", "weekly", 4, reset_at="2026-12-27T01:00:00Z"),
@@ -967,7 +1036,6 @@ class SshResilienceTests(unittest.TestCase):
         cfg.setdefault("sol", {})["quota_source"] = "magpie"
         cfg["sol"]["ssh_host"] = "gateway"
         cfg["wb2api"] = {"enabled": False}
-        cfg["freecode"] = {"enabled": False}
         calls = []
 
         def fake_run(argv, **kwargs):
@@ -994,7 +1062,7 @@ class SshResilienceTests(unittest.TestCase):
 
 
 class PanelFallbackContractTests(unittest.TestCase):
-    """panel/index.html：wb2api 行不再绑死在 gpt-sol 循环内，GPT 失败也有占位行。"""
+    """panel/index.html（只读看盘）：GPT 失败/缺条目也有占位卡，wb2api 卡独立于 GPT 渲染。"""
 
     PANEL = HERE / "orca-plugin" / "panel" / "index.html"
 
@@ -1002,49 +1070,34 @@ class PanelFallbackContractTests(unittest.TestCase):
         self.html = self.PANEL.read_text(encoding="utf-8")
 
     def test_post_loop_fallbacks_exist(self):
-        self.assertIn("GPT · 周（拉取失败）", self.html)
-        self.assertIn("magpie.quota 失败", self.html)
-        loop_at = self.html.index("for (const e of entries) {")
-        fallback_at = self.html.index("if (!wb2apiShown && wbEnabled)")
-        self.assertGreater(fallback_at, loop_at, "wb2api 兜底渲染必须在 entries 循环之后")
-        self.assertGreater(self.html.index("GPT · 周（拉取失败）"), loop_at, "GPT 失败占位行也必须在循环之后")
+        gpt_at = self.html.index("pushProvider(gpt,")
+        fallback_at = self.html.index("key: 'gpt-sol:fallback'")
+        wb_at = self.html.index("if (wbEnabled) {")
+        self.assertGreater(fallback_at, gpt_at, "GPT 占位卡必须在 GPT 条目渲染之后")
+        self.assertGreater(wb_at, gpt_at, "wb2api 卡独立渲染，不绑死在 GPT 循环内")
+        self.assertIn("'magpie.quota'", self.html)
+        self.assertIn("${srcName} 失败", self.html)
 
     def test_gpt_placeholder_no_longer_requires_magpie_failure(self):
-        # 只要本轮没有 gpt-sol 条目就必须蹭一行出来，不允许任何条件下消失
-        anchor = self.html.index("const anyGptEntry = entries.some((e) => e.provider === 'gpt-sol')")
-        snippet = self.html[anchor:anchor + 200]
-        self.assertIn("if (!anyGptEntry) {", snippet)
-        head = self.html[anchor - 500:anchor]
-        self.assertIn("findSource(quota, 'magpie.quota')", head)
-        self.assertIn("quota?.last_known?.gpt_sol_weekly", head)
-        self.assertIn("magpieSrc.ok === false", self.html)
+        # 只要本轮没有 GPT 周条目就必须补一张卡，不允许任何条件下消失
+        anchor = self.html.index("if (!gpt.some((e) => e.window === 'weekly')) {")
+        snippet = self.html[anchor:anchor + 900]
+        self.assertIn("quota?.last_known?.gpt_sol_weekly", snippet)
+        self.assertIn("srcRow.ok === false", snippet)
         self.assertIn("escText(", self.html)
-
-    def test_in_loop_wb2api_render_is_kept(self):
-        self.assertIn(
-            "e.provider === 'gpt-sol' && e.window === 'weekly' && e.plan === 'pro' && !wb2apiShown", self.html
-        )
-        self.assertIn("renderWb2apiRow(list, wb)", self.html)
-        self.assertIn("function findSource(", self.html)
 
     def test_restored_snapshot_state_has_its_own_header(self):
         # worker 回退到 last-quota-snapshot.json 时，面板给「历史快照 + 快照时间」，不误报额度不足
         self.assertIn("quota.restored_from_snapshot", self.html)
-        self.assertIn("（历史快照）", self.html)
+        self.assertIn("· 历史快照", self.html)
         self.assertIn("显示上次成功快照", self.html)
 
     def test_both_rows_render_unconditionally_with_last_known(self):
-        # GPT · 周 行：没有 gpt-sol 条目也照样渲染（含「待刷新」态），并展示上次读数
-        self.assertIn("if (!anyGptEntry) {", self.html)
-        self.assertIn("GPT · 周（待刷新）", self.html)
-        self.assertIn("quota?.last_known?.gpt_sol_weekly", self.html)
-        # wb2api 行：ok / error / 未加载都渲染，失败时带 last_known
-        self.assertIn("function renderWb2apiRow(list, wb, lastKnown)", self.html)
+        self.assertIn("'拉取失败'", self.html)
+        self.assertIn("'待刷新'", self.html)
         self.assertIn("quota?.last_known?.wb2api", self.html)
-        self.assertIn("上次 ${formatCredits(last.credits_remaining)} / ${formatCredits(last.credits_total)}", self.html)
-        # 只要配置未显式禁用且启用或历史存在就渲染（不再依赖 quota.wb2api 存在）
         self.assertIn("wbCfgEnabled === false", self.html)
-        self.assertIn("wbCfgEnabled === true || Boolean(lastWb2api)", self.html)
+        self.assertIn("wbCfgEnabled === true || Boolean(lastWb)", self.html)
 
 
 class SshEnvBackfillTests(unittest.TestCase):
