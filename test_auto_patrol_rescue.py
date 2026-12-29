@@ -1804,6 +1804,112 @@ class PremiumUpgradePolicyTests(unittest.TestCase):
         self.assertEqual(len(res_exh["needs_owner_items"]), 1)
         self.assertEqual(res_exh["needs_owner_items"][0]["category"], "both_quotas_below_threshold")
 
+    def test_quiet_hours_helper_overnight_window(self):
+        from datetime import datetime, timezone, timedelta
+
+        tz_sh = timezone(timedelta(hours=8))
+        self.assertTrue(auto_patrol_rescue.is_in_quiet_hours(datetime(2026, 12, 28, 23, 30, tzinfo=tz_sh)))
+        self.assertTrue(auto_patrol_rescue.is_in_quiet_hours(datetime(2026, 12, 29, 5, 26, tzinfo=tz_sh)))
+        self.assertTrue(auto_patrol_rescue.is_in_quiet_hours(datetime(2026, 12, 29, 8, 29, tzinfo=tz_sh)))
+        self.assertFalse(auto_patrol_rescue.is_in_quiet_hours(datetime(2026, 12, 29, 8, 30, tzinfo=tz_sh)))
+        self.assertFalse(auto_patrol_rescue.is_in_quiet_hours(datetime(2026, 12, 28, 9, 0, tzinfo=tz_sh)))
+        self.assertFalse(auto_patrol_rescue.is_in_quiet_hours(datetime(2026, 12, 28, 20, 57, tzinfo=tz_sh)))
+        self.assertFalse(auto_patrol_rescue.is_in_quiet_hours(datetime(2026, 12, 28, 22, 59, tzinfo=tz_sh)))
+
+    def test_resolve_reminder_stage_two_stage_and_cutoff(self):
+        self.assertIsNone(auto_patrol_rescue.resolve_reminder_stage(30.0, (24, 12), 4.0))
+        self.assertEqual(auto_patrol_rescue.resolve_reminder_stage(32.0, (24, 12), 4.0, sprint_active=True), "sprint_early")
+        self.assertIsNone(auto_patrol_rescue.resolve_reminder_stage(50.0, (24, 12), 4.0, sprint_active=True))
+        self.assertEqual(auto_patrol_rescue.resolve_reminder_stage(28.0, (24, 12), 4.0), "t24h")
+        self.assertEqual(auto_patrol_rescue.resolve_reminder_stage(23.95, (24, 12), 4.0), "t24h")
+        self.assertEqual(auto_patrol_rescue.resolve_reminder_stage(18.0, (24, 12), 4.0), "t24h")
+        self.assertEqual(auto_patrol_rescue.resolve_reminder_stage(17.99, (24, 12), 4.0), "t12h")
+        self.assertEqual(auto_patrol_rescue.resolve_reminder_stage(12.0, (24, 12), 4.0), "t12h")
+        self.assertEqual(auto_patrol_rescue.resolve_reminder_stage(4.0, (24, 12), 4.0), "t12h")
+        self.assertIsNone(auto_patrol_rescue.resolve_reminder_stage(3.5, (24, 12), 4.0))
+        self.assertIsNone(auto_patrol_rescue.resolve_reminder_stage(0.6, (24, 12), 4.0))
+
+    def test_reminder_schedule_t24h_t12h_quiet_and_late_skip(self):
+        from datetime import datetime, timezone, timedelta
+
+        tz_sh = timezone(timedelta(hours=8))
+        reset_dt = datetime(2026, 12, 29, 8, 57, tzinfo=tz_sh)
+        reset_iso = reset_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        cfg = self._base_cfg(mode="suggest")
+        cfg["premium_upgrade_policy"]["reminder_schedule"] = {
+            "timezone": "Asia/Shanghai",
+            "advance_hours": [24, 12],
+            "quiet_hours_start": "23:00",
+            "quiet_hours_end": "08:30",
+            "min_hours_to_notify": 4.0,
+        }
+        state = {"rescued": {}}
+
+        def _make_quota(now_dt):
+            hrs = round((reset_dt - now_dt).total_seconds() / 3600.0, 2)
+            return {
+                "routing": {
+                    "decision": {"status": "ok", "provider": "gemini-neon"},
+                    "dynamic_budget": {
+                        "sprint_active": False,
+                        "gemini-neon": {
+                            "hours_to_reset": hrs,
+                            "remaining_percent": 60.0,
+                            "effective_reset_at": reset_iso,
+                        },
+                    },
+                },
+                "entries": [
+                    {"provider": "gemini-neon", "window": "weekly", "tier": "20x", "remaining_percent": 60.0, "reset_at": reset_iso, "status": "ok"},
+                    {"provider": "gemini-neon", "window": "5h", "tier": "20x", "remaining_percent": 50.0, "status": "ok"},
+                ],
+            }
+
+        # 1) Previous day 09:00 CST (~23.95h before reset) -> t24h fires
+        t24_now = datetime(2026, 12, 28, 9, 0, tzinfo=tz_sh)
+        r1 = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(t24_now), cfg, self._model_chats(), state, now=t24_now)
+        self.assertEqual(len(r1["needs_owner_items"]), 1)
+        self.assertEqual(r1["needs_owner_items"][0]["reminder_stage"], "t24h")
+        self.assertIn("[T-24h 提前提醒]", r1["needs_owner_items"][0]["title"])
+        self.assertTrue(r1["needs_owner_items"][0]["dedup_key"].endswith(":t24h"))
+
+        # Repeating inside t24h -> deduplicated
+        r1_dup = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(t24_now), cfg, self._model_chats(), state, now=t24_now)
+        self.assertEqual(r1_dup["needs_owner_items"], [])
+
+        # 2) Previous day 20:57 CST (12.0h before reset) -> t12h fires independently
+        t12_now = datetime(2026, 12, 28, 20, 57, tzinfo=tz_sh)
+        r2 = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(t12_now), cfg, self._model_chats(), state, now=t12_now)
+        self.assertEqual(len(r2["needs_owner_items"]), 1)
+        self.assertEqual(r2["needs_owner_items"][0]["reminder_stage"], "t12h")
+        self.assertIn("[T-12h 晚间提醒]", r2["needs_owner_items"][0]["title"])
+        self.assertTrue(r2["needs_owner_items"][0]["dedup_key"].endswith(":t12h"))
+
+        # 3) Quiet hours 23:30 CST & 05:26 CST -> suppressed (quiet_hours_deferred)
+        fresh_state = {"rescued": {}}
+        q1_now = datetime(2026, 12, 28, 23, 30, tzinfo=tz_sh)
+        rq1 = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(q1_now), cfg, self._model_chats(), fresh_state, now=q1_now)
+        self.assertEqual(rq1["needs_owner_items"], [])
+        self.assertEqual(rq1["skipped"][0]["reason"], "quiet_hours_deferred")
+
+        q2_now = datetime(2026, 12, 29, 5, 26, tzinfo=tz_sh)
+        rq2 = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(q2_now), cfg, self._model_chats(), fresh_state, now=q2_now)
+        self.assertEqual(rq2["needs_owner_items"], [])
+        self.assertEqual(rq2["skipped"][0]["reason"], "quiet_hours_deferred")
+
+        # 4) After wake-up 08:30 CST (0.45h left, <4h) -> skipped outside_reminder_window (no late nagging!)
+        late_now = datetime(2026, 12, 29, 8, 30, tzinfo=tz_sh)
+        rlate = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(late_now), cfg, self._model_chats(), fresh_state, now=late_now)
+        self.assertEqual(rlate["needs_owner_items"], [])
+        self.assertEqual(rlate["skipped"][0]["reason"], "outside_reminder_window")
+
+        # Also 08:23 CST (0.57h left) is caught by quiet hours
+        late_q = datetime(2026, 12, 29, 8, 23, tzinfo=tz_sh)
+        rlq = auto_patrol_rescue.evaluate_premium_upgrade(_make_quota(late_q), cfg, self._model_chats(), fresh_state, now=late_q)
+        self.assertEqual(rlq["needs_owner_items"], [])
+        self.assertEqual(rlq["skipped"][0]["reason"], "quiet_hours_deferred")
+
 
 if __name__ == "__main__":
     unittest.main()

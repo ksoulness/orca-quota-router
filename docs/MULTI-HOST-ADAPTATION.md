@@ -88,3 +88,5 @@ orca plugin restart local.quota-router --json
 | **`20x`** | GPT `pro`/`20x` · Gemini `20x` | 精确直接重置冲刺或距自然重置 `<=36h` 且周余 `>=40%`（`5h>=20%`），可全量升配 `Astra 6.3` / `Carbon` |
 | **`5x`** | GPT `5x-pro` · Gemini `5x`/`ultra` | 更严门槛（距重置 `<=24h` / 周余 `>=50%` / `5h>=25%`），标 `selective_by_time`（按时间与重活择优切换，非全量常驻） |
 | **`standard`** | GPT `plus`/`free` · Gemini `consumer`/`2x`/`1x`/`free`/空（如 Host B 普通档） | `allow_upgrade: false`，两路一律禁升 `Astra 6.3` / `Carbon`（GPT 冲刺只保持 `Sol 6.2`，Gemini 保持 `Neon`） |
+
+- **作息感知双阶段冲刺提醒（`premium_upgrade_policy.reminder_schedule`）**：`mode = "suggest"` 默认在常规重置或已确认精确直接重置前按 **`T-24h`（18~28h）** 与 **`T-12h`（4~18h）** 各提醒 1 次（去重键按阶段独立）；静默作息时段 **`23:00–08:30`（`Asia/Shanghai`）** 不弹 `Needs you` 卡（顺延至 `08:30` 后再评估）；若届时距重置 **`< 4h`** 则直接跳过不再马后炮打扰（精确直接重置冲刺若距重置 `28~48h` 记为 `sprint_early`）。

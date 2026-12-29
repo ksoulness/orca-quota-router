@@ -81,7 +81,7 @@ python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <Bot名> --summary-
 - **冲刺底线**：精确时间直接重置（`<= 48h`，`direct_reset_sprint_max_hours`）或临近自然重置（`<= 18h`，`natural_sprint_hours`）时底线降到 `sprint_floor_percent = 1.0%`；无 `reset_at` 时回退静态 `10.0%`。
 - **档位**：`sprint / abundant / normal / conserve / exhausted`；`decide_route(..., reset_signals=None)` 返回 `dynamic_budget` 摘要（两通道各自 `hours_to_reset` / `dynamic_floor` / `budget_tier` / `effective_reset_at` / `sprint_active`）。
 - **精确时间直接重置冲刺**：Codex/GPT 重置 → 自动优先切 `Sol` 冲刺（`reason = sol_direct_reset_sprint`）；Gemini 重置 → 锁定 `Neon` 冲刺（`neon_direct_reset_sprint`）；超过 `48h` 只提前预期重置时间，待进入 48h 窗自动转冲刺；冲刺结束/已重置后回落常规优先级（Neon → GPT Pro Sol）。
-- **第二层顶配升档三档矩阵（`config.json -> premium_upgrade_policy.plan_tiers`）**：常规期第二层走 `Neon`/`Sol` 保续航；由 `infer_plan_tier()` 按套餐三档自适应（支持 `account_tier_overrides` 显式覆盖），重置后自动回落常规主力（`auto_restore_after_reset: true`）。默认 `mode = "suggest"` 每重置周期只推 1 次合并 `Needs you`（`premium_upgrade_suggestion`）；`mode = "auto"` 自动升配并透传 `owner_approved: true`：
+- **第二层顶配升档三档矩阵（`config.json -> premium_upgrade_policy.plan_tiers`）**：常规期第二层走 `Neon`/`Sol` 保续航；由 `infer_plan_tier()` 按套餐三档自适应（支持 `account_tier_overrides` 显式覆盖），重置后自动回落常规主力（`auto_restore_after_reset: true`）。默认 `mode = "suggest"` 启用**作息感知双阶段提前提醒（`reminder_schedule`）**：在常规重置或已确认精确直接重置前按 **`T-24h`（18~28h）** 与 **`T-12h`（4~18h）** 各推 1 次合并 `Needs you`（`premium_upgrade_suggestion`，两阶段去重键独立）；**`23:00–08:30`（Asia/Shanghai）静默作息时段不弹卡**（顺延至醒来后评估），距重置 **`< 4h` 直接跳过不马后炮打扰**；`mode = "auto"` 自动升配并透传 `owner_approved: true`：
   | 档位 | 适用套餐 | 门槛与行为 |
   | --- | --- | --- |
   | `20x` | GPT `20x Pro` / Gemini `20x` | 精确直接重置冲刺或重置前 `<=36h` 且周余 `>=40%`（`5h >=20%`），可全量升配 `Astra 6.3` / `Carbon` |

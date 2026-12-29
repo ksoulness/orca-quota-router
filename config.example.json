@@ -50,6 +50,16 @@
     "gemini_before_reset_min_5h_percent": 20.0,
     "gemini_upgrade_model": "carbon",
     "auto_restore_after_reset": true,
+    "reminder_schedule": {
+      "timezone": "Asia/Shanghai",
+      "advance_hours": [
+        24,
+        12
+      ],
+      "quiet_hours_start": "23:00",
+      "quiet_hours_end": "08:30",
+      "min_hours_to_notify": 4.0
+    },
     "account_tier_overrides": {},
     "plan_tiers": {
       "20x": {
@@ -76,7 +86,7 @@
         "note": "普通基础档（GPT Plus/Free；Gemini consumer/2x/1x/free）：额度低，两路一律禁升 Astra 6.3 / Carbon（GPT 冲刺只保持 Sol 6.2，Gemini 保持 Neon）。"
       }
     },
-    "note": "常规期第二层走 Neon/Sol 保续航；按套餐三档（20x/5x/standard）自适应升顶配（GPT→Astra 6.3 medium，Gemini→Carbon high），重置后自动回落常规主力。可选 account_tier_overrides 例如 {\"gemini-neon\": \"20x\", \"gpt-sol\": \"standard\"}。mode=suggest（默认安全）每重置周期推 1 次 Needs you；mode=auto 自动升配。"
+    "note": "常规期第二层走 Neon/Sol 保续航；按套餐三档（20x/5x/standard）自适应升顶配（GPT→Astra 6.3 medium，Gemini→Carbon high），重置后自动回落常规主力。可选 account_tier_overrides 例如 {\"gemini-neon\": \"20x\", \"gpt-sol\": \"standard\"}。mode=suggest（默认安全）按 T-24h / T-12h 双阶段（23:00–08:30 静默，<4h 跳过）推 Needs you；mode=auto 自动升配。"
   },
   "diy": {
     "quota_fields": {

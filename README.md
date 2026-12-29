@@ -330,6 +330,7 @@ python dispatch_branch.py --bot <Bot名> --task "<任务>" --effort xhigh   # �
   - 检测到 `quota_surges` → 立刻清掉对应 provider 相关会话在救援状态文件里的冷却时间戳；
   - `routing.dynamic_budget.sprint_active == True` → 把空闲、且不在冲刺目标家族的固定 `0.🧭主控` 分析聊原地切到 `sol` / `neon`，切换前家族记在状态文件 `sprint_switched`；冲刺结束、常规主力换回另一通道后自动原地切回并清空；
   - 存在未 ack 的 `notify_owner` 信号 → 进入 `needs_owner_items`（`precheck` exit 0 唤醒 Router 建 `Needs you` 卡，附「立刻切 Sol/Neon 冲刺」与「按原计划等待」两个选项）；
+  - **作息感知双阶段冲刺提醒（`premium_upgrade_policy.reminder_schedule`）**：`mode=suggest` 下按 **`T-24h`（18~28h）** 与 **`T-12h`（4~18h）** 两阶段各弹 1 次 `Needs you`（去重键按阶段独立）；静默作息时段 **`23:00–08:30`（`Asia/Shanghai`）** 暂不弹卡（顺延至醒来后评估）；距重置 **`< 4h`** 直接跳过，不再马后炮打扰。
   - `reset_card` 与 `possible` 信号**绝不**触发 `precheck` exit 0，保持全绿 0 Token 跳过。
 - **30m 巡查 0-Token 收件箱兜底**：`run_patrol_scan()` 先把 `reset_signals.sync_from_orca_inbox()` 跑在 `collect_quota` 之前 —— 调 `orca orchestration inbox --full --json --limit 50`（`config.json -> reset_signals.inbox_thread`，默认 `codex-gemini-reset-forward`；inbox 不可用时平滑降级不阻断主巡查），只把正文含 `reset-watch-<ID>` 的真实 Muse 重置事件按消息时间顺序 `ingest` 进 `out/reset-signals.json`（同一个 `event_id` 幂等、状态升级覆盖）。`转发格式` / `对齐补充` / `纳入…口径` / `回执确认` 这类规则对齐帖一律忽略（`#161/#163/#166` 不会误入库）。巡查结果新增结构化 `muse_reset_status`：`inbox_checked` / `inbox_matched` / `newly_ingested` / `active_sprints` / `pending_owner_notifications` / `recent_signals_24h` / `has_reset_feedback` / 中文 `summary`（活跃冲刺标出模型、北京时间与事件 ID；重置卡或可能重置只记 `has_reset_feedback` 保持 `precheck` 全绿；精确时间直接重置/已重置落地立刻驱动随后的 `collect_quota.py` 刷新进冲刺或恢复）。
 

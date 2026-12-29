@@ -18,6 +18,7 @@ import time
 import traceback
 from pathlib import Path
 from typing import Any, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from quota_router import CONFIG_PATH, load_config, resolve_orca_bin, sol_plan_allowed
 import collect_quota
@@ -381,6 +382,97 @@ DEFAULT_PLAN_TIERS: dict[str, dict[str, Any]] = {
     },
 }
 
+REMINDER_STAGE_LABELS: dict[str, str] = {
+    "t24h": "[T-24h 提前提醒]",
+    "t12h": "[T-12h 晚间提醒]",
+    "sprint_early": "[冲刺提前提醒]",
+}
+
+
+def _resolve_tz(tz_name: str = "Asia/Shanghai"):
+    name = str(tz_name or "Asia/Shanghai").strip()
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        if name == "Asia/Shanghai":
+            return timezone(timedelta(hours=8))
+        return timezone.utc
+
+
+def _parse_hhmm(value: str, fallback_min: int) -> int:
+    raw = str(value or "").strip()
+    if ":" not in raw:
+        return fallback_min
+    try:
+        h_s, m_s = raw.split(":", 1)
+        h, m = int(h_s), int(m_s)
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return h * 60 + m
+    except (TypeError, ValueError):
+        pass
+    return fallback_min
+
+
+def is_in_quiet_hours(
+    now_dt: datetime,
+    quiet_start: str = "23:00",
+    quiet_end: str = "08:30",
+    tz_name: str = "Asia/Shanghai",
+) -> bool:
+    """判断给定时间是否处于静默作息时段（默认 23:00–08:30 Asia/Shanghai）。"""
+    tz = _resolve_tz(tz_name)
+    aware = now_dt if now_dt.tzinfo is not None else now_dt.replace(tzinfo=timezone.utc)
+    local_dt = aware.astimezone(tz)
+    cur_min = local_dt.hour * 60 + local_dt.minute
+    start_min = _parse_hhmm(quiet_start, 23 * 60)
+    end_min = _parse_hhmm(quiet_end, 8 * 60 + 30)
+    if start_min == end_min:
+        return False
+    if start_min > end_min:
+        return cur_min >= start_min or cur_min < end_min
+    return start_min <= cur_min < end_min
+
+
+def resolve_reminder_stage(
+    hours_to_reset: float | None,
+    advance_hours: tuple[float, ...] | list[float] = (24, 12),
+    min_hours: float = 4.0,
+    *,
+    sprint_active: bool = False,
+) -> str | None:
+    """根据距重置剩余小时返回双阶段提醒标签：`"t24h"` / `"t12h"` / `"sprint_early"` / `None`。"""
+    if hours_to_reset is None:
+        return None
+    try:
+        h = float(hours_to_reset)
+        min_h = float(min_hours)
+    except (TypeError, ValueError):
+        return None
+    if h < min_h:
+        return None
+    adv = sorted(
+        {float(x) for x in (advance_hours or (24, 12)) if float(x) > 0},
+        reverse=True,
+    )
+    if not adv:
+        adv = [24.0, 12.0]
+    hi = adv[0]
+    lo = adv[-1]
+    upper = hi + 4.0
+    mid = (hi + lo) / 2.0 if len(adv) >= 2 else min_h
+
+    def _fmt_stage(val: float) -> str:
+        num = int(val) if float(val).is_integer() else val
+        return f"t{num}h"
+
+    if h > upper:
+        if sprint_active and h <= 48.0:
+            return "sprint_early"
+        return None
+    if len(adv) >= 2 and h >= mid:
+        return _fmt_stage(hi)
+    return _fmt_stage(lo)
+
 
 def infer_plan_tier(provider: str, entry: dict[str, Any] | None, config: dict[str, Any] | None = None) -> str:
     """将账号套餐归一化为三档：`20x` / `5x` / `standard`（默认保守禁升顶配）。"""
@@ -427,7 +519,15 @@ def evaluate_premium_upgrade(
     policy = config.get("premium_upgrade_policy") if isinstance(config.get("premium_upgrade_policy"), dict) else {}
     mode = str(policy.get("mode") or "off").strip().lower()
     if mode not in ("suggest", "auto"):
-        return {"mode": mode, "auto_switchable": [], "needs_owner_items": [], "notified_keys": []}
+        return {"mode": mode, "auto_switchable": [], "needs_owner_items": [], "notified_keys": [], "skipped": []}
+
+    rs = policy.get("reminder_schedule") if isinstance(policy.get("reminder_schedule"), dict) else None
+    use_reminder_schedule = rs is not None
+    rs_tz = str((rs or {}).get("timezone") or "Asia/Shanghai")
+    rs_quiet_start = str((rs or {}).get("quiet_hours_start") or "23:00")
+    rs_quiet_end = str((rs or {}).get("quiet_hours_end") or "08:30")
+    rs_advance = (rs or {}).get("advance_hours") or (24, 12)
+    rs_min_hours = float((rs or {}).get("min_hours_to_notify", 4.0))
 
     configured_tiers = policy.get("plan_tiers") if isinstance(policy.get("plan_tiers"), dict) else {}
 
@@ -471,6 +571,20 @@ def evaluate_premium_upgrade(
     auto_switchable: list[dict[str, Any]] = []
     needs_owner_items: list[dict[str, Any]] = []
     notified_keys: list[str] = []
+    skipped: list[dict[str, Any]] = []
+
+    def _gate_suggest_reminder(provider: str, hours: float | None, is_sprint: bool) -> tuple[bool, str | None]:
+        """若启用 reminder_schedule，执行静默时段与双阶段提醒窗口过滤。"""
+        if not use_reminder_schedule:
+            return True, None
+        if is_in_quiet_hours(ref, quiet_start=rs_quiet_start, quiet_end=rs_quiet_end, tz_name=rs_tz):
+            skipped.append({"provider": provider, "reason": "quiet_hours_deferred", "hours_to_reset": hours})
+            return False, None
+        stage = resolve_reminder_stage(hours, advance_hours=rs_advance, min_hours=rs_min_hours, sprint_active=is_sprint)
+        if stage is None:
+            skipped.append({"provider": provider, "reason": "outside_reminder_window", "hours_to_reset": hours})
+            return False, None
+        return True, stage
 
     def _hours_fallback(dyn: dict[str, Any], reset_at: str | None) -> float | None:
         h = dyn.get("hours_to_reset")
@@ -551,7 +665,6 @@ def evaluate_premium_upgrade(
             if gpt_target not in str(chat.get("model") or "").lower()
             and gpt_target not in str(chat.get("model_short") or "").lower()
         ]
-        dedup_key = f"gpt-sol:{gpt_reset_at}:{gpt_target}"
         selective_note = "（5x 档：按时间与重活选择性切用，不要全量常驻）" if gpt_scope == "selective_by_time" else ""
         if eligible_gpt:
             if mode == "auto":
@@ -576,36 +689,43 @@ def evaluate_premium_upgrade(
                             f"空闲 0.🧭主控自动升配至 {gpt_target}{selective_note}（重置后自动回落常规主力）"
                         ),
                     })
-            elif dedup_key not in notified:
-                bots_label = "、".join(b for b, _, _ in eligible_gpt)
-                trigger_desc = (
-                    "GPT 直接重置冲刺"
-                    if gpt_sprint_allowed
-                    else f"GPT 距周重置 {gpt_hours:.1f}h（<= {gpt_before_hours:g}h）且周余 {gpt_weekly_rem:.1f}%（>= {gpt_min_weekly:g}%）"
-                )
-                rem_desc = f"周余 {gpt_weekly_rem:.1f}%" if gpt_weekly_rem is not None else "周余未知"
-                hrs_desc = f"距重置 {gpt_hours:.1f}h" if gpt_hours is not None else f"重置 {gpt_reset_at}"
-                needs_owner_items.append({
-                    "category": "premium_upgrade_suggestion",
-                    "provider": "gpt-sol",
-                    "upgrade_model": gpt_target,
-                    "plan_tier": gpt_tier,
-                    "scope": gpt_scope,
-                    "dedup_key": dedup_key,
-                    "bot": "全服",
-                    "session_id": "",
-                    "affected_bots": [b for b, _, _ in eligible_gpt],
-                    "affected_count": len(eligible_gpt),
-                    "title": f"顶配升档建议[{gpt_tier}]：{len(eligible_gpt)} 条 0.🧭主控可升 {gpt_target}（{trigger_desc}）",
-                    "options": [f"全部升配至 {gpt_target}", "按重活选择性升配" if gpt_scope == "selective_by_time" else "保持常规主力不动"],
-                    "reason": (
-                        f"{trigger_desc}（套餐档位 {gpt_tier}，实时 {rem_desc}，{hrs_desc}），"
-                        f"当前有 {len(eligible_gpt)} 条空闲 0.🧭主控（{bots_label}）尚未在 {gpt_target}。"
-                        f"{selective_note}建议升顶配吃满智力红利，重置后将自动回落常规主力（Neon/Sol）；本周期仅提醒 1 次。"
-                    ),
-                })
-                notified[dedup_key] = {"at": ref_iso, "provider": "gpt-sol", "upgrade_model": gpt_target, "plan_tier": gpt_tier, "scope": gpt_scope, "count": len(eligible_gpt)}
-                notified_keys.append(dedup_key)
+            else:
+                allow_notify, stage = _gate_suggest_reminder("gpt-sol", gpt_hours, gpt_sprint_allowed)
+                dedup_key = f"gpt-sol:{gpt_reset_at}:{gpt_target}:{stage}" if stage else f"gpt-sol:{gpt_reset_at}:{gpt_target}"
+                if allow_notify and dedup_key not in notified:
+                    stage_tag = f"{REMINDER_STAGE_LABELS.get(stage, f'[{stage}]')} " if stage else ""
+                    bots_label = "、".join(b for b, _, _ in eligible_gpt)
+                    trigger_desc = (
+                        "GPT 直接重置冲刺"
+                        if gpt_sprint_allowed
+                        else f"GPT 距周重置 {gpt_hours:.1f}h（<= {gpt_before_hours:g}h）且周余 {gpt_weekly_rem:.1f}%（>= {gpt_min_weekly:g}%）"
+                    )
+                    rem_desc = f"周余 {gpt_weekly_rem:.1f}%" if gpt_weekly_rem is not None else "周余未知"
+                    hrs_desc = f"距重置 {gpt_hours:.1f}h" if gpt_hours is not None else f"重置 {gpt_reset_at}"
+                    item_gpt: dict[str, Any] = {
+                        "category": "premium_upgrade_suggestion",
+                        "provider": "gpt-sol",
+                        "upgrade_model": gpt_target,
+                        "plan_tier": gpt_tier,
+                        "scope": gpt_scope,
+                        "dedup_key": dedup_key,
+                        "bot": "全服",
+                        "session_id": "",
+                        "affected_bots": [b for b, _, _ in eligible_gpt],
+                        "affected_count": len(eligible_gpt),
+                        "title": f"{stage_tag}顶配升档建议[{gpt_tier}]：{len(eligible_gpt)} 条 0.🧭主控可升 {gpt_target}（{trigger_desc}）",
+                        "options": [f"全部升配至 {gpt_target}", "按重活选择性升配" if gpt_scope == "selective_by_time" else "保持常规主力不动"],
+                        "reason": (
+                            f"{stage_tag}{trigger_desc}（套餐档位 {gpt_tier}，实时 {rem_desc}，{hrs_desc}），"
+                            f"当前有 {len(eligible_gpt)} 条空闲 0.🧭主控（{bots_label}）尚未在 {gpt_target}。"
+                            f"{selective_note}建议升顶配吃满智力红利，重置后将自动回落常规主力（Neon/Sol）；本阶段仅提醒 1 次。"
+                        ),
+                    }
+                    if stage:
+                        item_gpt["reminder_stage"] = stage
+                    needs_owner_items.append(item_gpt)
+                    notified[dedup_key] = {"at": ref_iso, "provider": "gpt-sol", "upgrade_model": gpt_target, "plan_tier": gpt_tier, "scope": gpt_scope, "count": len(eligible_gpt), **({"stage": stage} if stage else {})}
+                    notified_keys.append(dedup_key)
 
     # ---- Gemini 侧：非 GPT 冲刺期，且按 infer_plan_tier("gemini-neon") 匹配 plan_tiers ----
     if not gpt_sprint_hit:
@@ -658,7 +778,6 @@ def evaluate_premium_upgrade(
                 and gem_target not in str(chat.get("model") or "").lower()
                 and gem_target not in str(chat.get("model_short") or "").lower()
             ]
-            dedup_key = f"gemini-neon:{neon_reset_at}:{gem_target}"
             selective_note = "（5x 档：按时间与重活选择性切用，不要全量常驻）" if gem_scope == "selective_by_time" else ""
             if eligible_gem:
                 if mode == "auto":
@@ -683,35 +802,44 @@ def evaluate_premium_upgrade(
                                 f"空闲 0.🧭主控自动升配至 {gem_target}{selective_note}（重置后自动回落常规主力）"
                             ),
                         })
-                elif dedup_key not in notified:
-                    bots_label = "、".join(b for b, _, _ in eligible_gem)
-                    needs_owner_items.append({
-                        "category": "premium_upgrade_suggestion",
-                        "provider": "gemini-neon",
-                        "upgrade_model": gem_target,
-                        "plan_tier": gem_tier,
-                        "scope": gem_scope,
-                        "dedup_key": dedup_key,
-                        "bot": "全服",
-                        "session_id": "",
-                        "affected_bots": [b for b, _, _ in eligible_gem],
-                        "affected_count": len(eligible_gem),
-                        "title": f"顶配升档建议[{gem_tier}]：{len(eligible_gem)} 条 0.🧭主控可升 {gem_target}（Gemini 距重置 {neon_hours:.1f}h 周余 {neon_weekly_rem:.1f}%）",
-                        "options": [f"全部升配至 {gem_target}", "按重活选择性升配" if gem_scope == "selective_by_time" else "保持 Neon 不动"],
-                        "reason": (
-                            f"Gemini 距周重置 {neon_hours:.1f}h（<= {gem_before_hours:g}h）、周余 {neon_weekly_rem:.1f}%（>= {gem_min_weekly:g}%）、"
-                            f"5h {neon_5h_rem:.1f}%（>= {gem_min_5h:g}%）（套餐档位 {gem_tier}），当前有 {len(eligible_gem)} 条空闲 0.🧭主控（{bots_label}）在 Neon。"
-                            f"{selective_note}建议升配至 {gem_target} 吃满智力红利，重置后将自动回落常规主力（Neon/Sol）；本周期仅提醒 1 次。"
-                        ),
-                    })
-                    notified[dedup_key] = {"at": ref_iso, "provider": "gemini-neon", "upgrade_model": gem_target, "plan_tier": gem_tier, "scope": gem_scope, "count": len(eligible_gem)}
-                    notified_keys.append(dedup_key)
+                else:
+                    gem_sprint_hit = sprint_active and sprint_provider == "gemini-neon"
+                    allow_notify, stage = _gate_suggest_reminder("gemini-neon", neon_hours, gem_sprint_hit)
+                    dedup_key = f"gemini-neon:{neon_reset_at}:{gem_target}:{stage}" if stage else f"gemini-neon:{neon_reset_at}:{gem_target}"
+                    if allow_notify and dedup_key not in notified:
+                        stage_tag = f"{REMINDER_STAGE_LABELS.get(stage, f'[{stage}]')} " if stage else ""
+                        bots_label = "、".join(b for b, _, _ in eligible_gem)
+                        item_gem: dict[str, Any] = {
+                            "category": "premium_upgrade_suggestion",
+                            "provider": "gemini-neon",
+                            "upgrade_model": gem_target,
+                            "plan_tier": gem_tier,
+                            "scope": gem_scope,
+                            "dedup_key": dedup_key,
+                            "bot": "全服",
+                            "session_id": "",
+                            "affected_bots": [b for b, _, _ in eligible_gem],
+                            "affected_count": len(eligible_gem),
+                            "title": f"{stage_tag}顶配升档建议[{gem_tier}]：{len(eligible_gem)} 条 0.🧭主控可升 {gem_target}（Gemini 距重置 {neon_hours:.1f}h 周余 {neon_weekly_rem:.1f}%）",
+                            "options": [f"全部升配至 {gem_target}", "按重活选择性升配" if gem_scope == "selective_by_time" else "保持 Neon 不动"],
+                            "reason": (
+                                f"{stage_tag}Gemini 距周重置 {neon_hours:.1f}h（<= {gem_before_hours:g}h）、周余 {neon_weekly_rem:.1f}%（>= {gem_min_weekly:g}%）、"
+                                f"5h {neon_5h_rem:.1f}%（>= {gem_min_5h:g}%）（套餐档位 {gem_tier}），当前有 {len(eligible_gem)} 条空闲 0.🧭主控（{bots_label}）在 Neon。"
+                                f"{selective_note}建议升配至 {gem_target} 吃满智力红利，重置后将自动回落常规主力（Neon/Sol）；本阶段仅提醒 1 次。"
+                            ),
+                        }
+                        if stage:
+                            item_gem["reminder_stage"] = stage
+                        needs_owner_items.append(item_gem)
+                        notified[dedup_key] = {"at": ref_iso, "provider": "gemini-neon", "upgrade_model": gem_target, "plan_tier": gem_tier, "scope": gem_scope, "count": len(eligible_gem), **({"stage": stage} if stage else {})}
+                        notified_keys.append(dedup_key)
 
     return {
         "mode": mode,
         "auto_switchable": auto_switchable,
         "needs_owner_items": needs_owner_items,
         "notified_keys": notified_keys,
+        "skipped": skipped,
     }
 
 
