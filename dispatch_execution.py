@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""v3 Layer 3 Execution Launcher: spawn supervised Orca `[工作者]` child workers (`orca orchestration worker-start`).
+"""v4 Layer 3 Execution Launcher: spawn supervised Orca `[工作者]` child workers (`orca orchestration worker-start`).
 
-- Default choice is `auto` (intelligently routes low->free, medium/high->helium when Neon is abundant to save wb2api credits, fallback dsh low/high; `group/lite` retired).
+- Default choice is `auto`: low uses free, medium/high balance the active load, sprint, quota and task kind.
 - `helium` checks Neon AGY quota eligibility before launch.
 - `self-neon` / `self-sol` require `--owner-approved` (when owner explicitly authorizes the expensive
   model to execute work itself, it STILL runs as an isolated Layer 3 `[工作者]` child worker that
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import socket
@@ -27,9 +28,15 @@ from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 
 OWNER_APPROVED_CHOICES = frozenset({"self-neon", "self-sol"})
-PAID_MAIN_CHOICES = frozenset({"helium", "terra", "dsh"})
+MAIN_POOLS = ("helium", "terra", "dsh")
+PAID_MAIN_CHOICES = frozenset(MAIN_POOLS)
 COMPLEXITY_LEVELS = ("low", "medium", "high")
 TASK_KINDS = ("auto", "frontend", "ui", "docs", "backend", "fix", "ops", "bulk", "review")
+TASK_KIND_PREFERENCES = {
+    "frontend": "helium", "ui": "helium", "docs": "helium",
+    "backend": "terra", "fix": "terra", "ops": "terra", "review": "terra",
+    "bulk": "dsh",
+}
 EXECUTION_CHOICES = ("freecode", "dsh", "free", "lite", "helium", "terra", "auto", "self-neon", "self-sol")
 EXECUTION_DEFAULTS = {
     "freecode": ("dsh", "freecode/deepseek-flash-1214", "low"),
@@ -46,7 +53,6 @@ DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
     "prefer_freecode_first": True,
     "freecode_fallback_chain": ["freecode", "wb2api", "helium", "free"],
     "wb2api_min_remaining_percent": 10.0,
-    "prefer_helium_for_medium": True,
     "redirect_dsh_to_helium": False,
     "prefer_helium_when_neon_weekly_min_percent": 30.0,
     "prefer_helium_when_neon_5h_min_percent": 10.0,
@@ -54,8 +60,8 @@ DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
     "standard_tier_min_5h_percent": 20.0,
     "prefer_helium_before_reset_hours": 48.0,
     "prefer_helium_before_reset_min_weekly_percent": 15.0,
-    "prefer_helium_when_wb2api_below_percent": 30.0,
-    "snapshot_cache_max_age_minutes": 20,
+    "snapshot_cache_max_age_minutes": 2,
+    "concurrency_soft_limits": dict.fromkeys(MAIN_POOLS, 1),
 }
 
 DEFAULT_FREECODE_CONFIG: dict[str, Any] = {
@@ -631,7 +637,7 @@ def _evaluate_5h_soft_gate(
 
     if h5_remaining is None:
         return True, floor
-    return h5_remaining >= floor, floor
+    return h5_remaining > 2.0 and h5_remaining >= floor, floor
 
 
 def _extract_sol_remaining(
@@ -795,9 +801,10 @@ def _to_float(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def _extract_neon_remaining(snapshot: dict[str, Any] | None) -> tuple[float | None, float | None]:
@@ -937,6 +944,96 @@ def _gpt_pro_quota_eligible(
     return False
 
 
+def probe_worker_concurrency(config: dict[str, Any] | None = None) -> dict[str, int] | None:
+    """Count active supervised workers by exact agent/model on this Orca host."""
+    choices = (config or {}).get("diy", {}).get("layers", {}).get("execution", {}).get("choices", {})
+    identities = {}
+    for pool in MAIN_POOLS:
+        agent, model, _ = EXECUTION_DEFAULTS[pool]
+        configured = choices.get(pool, {})
+        identities[f"{configured.get('agent', agent)}/{configured.get('model', model)}".lower()] = pool
+
+    counts = dict.fromkeys(MAIN_POOLS, 0)
+    command = [resolve_orca_bin(), "orchestration", "worker-list", "--environment", "local",
+               "--terminal-state", "active", "--limit", "100", "--json"]
+    env = os.environ.copy()
+    # An unbound caller sees every local Run, rather than only its own Run.
+    env.pop("ORCA_TERMINAL_HANDLE", None)
+    env.pop("ORCA_AGENT_SESSION_ID", None)
+    deadline = time.monotonic() + 5
+    seen_dispatches: set[str] = set()
+    seen_cursors: set[str] = set()
+    cursor_args: list[str] = []
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            proc = subprocess.run(
+                command + cursor_args, env=env, check=True, capture_output=True,
+                encoding="utf-8", errors="replace", timeout=remaining,
+            )
+            payload = json.loads(proc.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            return None
+        result = payload.get("result", payload)
+        if not isinstance(result, dict) or not isinstance(result.get("workers"), list):
+            return None
+        scope = result.get("scope")
+        if isinstance(scope, dict) and scope.get("source") == "bound":
+            return None
+        for row in result["workers"]:
+            if not isinstance(row, dict) or row.get("terminalState") != "active":
+                continue
+            if row.get("state") in ("succeeded", "failed", "stopped", "abandoned", "cancelled"):
+                continue
+            if row.get("liveness") == "exited" or row.get("outcome") not in (None, "in_progress"):
+                continue
+            dispatch_id = row.get("dispatchId")
+            pool = identities.get(str(row.get("agent") or "").lower())
+            if pool and isinstance(dispatch_id, str) and dispatch_id not in seen_dispatches:
+                counts[pool] += 1
+                seen_dispatches.add(dispatch_id)
+        cursor = result.get("nextCursor")
+        if cursor is None or cursor == "":
+            return counts
+        if not isinstance(cursor, str) or cursor in seen_cursors:
+            return None
+        seen_cursors.add(cursor)
+        cursor_args = ["--cursor", cursor]
+    return None
+
+
+def _score_execution_pools(
+    pools: dict[str, tuple[float | None, ...]],
+    *,
+    concurrency: dict[str, int] | None,
+    soft_limits: Any,
+    sprint_pool: str | None,
+    preferred_pool: str | None,
+) -> tuple[str, dict[str, Any]]:
+    scores = {}
+    for pool, windows in pools.items():
+        active = concurrency.get(pool, 0) if concurrency is not None else None
+        soft_limit = soft_limits.get(pool) if isinstance(soft_limits, dict) else None
+        if type(soft_limit) is not int or soft_limit < 1:
+            soft_limit = DEFAULT_EXECUTION_ROUTING["concurrency_soft_limits"][pool]
+        quota = min((max(0.0, min(100.0, pct)) for pct in windows if pct is not None), default=40.0)
+        affinity = 50 if pool == preferred_pool else 0
+        sprint = 200 if pool == sprint_pool and active == 0 else 0
+        scores[pool] = {
+            "active": active,
+            "soft_limit": soft_limit,
+            "at_soft_limit": active is not None and active >= soft_limit,
+            "quota_score": quota,
+            "task_kind_bonus": affinity,
+            "sprint_bonus": sprint,
+            "score": quota + affinity + sprint - 200 * (active or 0),
+        }
+    # Prefer a pool below its cap, but keep dispatching when every eligible pool is busy.
+    choice = max(scores, key=lambda pool: (not scores[pool]["at_soft_limit"], scores[pool]["score"]))
+    return choice, scores
+
+
 def resolve_auto_choice(
     snapshot: dict[str, Any] | None,
     *,
@@ -944,6 +1041,7 @@ def resolve_auto_choice(
     task_kind: str = "auto",
     config: dict[str, Any] | None = None,
     freecode_status: dict[str, Any] | None = None,
+    concurrency: dict[str, int] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """``--choice auto``：按 task-kind 与实时额度智能分流（Helium / Terra / DeepSeek / free）。"""
     level = str(complexity or "medium").strip().lower()
@@ -956,10 +1054,6 @@ def resolve_auto_choice(
     policy_cfg = _get_execution_routing_policy(config)
     fc_cfg = _get_freecode_config(config)
     freecode_first = bool(fc_cfg.get("enabled", False)) and bool(policy_cfg.get("prefer_freecode_first", True))
-    prefer_helium_for_medium = bool(policy_cfg.get("prefer_helium_for_medium", True))
-    wb2api_below_pct = _to_float(policy_cfg.get("prefer_helium_when_wb2api_below_percent"))
-    if wb2api_below_pct is None:
-        wb2api_below_pct = 30.0
     wb2api_min_pct = _to_float(policy_cfg.get("wb2api_min_remaining_percent"))
     if wb2api_min_pct is None:
         wb2api_min_pct = 10.0
@@ -1031,34 +1125,7 @@ def resolve_auto_choice(
         info["reason"] = "complexity_low_free"
         return "free", info
 
-    if kind in ("frontend", "ui", "docs"):
-        if helium_auto_ok:
-            choice, reason = "helium", f"task_kind_{kind}_prefer_helium"
-        elif terra_auto_ok:
-            choice, reason = "terra", f"task_kind_{kind}_fallback_terra"
-        else:
-            choice, reason = "dsh", f"task_kind_{kind}_fallback_dsh"
-        info["choice"] = choice
-        info["reason"] = reason
-        return choice, info
-
-    if kind in ("backend", "fix", "ops", "review"):
-        if terra_auto_ok:
-            choice, reason = "terra", f"task_kind_{kind}_prefer_terra"
-        elif helium_auto_ok:
-            choice, reason = "helium", f"task_kind_{kind}_fallback_helium"
-        else:
-            choice, reason = "dsh", f"task_kind_{kind}_fallback_dsh"
-        info["choice"] = choice
-        info["reason"] = reason
-        return choice, info
-
-    if kind == "bulk":
-        info["choice"] = "dsh"
-        info["reason"] = "task_kind_bulk_prefer_dsh"
-        return "dsh", info
-
-    if freecode_first:
+    if freecode_first and kind == "auto":
         fc_status = freecode_status if freecode_status is not None else probe_freecode_status(config)
         fc_model, fc_reason, fc_details = select_freecode_model(fc_status, complexity=level, config=config)
         info["freecode"] = fc_details
@@ -1088,34 +1155,35 @@ def resolve_auto_choice(
         info["reason"] = f"all_primary_unavailable_fallback_free:{fc_reason}"
         return "free", info
 
-    if level == "high":
-        if before_reset_window:
-            choice, reason = "helium", "before_reset_prefer_helium"
-        elif regular_abundant:
-            choice, reason = "helium", "complexity_high_prefer_helium"
-        elif not helium_ok and terra_auto_ok:
-            choice, reason = "terra", "complexity_high_helium_unavailable_terra"
-        else:
-            choice, reason = "dsh", "complexity_high_default_dsh"
-            info["recommended_effort"] = "high"
-            if helium_ok:
-                info["hint"] = "helium 可用但低于充裕门槛：如需更高质量，可显式 --choice helium"
-    else:
-        budget_exhausted = provider in (None, "none") or provider_tier == "exhausted"
-        wb2api_low = wb2api_pct is not None and wb2api_pct < wb2api_below_pct
-        if budget_exhausted:
-            choice, reason = "free", "budget_exhausted_fallback_free"
-        elif before_reset_window:
-            choice, reason = "helium", "before_reset_prefer_helium"
-        elif regular_abundant and (prefer_helium_for_medium or wb2api_low):
-            choice, reason = "helium", "wb2api_save_prefer_helium"
-        elif not helium_ok and terra_auto_ok:
-            choice, reason = "terra", "complexity_medium_helium_unavailable_terra"
-        else:
-            choice, reason = "dsh", "complexity_medium_default_dsh"
+    pools = {}
+    if helium_auto_ok:
+        pools["helium"] = (neon_weekly, neon_5h)
+    if terra_auto_ok:
+        pools["terra"] = (terra_state["gpt_weekly"], terra_state["gpt_5h"])
+    # Native Flash is available without the optional wb2api quota adapter.
+    if wb2api_status in (None, "disabled", "ok") and (wb2api_pct is None or wb2api_pct >= wb2api_min_pct):
+        pools["dsh"] = (wb2api_pct,)
 
-    info["choice"] = choice
-    info["reason"] = reason
+    sprint_provider = decision.get("sprint_provider") or dynamic_budget.get("sprint_provider")
+    sprint_active = decision.get("sprint_active") or dynamic_budget.get("sprint_active")
+    simultaneous = decision.get("simultaneous_reset") or dynamic_budget.get("simultaneous_reset")
+    sprint_pool = None
+    if sprint_active and not simultaneous:
+        sprint_pool = {"gemini-neon": "helium", "gpt-sol": "terra"}.get(sprint_provider)
+
+    choice, scores = "free", {}
+    if pools:
+        choice, scores = _score_execution_pools(
+            pools, concurrency=concurrency, soft_limits=policy_cfg.get("concurrency_soft_limits"),
+            sprint_pool=sprint_pool, preferred_pool=TASK_KIND_PREFERENCES.get(kind),
+        )
+    info.update(
+        choice=choice,
+        reason="worker_pool_score" if pools else "all_primary_unavailable_fallback_free",
+        concurrency=concurrency,
+        sprint_pool=sprint_pool,
+        pool_scores=scores,
+    )
     return choice, info
 
 
@@ -1177,8 +1245,9 @@ def execution_choice_allowed(
 
 def read_quota_snapshot(config_path: str) -> dict[str, Any]:
     collector = Path(__file__).resolve().with_name("collect_quota.py")
+    state_dir = Path(config_path).resolve().parent / "out"
     result = subprocess.run(
-        [sys.executable, str(collector), "--config", config_path],
+        [sys.executable, str(collector), "--config", config_path, "--state-dir", str(state_dir), "--read-only"],
         check=True,
         capture_output=True,
         text=True,
@@ -1197,7 +1266,7 @@ def load_quota_snapshot_cached(
     routing_cfg = (config or {}).get("execution_routing") or {}
     max_age_min = _to_float(routing_cfg.get("snapshot_cache_max_age_minutes"))
     if max_age_min is None:
-        max_age_min = 20.0
+        max_age_min = DEFAULT_EXECUTION_ROUTING["snapshot_cache_max_age_minutes"]
     snapshot_path = Path(config_path).resolve().parent / "out" / "unified-quota-live.json"
     if max_age_min > 0 and snapshot_path.is_file():
         try:
@@ -1295,13 +1364,13 @@ def main() -> int:
         "--complexity",
         choices=COMPLEXITY_LEVELS,
         default="medium",
-        help="Task complexity for --choice auto: low->free / medium|high->helium when Neon abundant, else terra/dsh.",
+        help="Task complexity for --choice auto: low uses free, medium/high balance the three main pools.",
     )
     parser.add_argument(
         "--task-kind",
         choices=TASK_KINDS,
         default="auto",
-        help="Optional v4 task kind routing for --choice auto: frontend|ui|docs->helium, backend|fix|ops->terra, bulk->dsh.",
+        help="Optional scoring preference: frontend/ui/docs for Helium, backend/fix/ops/review for Terra, bulk for DeepSeek.",
     )
     parser.add_argument("--owner-approved", action="store_true", help="Required for self-neon / self-sol.")
     parser.add_argument(
@@ -1408,20 +1477,26 @@ def main() -> int:
         and not args.strict_choice
         and bool(policy_cfg.get("redirect_dsh_to_helium", False))
     )
-    if choice in ("freecode", "helium", "terra", "auto") or should_redirect_dsh:
+    auto_main_pool = choice == "auto" and args.complexity != "low"
+    if auto_main_pool or choice in ("freecode", "helium", "terra") or should_redirect_dsh:
         snapshot = load_quota_snapshot_cached(args.config, config)
 
     fc_status_override: dict[str, Any] | None = None
-    if args.simulate_freecode_state:
+    if args.simulate_freecode_state and (choice != "auto" or args.complexity != "low"):
         fc_status_override = _simulate_freecode_status(args.simulate_freecode_state, config)
 
     if choice == "auto":
+        freecode_first = (
+            args.task_kind == "auto" and _get_freecode_config(config)["enabled"] and policy_cfg["prefer_freecode_first"]
+        )
+        concurrency = probe_worker_concurrency(config) if auto_main_pool and not freecode_first else None
         choice, auto_info = resolve_auto_choice(
             snapshot,
             complexity=args.complexity,
             task_kind=args.task_kind,
             config=config,
             freecode_status=fc_status_override,
+            concurrency=concurrency,
         )
     elif choice == "freecode":
         fc_status = fc_status_override if fc_status_override is not None else probe_freecode_status(config)
@@ -1483,6 +1558,7 @@ def main() -> int:
         choice,
         snapshot,
         owner_approved=args.owner_approved,
+        config=config,
     )
     if not allowed:
         raise SystemExit(f"执行选项不可用: {reason}")

@@ -504,6 +504,7 @@ def scan(
                     "bot": name,
                     "chat_id": chat_id,
                     "title": title,
+                    "is_home": bool(chat.get("home", chat.get("isHome", title == "Home"))),
                     "snippet": snippet,
                     "last_activity_at": chat.get("lastActivityAt"),
                 }
@@ -589,6 +590,7 @@ def scan(
                 "bot": name,
                 "chat_id": sid,
                 "title": title,
+                "is_home": bool(chat.get("home", chat.get("isHome", title == "Home"))),
                 "snippet": res.get("snippet") or "",
                 "error_source": res.get("error_source") or "trailing_error_entry",
                 "tail_state": res.get("state"),

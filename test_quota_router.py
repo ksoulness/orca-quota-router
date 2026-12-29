@@ -623,7 +623,7 @@ class DispatchExecutionChoiceTests(unittest.TestCase):
         self.assertEqual(dispatch_execution.resolve_auto_choice(self.SNAPSHOT, complexity="medium")[0], "dsh")
         choice, info = dispatch_execution.resolve_auto_choice(self.SNAPSHOT, complexity="high")
         self.assertEqual(choice, "dsh")
-        self.assertEqual(info["recommended_effort"], "high")
+        self.assertEqual(info["complexity"], "high")
         self.assertFalse(info["helium_available"])
 
     def test_auto_high_prefers_helium_when_neon_is_eligible(self):
@@ -637,10 +637,11 @@ class DispatchExecutionChoiceTests(unittest.TestCase):
         self.assertEqual(choice, "helium")
         self.assertTrue(info["helium_available"])
         self.assertTrue(info["helium_abundant"])
-        self.assertEqual(info["reason"], "complexity_high_prefer_helium")
+        self.assertEqual(info["reason"], "worker_pool_score")
 
     def test_auto_medium_falls_back_to_free_when_budget_exhausted(self):
         snapshot = {
+            "wb2api": {"status": "ok", "remaining_percent": 2.0},
             "routing": {
                 "decision": {"provider": "gpt-sol"},
                 "dynamic_budget": {"gpt-sol": {"budget_tier": "exhausted"}},
@@ -648,10 +649,10 @@ class DispatchExecutionChoiceTests(unittest.TestCase):
         }
         choice, info = dispatch_execution.resolve_auto_choice(snapshot, complexity="medium")
         self.assertEqual(choice, "free")
-        self.assertEqual(info["reason"], "budget_exhausted_fallback_free")
+        self.assertEqual(info["reason"], "all_primary_unavailable_fallback_free")
 
         no_route = {"routing": {"decision": {"provider": "none", "status": "owner_decision_required"}}}
-        self.assertEqual(dispatch_execution.resolve_auto_choice(no_route, complexity="medium")[0], "free")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(no_route, complexity="medium")[0], "dsh")
 
     def test_self_choices_still_require_owner_approval(self):
         allowed, reason = dispatch_execution.execution_choice_allowed("self-sol", self.SNAPSHOT)

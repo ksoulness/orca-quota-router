@@ -249,6 +249,19 @@ class InstallOrcaIntegrationTests(unittest.TestCase):
         # 必须落在第一层规则段落里，不越级写进第二层
         self.assertIn(self.CROSS_BOT_POLICY, policy.split("2. **第二层")[0])
 
+    def test_top_guard_assigns_work_and_reporting_to_the_dispatching_layer(self):
+        guard = inst.build_top_guard("BizBot")
+        self.assertIn("禁止亲自改文件、读代码、跑业务命令或排查脚本、做复杂分析", guard)
+        self.assertIn("由 L1 直派 L3，且只由 L1 管理", guard)
+        self.assertIn("由接单的 L2 管理自己派出的 L3", guard)
+        self.assertIn("3–5 句明文汇报", guard)
+        self.assertIn("保持原模型，豁免冲刺、回落和撞限自动切换", guard)
+        self.assertIn("三层体系内仅 L1 Home 可给主人建立决策卡", guard)
+        self.assertIn("L2 和 L3 禁止直接建卡或向主人提问", guard)
+        self.assertIn("主人手动新建的独立或临时聊天豁免本条", guard)
+        home_tools = next(line for line in guard.splitlines() if line.startswith("- **Home 工具范围**"))
+        self.assertNotIn("rollover_analysis.py", home_tools)
+
     def test_skill_source_documents_single_owner_needs_you_dedup(self):
         skill = inst.SOURCE_SKILL.read_text(encoding="utf-8")
         self.assertIn("Single-Owner Item & Needs-You Deduplication across Bots", skill)

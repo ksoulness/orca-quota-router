@@ -123,7 +123,10 @@ def scan_all_bot_chats(
     for auto in autos:
         if not auto.get("enabled"):
             continue
-        chat_sid = str(((auto.get("bot") or {}).get("chat") or {}).get("sessionId") or "").strip()
+        bot_meta = auto.get("bot") or {}
+        if bot_meta.get("runsIn") == "new":
+            continue
+        chat_sid = str((bot_meta.get("chat") or {}).get("sessionId") or "").strip()
         if chat_sid:
             autos_by_sid.setdefault(chat_sid, []).append(
                 {
@@ -163,7 +166,7 @@ def scan_all_bot_chats(
             agent_name = str(ag.get("agent") or "").strip()
             state = str(ag.get("state") or ag.get("status") or "unknown").strip().lower()
             title = str(c.get("title") or "").strip() or "(无标题)"
-            is_home = bool(c.get("isHome")) or title == "Home"
+            is_home = bool(c.get("home", c.get("isHome", title == "Home")))
             rows.append(
                 {
                     "bot": bname,

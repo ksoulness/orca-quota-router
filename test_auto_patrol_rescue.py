@@ -49,7 +49,7 @@ class AutoPatrolRescueTests(unittest.TestCase):
             model_chats={"chats": [{"bot": "Poly-GCN", "session_id": "s-l2", "title": "0.🧭主控", "family": "gemini", "agent": "antigravity", "model": "gemini-4-neon", "model_short": "gemini-4-neon (high)", "busy": False}]},
             failed_queues={"chats": []},
             state={"rescued": {}},
-            config=self.cfg,
+            config={**self.cfg, "analysis_chats": {"Poly-GCN": {"session_id": "s-l2"}}},
         )
         self.assertTrue(res["has_action"])
         self.assertEqual(len(res["auto_switchable"]), 1)
@@ -72,7 +72,7 @@ class AutoPatrolRescueTests(unittest.TestCase):
             ]},
             failed_queues={"chats": [{"bot": "Poly-GCT", "session_id": "s-q", "title": "3.📦", "failed_count": 1, "cards": [{"reason": "unexpected internal 500", "kind": "unknown"}]}]},
             state={"rescued": {}},
-            config=self.cfg,
+            config={**self.cfg, "analysis_chats": {"Win": {"session_id": "s-win"}}},
         )
         cats = {x["category"] for x in res["needs_owner_items"]}
         self.assertIn("session_corrupted", cats)
@@ -94,12 +94,54 @@ class AutoPatrolRescueTests(unittest.TestCase):
             model_chats={"chats": [{"bot": "Alpha", "session_id": "s-a", "title": "0.🧭主控", "family": "gemini", "agent": "antigravity", "model": "gemini-4-neon", "model_short": "gemini-4-neon (high)", "busy": False}]},
             failed_queues={"chats": []},
             state={"rescued": {}},
-            config=self.cfg,
+            config={**self.cfg, "analysis_chats": {"Alpha": {"session_id": "s-a"}}},
         )
         self.assertTrue(res["has_action"])
         self.assertEqual(len(res["auto_switchable"]), 1)
         self.assertEqual(res["auto_switchable"][0]["to_preset"], "sol")
         self.assertIn("5h", res["auto_switchable"][0]["reason"])
+
+
+class ManualChatPatrolTests(unittest.TestCase):
+    def _classify(self, *, sprint=False, failure=None, automations=(), previous_sprint=False):
+        decision = {"status": "ok", "provider": "gpt-sol"}
+        if sprint:
+            decision.update(sprint_active=True, sprint_provider="gpt-sol")
+        chats = [
+            {"bot": "Test", "session_id": sid, "title": title, "is_home": is_home,
+             "agent": "antigravity", "model": "gemini-4-neon", "family": "gemini", "busy": False}
+            for sid, title, is_home in [
+                ("home", "Renamed Home", True), ("analysis", "Fixed analysis", False),
+                ("fixed", "Fixed automation", False), ("manual", "Home", False),
+                ("temporary", "0.🧭主控", False),
+            ]
+        ]
+        issues = [{"kind": "model_or_quota_failure", "chat_id": "manual", "snippet": failure}] if failure else []
+        return auto_patrol_rescue.classify_patrol(
+            quota={"routing": {"decision": decision}, "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 1.0},
+                {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "remaining_percent": 70.0},
+            ]},
+            supervise={"issues": issues}, model_chats={"chats": chats}, failed_queues={},
+            state={"sprint_switched": {"manual": {"bot": "Test"}}} if previous_sprint else {},
+            config={"analysis_chats": {"Test": {"session_id": "analysis"}}}, automations=list(automations),
+        )
+
+    def test_hard_failure_only_alerts_for_manual_chat_and_preserves_fixed_automation(self):
+        res = self._classify(failure="429 quota exhausted", automations=[
+            {"enabled": True, "bot": {"runsIn": "fixed", "chat": {"sessionId": "fixed"}}},
+            {"enabled": True, "bot": {"runsIn": "new", "chat": {"sessionId": "temporary"}}},
+        ])
+        self.assertEqual({x["session_id"] for x in res["auto_switchable"]}, {"home", "analysis", "fixed"})
+        self.assertEqual([x["category"] for x in res["needs_owner_items"]], ["manual_chat_model_failure"])
+        self.assertEqual(res["auto_retryable"], [])
+
+    def test_manual_or_temporary_chat_never_enters_sprint_or_restore(self):
+        for options in ({"sprint": True}, {"previous_sprint": True}):
+            with self.subTest(options=options):
+                res = self._classify(**options)
+                self.assertEqual({x["session_id"] for x in res["auto_switchable"]}, {"home", "analysis"})
+                self.assertEqual(res["needs_owner_items"], [])
 
 
 class TrailingErrorPatrolTests(unittest.TestCase):
@@ -200,7 +242,7 @@ class TrailingErrorPatrolTests(unittest.TestCase):
             },
             failed_queues={"chats": []},
             state={"rescued": {}},
-            config=self.cfg,
+            config={**self.cfg, "analysis_chats": {"Poly-GCN": {"session_id": "s-l2"}}},
         )
         self.assertTrue(res["has_action"])
         self.assertEqual(len(res["auto_switchable"]), 1)
@@ -1784,6 +1826,7 @@ class PremiumUpgradePolicyTests(unittest.TestCase):
                     "bot": "Alpha",
                     "session_id": "s-alpha",
                     "title": "0.🧭主控：分析与规划，Neon",
+                    "is_home": True,
                     "agent": "antigravity",
                     "model": "gemini-4-neon",
                     "model_short": "gemini-4-neon (high)",

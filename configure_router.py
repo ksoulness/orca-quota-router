@@ -369,7 +369,6 @@ def detect_environment(
 
     existing_exec_routing = config.get("execution_routing") if isinstance(config.get("execution_routing"), dict) else {}
     recommended_execution_routing = {
-        "prefer_helium_for_medium": bool(existing_exec_routing.get("prefer_helium_for_medium", True)),
         "redirect_dsh_to_helium": bool(existing_exec_routing.get("redirect_dsh_to_helium", has_helium)),
         "prefer_helium_when_neon_weekly_min_percent": float(
             existing_exec_routing.get("prefer_helium_when_neon_weekly_min_percent", 30.0)
@@ -383,10 +382,10 @@ def detect_environment(
         "prefer_helium_before_reset_min_weekly_percent": float(
             existing_exec_routing.get("prefer_helium_before_reset_min_weekly_percent", 15.0)
         ),
-        "prefer_helium_when_wb2api_below_percent": float(
-            existing_exec_routing.get("prefer_helium_when_wb2api_below_percent", 30.0)
+        "snapshot_cache_max_age_minutes": existing_exec_routing.get("snapshot_cache_max_age_minutes", 2),
+        "concurrency_soft_limits": existing_exec_routing.get(
+            "concurrency_soft_limits", {"helium": 1, "terra": 1, "dsh": 1}
         ),
-        "snapshot_cache_max_age_minutes": int(existing_exec_routing.get("snapshot_cache_max_age_minutes", 20)),
     }
 
     recommended_execution_choices: dict[str, dict[str, Any]] = {

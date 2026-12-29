@@ -100,6 +100,22 @@ class CollectQuotaSourceModeTests(unittest.TestCase):
         self.assertIn("magpie.quota", src_names)
         self.assertNotIn("orca.codex.quota", src_names)
 
+    def test_read_only_collect_uses_reset_signals_without_writing_runtime_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            reset = state_dir / "reset-signals.json"
+            previous = state_dir / "last-quota-snapshot.json"
+            reset.write_text('{"events": []}', encoding="utf-8")
+            previous.write_text('{"providers": {}}', encoding="utf-8")
+            with (
+                mock.patch.object(collect_quota, "_run_json", return_value=({}, {"ok": True})),
+                mock.patch.object(collect_quota, "decide_route", wraps=collect_quota.decide_route) as decide,
+            ):
+                collect_quota.collect({}, read_only=True, state_dir=tmp)
+            self.assertEqual(decide.call_args.kwargs["reset_signals"], {"events": []})
+            self.assertEqual(reset.read_text(encoding="utf-8"), '{"events": []}')
+            self.assertEqual(previous.read_text(encoding="utf-8"), '{"providers": {}}')
+
 
 if __name__ == "__main__":
     unittest.main()

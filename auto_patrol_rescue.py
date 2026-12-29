@@ -964,6 +964,19 @@ def classify_patrol(
     exempt_switch_sids = {str(x) for x in ((config.get("chat_switch") or {}).get("exempt_sessions") or [])}
     # P0-2: 提前构建底座锁定映射，任何 auto_switchable 入队前均须校验 preset_allowed_for_vendor()
     vendor_locked_map = build_vendor_locked_analysis_map(config)
+    managed_sids = set(vendor_locked_map)
+    for rec in (config.get("analysis_chats") or {}).values():
+        if isinstance(rec, dict) and rec.get("session_id"):
+            managed_sids.add(str(rec["session_id"]).strip())
+    for sid, chat in by_sid.items():
+        if chat.get("is_home", chat.get("title") == "Home") or chat.get("automations"):
+            managed_sids.add(sid)
+    for auto in automations or []:
+        bot_meta = auto.get("bot") or {}
+        if auto.get("enabled") and bot_meta.get("runsIn") != "new":
+            sid = str((bot_meta.get("chat") or {}).get("sessionId") or "").strip()
+            if sid:
+                managed_sids.add(sid)
     auto_switchable: list[dict[str, Any]] = []
     auto_retryable: list[dict[str, Any]] = []
     skipped_soon_automation_retry: list[dict[str, Any]] = []
@@ -972,8 +985,14 @@ def classify_patrol(
     needs_owner_items: list[dict[str, Any]] = []
     seen_sids: set[str] = set()
 
+    def _can_switch(sid: str) -> bool:
+        # Group seats have their own same-agent restriction below.
+        return sid not in exempt_switch_sids and (sid in managed_sids or sid.startswith("bot-group-"))
+
     def _enqueue_switch(item: dict[str, Any]) -> bool:
         s_id = str(item.get("session_id") or "").strip()
+        if not _can_switch(s_id):
+            return False
         locked_v = vendor_locked_map.get(s_id, (None, None))[1]
         to_p = item.get("to_preset")
         if locked_v and not preset_allowed_for_vendor(to_p, locked_v):
@@ -1031,6 +1050,20 @@ def classify_patrol(
         issue_extra: dict[str, Any] = {"error_source": error_source} if error_source else {}
         if trailing_tail:
             issue_extra["snippet"] = snippet[:260]
+
+        if chat is None and issue.get("is_home"):
+            managed_sids.add(sid)
+        if not _can_switch(sid):
+            needs_owner_items.append({
+                "category": "manual_chat_model_failure",
+                "bot": bot,
+                "session_id": sid,
+                "title": title,
+                "model": (chat or {}).get("model_short") or model_l or agent_l,
+                "reason": f"独立会话保留原模型，请人工处理失败：{snippet[:140]}",
+                **issue_extra,
+            })
+            continue
 
         if any(k in model_l for k in PROTECTED_MODELS):
             needs_owner_items.append({
@@ -1264,7 +1297,7 @@ def classify_patrol(
 
     for c in model_chats.get("chats") or []:
         sid = c["session_id"]
-        if sid in exempt_switch_sids:
+        if not _can_switch(sid):
             continue
         if sid in seen_sids or in_cooldown(state, sid, ref):
             continue
@@ -1342,7 +1375,7 @@ def classify_patrol(
             if not isinstance(rec, dict):
                 continue
             sid = str(rec.get("session_id") or "").strip()
-            if not sid or sid in seen_sids:
+            if not sid or not _can_switch(sid) or sid in seen_sids:
                 continue
             locked_vendor = vendor_locked_map.get(sid, (None, None))[1]
             if locked_vendor and not preset_allowed_for_vendor(sprint_preset, locked_vendor):
@@ -1373,6 +1406,8 @@ def classify_patrol(
         auto_restore = bool((config.get("premium_upgrade_policy") or {}).get("auto_restore_after_reset", True))
         if auto_restore:
             for sid, info in list(sprint_switched.items()):
+                if not _can_switch(sid):
+                    continue
                 # 老大手动拍板的冲刺（无精确信号）：窗口内不自动回落，到点后才回落
                 _until = info.get("manual_sprint_until") if isinstance(info, dict) else None
                 if _until:
@@ -1421,6 +1456,16 @@ def classify_patrol(
     for row in failed_queues.get("chats") or []:
         sid = row["session_id"]
         cards = row.get("cards") or []
+        if sid in by_sid and sid not in managed_sids and not sid.startswith("bot-group-"):
+            if cards and sid not in seen_sids:
+                needs_owner_items.append({
+                    "category": "manual_chat_failed_queue",
+                    "bot": row["bot"],
+                    "session_id": sid,
+                    "title": row["title"],
+                    "reason": "独立会话的失败排队消息需人工处理。",
+                })
+            continue
         reasons = [str(c.get("reason") or "") for c in cards]
         kinds = [str(c.get("kind") or "") for c in cards]
         # Known transient auth/network unreachable or usage limit cards -> auto-clearable (and if quota-driven, switch handles it)

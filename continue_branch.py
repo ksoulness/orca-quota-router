@@ -12,7 +12,7 @@ from typing import Any
 
 from dispatch_branch import branch_spec, run_collector
 from quota_router import load_config, resolve_orca_bin
-from switch_chat import resolve_chat_model_cli, switch_chat
+from switch_chat import inspect_chat, resolve_chat_model_cli, switch_chat
 
 
 def load_progress(path: str | None, inline: str) -> str:
@@ -47,6 +47,7 @@ def main() -> int:
     parser.add_argument("--old-session")
     parser.add_argument("--title")
     parser.add_argument("--config")
+    parser.add_argument("--preserve-model", action="store_true", help="Keep the old chat's agent, model and effort on rollover.")
     parser.add_argument(
         "--mode",
         choices=("in-place", "new-branch"),
@@ -61,9 +62,18 @@ def main() -> int:
     args = parser.parse_args()
 
     config = load_config(args.config)
-    snapshot = run_collector(args.config)
-    route: dict[str, Any] = snapshot["routing"]["decision"]
-    selected = branch_spec(route, config)
+    if args.preserve_model:
+        if args.mode != "new-branch" or not args.old_session:
+            parser.error("--preserve-model requires --mode new-branch and --old-session")
+        current = inspect_chat(args.old_session, config=config)
+        selected = (current.get("agent"), current.get("model"), current.get("effort"))
+        if not all(selected):
+            raise SystemExit("无法核实原会话的底座、模型和 effort，暂缓换卷。")
+        route = {"status": "original_model_preserved", "agent": selected[0], "model": selected[1], "effort": selected[2]}
+    else:
+        snapshot = run_collector(args.config)
+        route = snapshot["routing"]["decision"]
+        selected = branch_spec(route, config)
     progress = load_progress(args.progress_file, args.progress)
     handoff = {
         "original_task": args.task,
@@ -141,6 +151,11 @@ def main() -> int:
                 raise SystemExit(f"原地切换不可用且已禁用新开分支兜底: {in_place_error}")
 
     prompt = f"""任务名称：{title}
+
+原会话已换卷，继续使用原底座、模型和 effort。请按交接内容续接，保留工作区和已完成事项，遇到模型硬错误时提醒主人。
+
+{json.dumps(handoff, ensure_ascii=False, indent=2)}
+""" if args.preserve_model else f"""任务名称：{title}
 
 这是一个额度耗尽后的续接分支（兜底新建）。
 

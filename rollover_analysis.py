@@ -1437,6 +1437,7 @@ def continue_branch_new_chat(
         "new-branch",
         "--old-session",
         session_id,
+        "--preserve-model",
     ]
     if config_path:
         cmd += ["--config", str(config_path)]

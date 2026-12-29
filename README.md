@@ -53,7 +53,7 @@ flowchart TD
     Owner["用户 / 定时任务 / 跨 Bot Handoff"] --> L1["第一层：业务 Bot 主聊天<br/>dsh / DeepSeek V4.1 Flash (low)<br/>⛔ 严禁亲自敲业务命令，只做分流/换卷/回执"]
 
     L1 -->|"极简纯文字问答"| L1Ans["主聊天直接回答"]
-    L1 -->|"明确机械小活 / 跨 Bot 只读取证"| L3["第三层：[工作者] 子聊天<br/>orca orchestration worker-start<br/>双主力 = wb2api Flash + AGY Helium<br/>free 仅简单活与兜底 · 完成后 2m 自动关闭"]
+    L1 -->|"明确机械小活 / 跨 Bot 只读取证"| L3["第三层：[工作者] 子聊天<br/>orca orchestration worker-start<br/>三主力 = Helium + Terra + DeepSeek<br/>free 仅简单活与兜底 · 完成后 2m 自动关闭"]
     L1 -->|"故障排查 / 数据分析 / 策略规划<br/>dispatch_branch.py"| L2["第二层：每 Bot 固定 1 条<br/>0.🧭主控：分析与规划，Neon / Sol<br/>常规保续航 · 三档套餐矩阵(20x/5x/standard)升顶配"]
     L2 -->|"拍板派发执行<br/>dispatch_execution.py"| L3
 
@@ -69,7 +69,7 @@ flowchart TD
 ### 为什么需要三层 + 顶置硬禁令？
 
 - **省掉 70%+ 贵模型消耗**：廉价 `dsh Flash` 做前台总控，贵模型（Gemini Neon / GPT Pro Sol）只集中在每 Bot 唯一的 `0.🧭主控` 做分析规划，真正跑命令、改代码、查日志全部下沉到 2 分钟自动关闭的第三层 `[工作者]`（以及免费 `nas/group/lite` 机械定时任务）。
-- **防止第一层越权撸活、原地轮询与漏建事项（且保留专项聊天特区）**：实测发现，轻量模型（`dsh` Flash `low`）容易被 `SOUL.md` 上半段的业务指令带偏，出现主聊天直接敲 `pwsh`、派完工作者原地死等轮询、或把待拍板只用纯文字发在聊天里而不进右侧 `Needs you` 卡片三大通病。本仓库的 `install_orca_integration.py` 会将 **`## ⛔ 第一层主聊天工具硬禁令`** 直接置顶插入每个三层 Bot 的 `SOUL.md` 紧跟标题之后，锁死五条铁律：**禁敲业务命令 · 派完即停禁轮询 · 待拍板必进右侧 `Needs you` · 跨 Bot 单口出卡 · `handoff` 必回执不吞单**；同时明确**作用域仅限「主聊天（Home）」与「`0.🧭主控`」**——主人在 Bot 下手动新建的其他独立特殊聊天自动豁免三层分流限制与自动换卷（仍保留 30m 无额度自动切模型兜底）。
+- **受管制 Bot 的 Home**。除 `three_layer_exempt_bots` 外，L1 Home 只派发、管理自己直派的 L3、收到回执后用 3–5 句明文汇报，并为待决事项建 `Needs you`。L1 禁止亲自改文件、读代码、跑业务命令或排查脚本、做复杂分析。无需分析的明确工作由 L1 直派 L3，且只由 L1 管理。复杂任务交 `💎agy主控` 或 `🧭gpt主控`，由接单的 L2 管理自己派出的 L3 并验收回报。 受管制 Bot 的三层分流约束 Home 和注册的第二层主控。手动新建的独立或临时聊天可直接执行，保持原模型，豁免冲刺、回落和撞限自动切换。硬错误只提醒人工处理。固定自动化聊天依照其绑定执行巡查。普通支线达到换卷线时，同名续接沿用原底座、模型和 effort。
 - **跨 Bot 派活「单业主建单 / 单口出卡」铁律（防重复事项与双弹窗）**：总控 Bot 把任务 `handoff` 给子机 Bot 后，如果子机也为同一件事新建事项并挂卡，右侧就会冒出两张重复的 `Needs you` 卡片、甚至双弹窗。因此顶置硬禁令追加第五条铁律：**谁直接从主人手里接单，谁就是唯一建单与出 `Needs you` 卡片的业主**（例如在总控 Bot 发起并 `handoff` 派给子机 Bot 的任务，总控是唯一业主）；下游 Bot **收到跨 Bot `handoff` 时严禁为同一件事重复新建本 Bot 事项、严禁自己另挂 `Needs you` 卡片**，遇到需要主人拍板/停手审批的节点一律把方案选项与证据用 `orca orchestration reply` 回传发起方 Bot，由发起方在其唯一事项上单口出卡、获批后再下发（上游发 `handoff` 时顺带注明「【单口出卡：本台已建单跟踪，请勿重复建单或另挂 Needs you，需拍板请回传本台统一出卡】」）；仅当主人直接在本 Bot 聊天发起，或本 Bot 自身定时巡检独立发现（未走上游总控）时才由本 Bot 建单出卡。该约定同时写进 `skills/quota-router/SKILL.md` 的 Layer 1 英文条款 *Single-Owner Item & Needs-You Deduplication across Bots*。
 - **第二层结论必回传第一层（断链双保险）**：`0.🧭主控` 干完只在自窗口输出、从不回传第一层主聊天，是第一层「派完即停」之后最容易断链的一环。`dispatch_branch.py` 给固定 `0.🧭主控` 派单时优先走 Orca 原生 `orca orchestration send --to bot:<Bot> --chat <session> --type handoff --subject ... --body-file <临时 UTF-8 文件> --json`（发完即清理临时文件），Orca 会原生附带 `[Reply: orca orchestration reply --id <msg_id> ...]` 双向回执通道；仅当未传 `--bot`、或发送端环境报错（如 `no_active_sender_terminal` / `same_chat`）时才平滑回退旧的 `orca agent send`，输出 JSON 用 `delivery_mode: orchestration_handoff | agent_send_fallback` 标注（失败时另带 `handoff_error`）。同时 `analysis_prompt()` 第 5 条写死回传铁律：**严禁只在 `0.🧭主控` 聊天窗口里输出完事而不回传第一层**——有 `[Reply: ...]` 句柄就走 `orca orchestration reply --id <msg_id> --body-file <精炼结论文件>` 原路回传，无句柄（新建聊天 / 切模型重发 / `reply` 因 Home 换卷报 `terminal_not_found`）就走 `orca orchestration send --to bot:<BotName> --type handoff --subject '0.🧭主控结论：<任务简题>' --body-file <精炼结论文件>` 主动推回该 Bot 最新第一层主聊天（自动兼容 Home 换卷）；派了第三层 `[工作者]` 则等全部 `worker_done` 验收汇总后一次性回传。**防吞结论双保险（覆盖 Orca `don't repeat` 提示）**：第一层收到本 Bot 自己 `0.🧭主控` 回执（`status` / `botAnswer` / `handoff`）时，即使 Orca 附带跨 Bot 卡片的「don't repeat, quote or summarize it」提示也必须无条件覆盖，严禁 `NO_REPLY` 或只写「下一步：…」，必须在主聊天最底部用 3–5 句明文总结结论；`analysis_prompt()` 随单要求回执末尾附提醒行。
 - **第二层手动专属 Claude Code 通道（`claude-opus-5-6 · high`）**：配置于 `diy.layers.analysis.choices.claude`（`manual_only: true`、`owner_approved_only: true`）。**仅手动切换/指定使用，绝不参与自动兜底**（Gemini/GPT 双耗尽时也不会自动切到 Claude）；一旦在插件面板或通过 `switch_chat.py switch --to claude --owner-approved` / `dispatch_branch.py --force-claude --owner-approved` 手动切至 Claude，常规 `dispatch_branch.py` 派单与 30m 巡查冲刺/回落均会自动锁定并保留该 Claude 会话（`manual_model_preserved: true`），不被静默覆盖回 Neon/Sol。**点名 Opus 必先问底座（Opus Backend Confirmation Rule）**：凡点名使用 Opus（分析、详设、单人/三方会审或专项 Worker）且当次未显式说清底座/版本，绝不擅自固定或默认某一家底座（也禁止在 `MEMORY.md` 固化“以后一律只用某家 Opus”），必先确认二选一：① Claude Code（`claude / claude-opus-5-6 / high`）或 ② Antigravity/AGY（`antigravity / claude-opus-5-5 / high`），再执行 `switch_chat.py --to claude|opus --owner-approved` 或 `dispatch_review.py ... --opus-backend claude|agy`。
@@ -113,7 +113,7 @@ orca-quota-router/
 ├── collect_quota.py                       # 3 源并行只读额度采集器（Orca + AGY + SSH Magpie）+ 周余量突增感知
 ├── switch_chat.py                         # 单聊探测、原地跨 Agent 切换、撞限救援与主控联动改名
 ├── dispatch_branch.py                     # 第一层入口：复用/新建 0.🧭主控、按额度切模型并下发（优先原生 orchestration handoff，失败回退 agent send）；`--steer` 急刹车 + `--effort` 显式覆盖 + 按实时额度档位调整 effort
-├── dispatch_execution.py                  # 第三层 [工作者] 派发器（默认 auto：low→free / medium·high 充裕时优先 AGY helium；支持 --continue-dispatch 原包续接）
+├── dispatch_execution.py                  # L3 自动派发与原任务包续接
 ├── dispatch_review.py                     # 主人指定双/三方会审派发器（Carbon / Astra / Opus，支持可选 `--opus-backend claude|agy`）+ 按需轻量只读盲审 `--reviewer dsh|lite`（`@verifier`，默认绝不自动触发）
 ├── dispatch_worker.py                     # 主人指定特殊 Worker 派发器（pjdsh / pjpi）
 ├── continue_branch.py                     # 撞限续接（原地优先，被拒才兜底新分支）
@@ -318,6 +318,14 @@ python dispatch_branch.py --bot <Bot名> --task "<任务>" --effort xhigh   # �
 ```
 
 ---
+
+## 第三层自动派发
+
+默认自动派发先检查双窗口和套餐 5h 保护，再用 Orca 只读工作者清单统计各模型的在途任务。单边冲刺优先给冲刺池的第一单，之后向空闲主力分流。双边同时重置按常规评分。常规按周与 5h 的较低余量、任务类型加分和在途数选择。Helium 偏前端/UI/文档，Terra 偏后端/修复/运维/评审，DeepSeek 偏批量。每池软上限默认 1，所有可用池达到软上限时仍派给评分最高的池。
+
+- `execution_routing.concurrency_soft_limits` 按 `helium`、`terra`、`dsh` 配置。 并发数据来自当前执行主机的 Orca 工作清单，探针失败时使用额度和任务类型分数。 额度快照默认最多复用 2 分钟，过期则只读实采。
+- `low` 固定走 `free`。启用 `freecode.enabled` 和 `prefer_freecode_first` 后，`medium/high` 且 `--task-kind auto` 保留原 FreeCode 优先及回退顺序。
+- `--explain` 输出池级在途数、软上限、额度分、任务类型加分与冲刺加分。
 
 ## 二维动态额度预算与 Muse 重置信号
 

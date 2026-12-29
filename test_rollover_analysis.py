@@ -4,6 +4,7 @@
 import copy
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ from unittest import mock
 
 import quota_router
 import rollover_analysis
+import continue_branch
 
 
 def _context_ok(sid, **kwargs):
@@ -438,6 +440,29 @@ class RolloverBranchTests(unittest.TestCase):
                 )
             close_mock.assert_not_called()
             self.assertEqual(res["old_chat_close"], {"ok": False, "skipped": "keep_old_open"})
+
+    def test_manual_branch_rollover_passes_preserve_model(self):
+        launch = mock.Mock(returncode=0, stdout='{"launched":true}')
+        with mock.patch.object(rollover_analysis.subprocess, "run", return_value=launch) as run:
+            rollover_analysis.continue_branch_new_chat("Win", "branch-1", "Branch", "summary.txt")
+        self.assertIn("--preserve-model", run.call_args.args[0])
+
+    def test_preserve_model_launches_with_original_model_without_collecting_quota(self):
+        argv = ["continue_branch.py", "--task", "Branch", "--mode", "new-branch",
+                "--old-session", "branch-1", "--preserve-model"]
+        original = {"agent": "codex", "model": "nas/group/gpt-6-1-terra", "effort": "high"}
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(continue_branch, "load_config", return_value={}),
+            mock.patch.object(continue_branch, "inspect_chat", return_value=original),
+            mock.patch.object(continue_branch, "run_collector") as collect,
+            mock.patch.object(continue_branch.subprocess, "run", return_value=mock.Mock(stdout="{}")) as run,
+        ):
+            self.assertEqual(continue_branch.main(), 0)
+        collect.assert_not_called()
+        command = run.call_args.args[0]
+        for name, value in original.items():
+            self.assertEqual(command[command.index(f"--{name}") + 1], value)
 
     def _run_main(self, extra=()):
         cfg = _test_config()

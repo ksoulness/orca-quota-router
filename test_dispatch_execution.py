@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 import dispatch_execution
 
 
@@ -22,7 +24,7 @@ def _make_snapshot(
     neon_5h: float = 90.0,
     neon_tier: str = "abundant",
     wb2api_pct: float | None = 14.6,
-    sol_tier: str = "abundant",
+    sol_tier: str = "exhausted",
 ) -> dict:
     entries = [
         {
@@ -73,17 +75,17 @@ class DispatchExecutionP1Tests(unittest.TestCase):
         snap = _make_snapshot(neon_weekly=66.5, neon_5h=90.0, wb2api_pct=14.6)
         choice_m, info_m = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
         self.assertEqual(choice_m, "helium")
-        self.assertEqual(info_m["reason"], "wb2api_save_prefer_helium")
+        self.assertEqual(info_m["reason"], "worker_pool_score")
         self.assertTrue(info_m["helium_abundant"])
         self.assertEqual(info_m["wb2api_remaining_percent"], 14.6)
 
         choice_h, info_h = dispatch_execution.resolve_auto_choice(snap, complexity="high")
         self.assertEqual(choice_h, "helium")
-        self.assertEqual(info_h["reason"], "complexity_high_prefer_helium")
+        self.assertEqual(info_h["reason"], "worker_pool_score")
         self.assertIsNone(info_h["recommended_effort"])
 
     def test_auto_falls_back_to_dsh_when_neon_below_thresholds(self):
-        low_weekly = _make_snapshot(neon_weekly=20.0, neon_5h=80.0, wb2api_pct=14.6)
+        low_weekly = _make_snapshot(neon_weekly=20.0, neon_5h=80.0, wb2api_pct=35.0)
         c_m, i_m = dispatch_execution.resolve_auto_choice(low_weekly, complexity="medium")
         self.assertEqual(c_m, "dsh")
         self.assertFalse(i_m["helium_abundant"])
@@ -91,31 +93,29 @@ class DispatchExecutionP1Tests(unittest.TestCase):
 
         c_h, i_h = dispatch_execution.resolve_auto_choice(low_weekly, complexity="high")
         self.assertEqual(c_h, "dsh")
-        self.assertEqual(i_h["recommended_effort"], "high")
-        self.assertIn("helium", i_h["hint"])
+        self.assertEqual(i_h["pool_scores"]["helium"]["quota_score"], 20.0)
 
         low_5h = _make_snapshot(neon_weekly=80.0, neon_5h=5.0, wb2api_pct=14.6)
         c_m2, _ = dispatch_execution.resolve_auto_choice(low_5h, complexity="medium")
         self.assertEqual(c_m2, "dsh")
 
-    def test_auto_medium_respects_wb2api_threshold_when_prefer_flag_false(self):
-        cfg = {"execution_routing": {"prefer_helium_for_medium": False, "prefer_helium_when_wb2api_below_percent": 30.0}}
-        wb_low = _make_snapshot(wb2api_pct=15.0)
+    def test_auto_medium_balances_wb2api_and_helium_by_lower_window(self):
+        wb_low = _make_snapshot(neon_weekly=45.0, wb2api_pct=15.0)
         self.assertEqual(
-            dispatch_execution.resolve_auto_choice(wb_low, complexity="medium", config=cfg)[0],
+            dispatch_execution.resolve_auto_choice(wb_low, complexity="medium")[0],
             "helium",
         )
-        wb_high = _make_snapshot(wb2api_pct=55.0)
+        wb_high = _make_snapshot(neon_weekly=45.0, wb2api_pct=55.0)
         self.assertEqual(
-            dispatch_execution.resolve_auto_choice(wb_high, complexity="medium", config=cfg)[0],
+            dispatch_execution.resolve_auto_choice(wb_high, complexity="medium")[0],
             "dsh",
         )
 
     def test_auto_medium_falls_back_to_free_when_budget_exhausted(self):
-        snap = _make_snapshot(provider="gpt-sol", sol_tier="exhausted")
+        snap = _make_snapshot(provider="gpt-sol", neon_tier="exhausted", sol_tier="exhausted", wb2api_pct=3.0)
         choice, info = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
         self.assertEqual(choice, "free")
-        self.assertEqual(info["reason"], "budget_exhausted_fallback_free")
+        self.assertEqual(info["reason"], "all_primary_unavailable_fallback_free")
 
     def test_load_quota_snapshot_cached_fresh_vs_expired_vs_corrupt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -175,9 +175,9 @@ class DispatchExecutionP1Tests(unittest.TestCase):
                 "execution_routing": {"snapshot_cache_max_age_minutes": 20},
             }
             cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
-            # Neon weekly below 30% -> high falls back to dsh with recommended_effort=high
+            # DeepSeek has more quota than Helium and should use the high effort for this task.
             (out_dir / "unified-quota-live.json").write_text(
-                json.dumps(_make_snapshot(neon_weekly=18.0, neon_5h=80.0)),
+                json.dumps(_make_snapshot(neon_weekly=18.0, neon_5h=80.0, wb2api_pct=50.0)),
                 encoding="utf-8",
             )
             fake_proc = mock.Mock(stdout=json.dumps({"dispatchId": "ctx_1"}))
@@ -205,7 +205,7 @@ class DispatchExecutionP1Tests(unittest.TestCase):
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload["choice"], "dsh")
             self.assertEqual(payload["effort"], "high")
-            self.assertEqual(payload["auto_routing"]["recommended_effort"], "high")
+            self.assertEqual(payload["effort_source"], "complexity_adaptive")
             called_cmd = mock_run.call_args.args[0]
             self.assertIn("--effort", called_cmd)
             self.assertEqual(called_cmd[called_cmd.index("--effort") + 1], "high")
@@ -343,22 +343,20 @@ class DispatchExecutionP1Tests(unittest.TestCase):
         self.assertEqual(dispatch_execution.normalize_effort_for_agent("codex", "max", "medium"), "high")
         self.assertEqual(dispatch_execution.normalize_effort_for_agent("codex", "xhigh", "medium"), "xhigh")
 
-    def test_before_reset_window_prefers_helium_even_when_wb2api_disabled(self):
-        # js host scenario: weekly=22% (<30% regular threshold), hours_to_reset=22h (<=48h), wb2api disabled
+    def test_legacy_before_reset_window_is_not_a_sprint_signal(self):
         snap = _make_snapshot(neon_weekly=22.0, neon_5h=80.0, wb2api_pct=None)
         snap["routing"]["dynamic_budget"]["gemini-neon"]["hours_to_reset"] = 22.0
         choice_m, info_m = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
-        self.assertEqual(choice_m, "helium")
-        self.assertEqual(info_m["reason"], "before_reset_prefer_helium")
+        self.assertEqual(choice_m, "dsh")
+        self.assertIsNone(info_m["sprint_pool"])
         self.assertTrue(info_m["before_reset_window"])
         self.assertFalse(info_m["regular_abundant"])
         self.assertEqual(info_m["neon_hours_to_reset"], 22.0)
 
         choice_h, info_h = dispatch_execution.resolve_auto_choice(snap, complexity="high")
-        self.assertEqual(choice_h, "helium")
-        self.assertEqual(info_h["reason"], "before_reset_prefer_helium")
+        self.assertEqual(choice_h, "dsh")
+        self.assertIsNone(info_h["sprint_pool"])
 
-        # Beyond 48h and below 30% -> falls back to host primary channel (dsh bucket)
         snap["routing"]["dynamic_budget"]["gemini-neon"]["hours_to_reset"] = 72.0
         choice_far, info_far = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
         self.assertEqual(choice_far, "dsh")
@@ -405,7 +403,7 @@ class DispatchExecutionP1Tests(unittest.TestCase):
         # but AGY Neon bucket itself is completely healthy (weekly 62%, 5h 76%).
         snap = _make_snapshot(provider="gpt-sol", neon_weekly=62.0, neon_5h=76.0, neon_tier="abundant", sol_tier="sprint")
         snap["routing"]["decision"]["reason"] = "sol_direct_reset_sprint"
-        snap["routing"]["dynamic_budget"]["sprint_active"] = True
+        snap["routing"]["dynamic_budget"].update(sprint_active=True, sprint_provider="gpt-sol")
         snap["routing"]["steps"] = [
             {"stage": "neon_main", "eligible": True, "reason": "ok"},
             {"stage": "sol_pro", "eligible": True, "reason": "sol_direct_reset_sprint"},
@@ -415,9 +413,9 @@ class DispatchExecutionP1Tests(unittest.TestCase):
         self.assertTrue(allowed)
         self.assertEqual(reason, "helium_shares_neon_eligible_agy_quota")
 
-        choice, info = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
+        choice, info = dispatch_execution.resolve_auto_choice(snap, complexity="medium", concurrency={"terra": 1})
         self.assertEqual(choice, "helium")
-        self.assertEqual(info["reason"], "wb2api_save_prefer_helium")
+        self.assertEqual(info["sprint_pool"], "terra")
         self.assertTrue(info["helium_available"])
 
         cfg = {
@@ -467,7 +465,7 @@ class DispatchExecutionP1Tests(unittest.TestCase):
             snap["routing"]["decision"]["reason"] = "sol_direct_reset_sprint"
             snap["routing"]["decision"]["sprint_active"] = True
             snap["routing"]["threshold_percent"] = 1.0
-            snap["routing"]["dynamic_budget"]["sprint_active"] = True
+            snap["routing"]["dynamic_budget"].update(sprint_active=True, sprint_provider="gpt-sol")
             snap["routing"]["dynamic_budget"]["gemini-neon"]["dynamic_floor"] = floor
             snap["routing"]["steps"] = [
                 {
@@ -487,11 +485,11 @@ class DispatchExecutionP1Tests(unittest.TestCase):
         self.assertTrue(allowed)
         self.assertEqual(reason, "helium_shares_neon_eligible_agy_quota")
 
-        choice_med, info_med = dispatch_execution.resolve_auto_choice(snap_ok, complexity="medium")
+        choice_med, info_med = dispatch_execution.resolve_auto_choice(snap_ok, complexity="medium", concurrency={"terra": 1})
         self.assertEqual(choice_med, "helium")
         self.assertTrue(info_med["helium_available"])
 
-        choice_high, info_high = dispatch_execution.resolve_auto_choice(snap_ok, complexity="high")
+        choice_high, info_high = dispatch_execution.resolve_auto_choice(snap_ok, complexity="high", concurrency={"terra": 1})
         self.assertEqual(choice_high, "helium")
         self.assertTrue(info_high["helium_available"])
 
@@ -659,7 +657,7 @@ class ContinueDispatchTests(unittest.TestCase):
         self.assertEqual(dispatch_execution.resolve_auto_choice(low_neon, complexity="medium", config=cfg)[0], "dsh")
         c_h, i_h = dispatch_execution.resolve_auto_choice(low_neon, complexity="high", config=cfg)
         self.assertEqual(c_h, "dsh")
-        self.assertEqual(i_h["recommended_effort"], "high")
+        self.assertEqual(i_h["pool_scores"]["dsh"]["quota_score"], 20.0)
 
 
 class FreecodeFirstRoutingTests(unittest.TestCase):
@@ -1056,7 +1054,7 @@ class V4TerraAndTaskKindTests(unittest.TestCase):
         # P1: --task-kind review 明确路由到 terra
         c_rev, i_rev = dispatch_execution.resolve_auto_choice(snap_20x, complexity="medium", task_kind="review", config=cfg)
         self.assertEqual(c_rev, "terra")
-        self.assertEqual(i_rev["reason"], "task_kind_review_prefer_terra")
+        self.assertEqual(i_rev["pool_scores"]["terra"]["task_kind_bonus"], 50)
 
     def test_sol_allowed_plans_filters_tier_and_eligibility(self):
         cfg = self._cfg()
@@ -1081,6 +1079,124 @@ class V4TerraAndTaskKindTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _three_pool_snapshot(neon=65.0, gpt=65.0, flash=65.0):
+    snapshot = _make_snapshot(neon_weekly=neon, neon_5h=90.0, wb2api_pct=flash, sol_tier="normal")
+    snapshot["routing"]["dynamic_budget"]["gpt-sol"].update(
+        remaining_percent=gpt, short_window={"window": "5h", "remaining_percent": 90.0},
+    )
+    return snapshot
+
+
+@pytest.mark.parametrize("provider, sprint_pool", [("gemini-neon", "helium"), ("gpt-sol", "terra")])
+def test_sprint_first_then_spreads_across_all_three_main_pools(provider, sprint_pool):
+    snapshot = _three_pool_snapshot(neon=42, gpt=45, flash=95)
+    snapshot["routing"]["dynamic_budget"].update(sprint_active=True, sprint_provider=provider)
+    active = dict.fromkeys(dispatch_execution.MAIN_POOLS, 0)
+    selected = []
+    for _ in dispatch_execution.MAIN_POOLS:
+        choice, info = dispatch_execution.resolve_auto_choice(snapshot, task_kind="bulk", concurrency=active.copy())
+        selected.append(choice)
+        active[choice] += 1
+    assert selected[0] == sprint_pool
+    assert set(selected) == set(dispatch_execution.MAIN_POOLS)
+    assert info["pool_scores"][sprint_pool]["sprint_bonus"] == 0
+
+
+@pytest.mark.parametrize("neon, gpt, flash, expected", [(80, 70, 66, "helium"), (34, 75, 66, "terra"), (34, 45, 85, "dsh")])
+def test_idle_pools_follow_live_quota(neon, gpt, flash, expected):
+    snapshot = _three_pool_snapshot(neon, gpt, flash)
+    choice, _ = dispatch_execution.resolve_auto_choice(snapshot, concurrency={})
+    assert choice == expected
+
+
+def test_dual_reset_has_no_sprint_bias_and_task_kind_is_weighted():
+    snapshot = _three_pool_snapshot(neon=24, gpt=26, flash=95)
+    snapshot["routing"]["dynamic_budget"].update(sprint_active=True, sprint_provider="gpt-sol", simultaneous_reset=True)
+    choice, info = dispatch_execution.resolve_auto_choice(snapshot, task_kind="backend", concurrency={})
+    assert choice == "dsh"
+    assert info["sprint_pool"] is None
+    assert info["pool_scores"]["terra"]["task_kind_bonus"] == 50
+
+
+def test_soft_caps_prefer_open_pools_and_allow_least_loaded_when_all_full():
+    snapshot = _three_pool_snapshot()
+    config = {"execution_routing": {"concurrency_soft_limits": {"terra": 2}}}
+    choice, info = dispatch_execution.resolve_auto_choice(
+        snapshot, task_kind="frontend", config=config, concurrency={"helium": 1, "terra": 1, "dsh": 1},
+    )
+    assert choice == "terra"
+    assert info["pool_scores"]["helium"]["at_soft_limit"]
+    assert info["pool_scores"]["terra"]["soft_limit"] == 2
+    choice, _ = dispatch_execution.resolve_auto_choice(
+        snapshot, task_kind="frontend", config=config, concurrency={"helium": 2, "terra": 2, "dsh": 1},
+    )
+    assert choice == "dsh"
+
+
+def test_sprint_cannot_override_5h_reserve_and_probe_failure_keeps_routing():
+    snapshot = _three_pool_snapshot(neon=60, gpt=95, flash=45)
+    budget = snapshot["routing"]["dynamic_budget"]
+    budget.update(sprint_active=True, sprint_provider="gpt-sol")
+    budget["gpt-sol"]["short_window"]["remaining_percent"] = 5.0
+    choice, info = dispatch_execution.resolve_auto_choice(snapshot, concurrency={})
+    assert choice == "helium"
+    assert "terra" not in info["pool_scores"]
+    budget["gpt-sol"]["short_window"]["remaining_percent"] = 90.0
+    choice, info = dispatch_execution.resolve_auto_choice(snapshot, task_kind="frontend", concurrency=None)
+    assert choice == "helium"
+    assert info["concurrency"] is None
+    assert info["pool_scores"]["terra"]["active"] is None
+
+
+def test_probe_counts_only_live_primary_workers_across_pages(monkeypatch):
+    def worker(dispatch, agent, **overrides):
+        return {"dispatchId": dispatch, "agent": agent, "state": "ready", "liveness": "live",
+                "outcome": "in_progress", "terminalState": "active", **overrides}
+
+    terra = worker("terra-1", "codex/nas/group/gpt-6-1-terra")
+    pages = [
+        {"ok": True, "result": {"scope": {"source": "all"}, "nextCursor": "page-2", "workers": [
+            terra, worker("helium-1", "antigravity/gemini-helium"), worker("sol-1", "codex/nas/group/gpt-6-2-sol"),
+        ]}},
+        {"workers": [terra, worker("flash-1", "codex/custom/group/flash"),
+                     worker("free-1", "dsh/nas/group/free"),
+                     worker("finished", "antigravity/gemini-helium", state="succeeded"),
+                     worker("released", "antigravity/gemini-helium", terminalState="released")]},
+    ]
+    run = mock.Mock(side_effect=[mock.Mock(stdout=json.dumps(page)) for page in pages])
+    monkeypatch.setattr(dispatch_execution.subprocess, "run", run)
+    config = {"diy": {"layers": {"execution": {"choices": {"dsh": {"agent": "codex", "model": "custom/group/flash"}}}}}}
+    assert dispatch_execution.probe_worker_concurrency(config) == {"helium": 1, "terra": 1, "dsh": 1}
+    assert run.call_args_list[1].args[0][-2:] == ["--cursor", "page-2"]
+
+
+@pytest.mark.parametrize("stdout", ["bad json", '{"ok":false}', '{"result":{"workers":[],"scope":{"source":"bound"}}}'])
+def test_probe_failure_or_incomplete_scope_is_unknown(monkeypatch, stdout):
+    monkeypatch.setattr(dispatch_execution.subprocess, "run", mock.Mock(return_value=mock.Mock(stdout=stdout)))
+    assert dispatch_execution.probe_worker_concurrency() is None
+
+
+def test_cli_dry_run_probes_auto_but_low_skips_live_reads(monkeypatch, capsys):
+    quota = mock.Mock(return_value=_three_pool_snapshot())
+    probe = mock.Mock(return_value={"helium": 1, "terra": 1, "dsh": 0})
+    monkeypatch.setattr(dispatch_execution, "load_config", lambda _: {})
+    monkeypatch.setattr(dispatch_execution, "load_quota_snapshot_cached", quota)
+    monkeypatch.setattr(dispatch_execution, "probe_worker_concurrency", probe)
+    cli = ["dispatch_execution.py", "--choice", "auto", "--task", "demo", "--handoff", "demo", "--dry-run"]
+    monkeypatch.setattr(sys, "argv", cli + ["--complexity", "low", "--task-kind", "backend"])
+    assert dispatch_execution.main() == 0
+    assert json.loads(capsys.readouterr().out)["choice"] == "free"
+    quota.assert_not_called()
+    probe.assert_not_called()
+    monkeypatch.setattr(sys, "argv", cli + ["--task-kind", "backend"])
+    assert dispatch_execution.main() == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["choice"] == "dsh"
+    assert payload["auto_routing"]["concurrency"]["terra"] == 1
+    quota.assert_called_once()
+    probe.assert_called_once()
 
 
 class AdaptiveExecutionEffortTests(unittest.TestCase):

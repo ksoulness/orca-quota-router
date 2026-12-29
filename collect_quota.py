@@ -474,6 +474,7 @@ def collect(
     wb2api_json: str | None = None,
     timeout: float = 120.0,
     state_dir: str | None = None,
+    read_only: bool = False,
 ) -> dict[str, Any]:
     warnings: list[str] = []
     sources: list[dict[str, Any]] = []
@@ -787,7 +788,7 @@ def collect(
         wb2api_summary,
         captured_at=generated_at,
     )
-    if state_path is not None:
+    if state_path is not None and not read_only:
         try:
             state_path.mkdir(parents=True, exist_ok=True)
             snapshot_payload = {
@@ -845,6 +846,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--wb2api-json", default=None, help="wb2api overview 汇总 JSON（离线/单测用）")
     ap.add_argument("--out", default=None, help="把统一 JSON 写到该路径")
     ap.add_argument("--state-dir", default=str(OUT_DIR), help="运行态目录（reset-signals.json / last-quota-snapshot.json）")
+    ap.add_argument("--read-only", action="store_true", help="读取运行态和实时额度，跳过运行态及输出文件写入")
     ap.add_argument("--indent", type=int, default=2)
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--decision-only", action="store_true", help="只打印路由决策")
@@ -860,9 +862,10 @@ def main(argv: list[str] | None = None) -> int:
         wb2api_json=args.wb2api_json,
         timeout=args.timeout,
         state_dir=args.state_dir,
+        read_only=args.read_only,
     )
 
-    if args.out:
+    if args.out and not args.read_only:
         out_path = Path(args.out)
         # 原子写：worker/面板随时在读，绝不能出现半截 JSON（会闪「暂无快照」）
         _atomic_write_text(out_path, json.dumps(result, ensure_ascii=False, indent=args.indent) + "\n")
