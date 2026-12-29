@@ -97,12 +97,26 @@ def _extract_model_ids(payload: dict[str, Any] | None) -> list[str]:
     return sorted(set(ids))
 
 
-def _extract_bot_count(payload: dict[str, Any] | None) -> int:
+def _extract_bot_names(payload: dict[str, Any] | None) -> list[str]:
     if not isinstance(payload, dict):
-        return 0
+        return []
     result = payload.get("result", payload)
     bots = result.get("bots") if isinstance(result, dict) else None
-    return len(bots) if isinstance(bots, list) else 0
+    if not isinstance(bots, list):
+        return []
+    names: list[str] = []
+    for b in bots:
+        if isinstance(b, dict):
+            name = str(b.get("name") or b.get("id") or "").strip()
+            if name:
+                names.append(name)
+        elif isinstance(b, str) and b.strip():
+            names.append(b.strip())
+    return names
+
+
+def _extract_bot_count(payload: dict[str, Any] | None) -> int:
+    return len(_extract_bot_names(payload))
 
 
 def _detect_gateway_prefix(model_ids: list[str], config: dict[str, Any]) -> str:
@@ -192,50 +206,106 @@ def detect_environment(
     model_ids = _extract_model_ids(
         models_payload if models_payload is not None else _run_orca_json_safe(["agent", "models"])
     )
-    bot_count = _extract_bot_count(
-        bots_payload if bots_payload is not None else _run_orca_json_safe(["bot", "list"])
-    )
+    bot_payload_eff = bots_payload if bots_payload is not None else _run_orca_json_safe(["bot", "list"])
+    bot_names = _extract_bot_names(bot_payload_eff)
+    bot_count = len(bot_names)
 
     if "dsh" in installed_agents:
         host_type = "dsh_host"
     elif "codex" in installed_agents:
         host_type = "codex_only_host"
+    elif "antigravity" in installed_agents:
+        host_type = "antigravity_only_host"
     else:
         host_type = "unknown"
 
+    has_dsh = "dsh" in installed_agents
     has_codex = "codex" in installed_agents
     has_antigravity = "antigravity" in installed_agents
     has_claude = "claude" in installed_agents or (installed_payload is None and bool(shutil.which("claude")))
+    has_grok = "grok" in installed_agents
+    has_pi = "pi" in installed_agents
 
     detected_prefix = _detect_gateway_prefix(model_ids, config)
     has_helium = any("gemini-helium" in m.lower() or "helium" in m.lower() for m in model_ids)
+    has_helium_ready = has_helium or (has_antigravity and not model_ids)
     has_free_model = any("group/free" in m.lower() for m in model_ids)
 
-    primary_agent = "dsh" if host_type == "dsh_host" else ("codex" if host_type == "codex_only_host" else "dsh")
+    primary_agent = "dsh" if has_dsh else ("codex" if has_codex else ("antigravity" if has_antigravity else "dsh"))
     flash_model = f"{detected_prefix}deepseek-v4-1-flash" if detected_prefix else "deepseek-v4-1-flash"
     free_model = f"{detected_prefix}free" if detected_prefix else "free"
     sol_model = f"{detected_prefix}gpt-6-2-sol" if detected_prefix else "gpt-6.2-sol"
     astra_model = f"{detected_prefix}gpt-6-3-astra" if detected_prefix else "gpt-6.3-astra"
+    terra_model = f"{detected_prefix}gpt-6-1-terra" if detected_prefix else "gpt-6.1-terra"
     primary_effort = normalize_effort_for_agent(primary_agent, "low", "low")
     free_effort = normalize_effort_for_agent(primary_agent, "default" if primary_agent == "dsh" else "low", "low")
 
+    # v4 L1 Leader recommendation: AGY Helium first when installed, then dsh, then codex.
+    l1_alternatives: list[dict[str, str]] = []
+    if has_antigravity and has_helium_ready:
+        l1_agent = "antigravity"
+        l1_model = "gemini-helium"
+        l1_effort = "medium"
+        l1_reason = "v4 默认推荐：已探测到 antigravity + gemini-helium，轻量总控体验与速度最优"
+        if has_dsh:
+            l1_alternatives.append({"agent": "dsh", "model": flash_model, "effort": normalize_effort_for_agent("dsh", "low", "low"), "label": f"dsh / {flash_model} / low（低成本轻量替代）"})
+        if has_codex:
+            l1_alternatives.append({"agent": "codex", "model": flash_model, "effort": normalize_effort_for_agent("codex", "low", "low"), "label": f"codex / {flash_model} / low（Codex 轻量替代）"})
+    elif has_dsh:
+        l1_agent = "dsh"
+        l1_model = flash_model
+        l1_effort = normalize_effort_for_agent("dsh", "low", "low")
+        l1_reason = "未探测到 AGY Helium，由 dsh 底座承接 DeepSeek 轻量总控"
+        if has_codex:
+            l1_alternatives.append({"agent": "codex", "model": flash_model, "effort": normalize_effort_for_agent("codex", "low", "low"), "label": f"codex / {flash_model} / low（Codex 轻量替代）"})
+    elif has_codex:
+        l1_agent = "codex"
+        l1_model = flash_model
+        l1_effort = normalize_effort_for_agent("codex", "low", "low")
+        l1_reason = "无 dsh / AGY，由 codex 底座承接 DeepSeek 轻量总控"
+    else:
+        l1_agent = primary_agent
+        l1_model = flash_model
+        l1_effort = primary_effort
+        l1_reason = "未探测到常用底座，保留默认占位等待手动指定"
+
+    recommended_vendors: list[str] = []
+    if has_antigravity:
+        recommended_vendors.append("agy")
+    if has_codex:
+        recommended_vendors.append("codex")
+
+    l3_recommended_mains: list[str] = []
+    if has_helium_ready:
+        l3_recommended_mains.append("Helium")
+    if has_codex:
+        l3_recommended_mains.append("Terra")
+    if has_dsh or has_codex:
+        l3_recommended_mains.append("DeepSeek")
+
     recommended_layer_matrix: dict[str, Any] = {
         "l1": {
-            "agent": primary_agent,
-            "model": flash_model,
-            "effort": primary_effort,
-            "reason": "优先 dsh；无 dsh 时由 codex 底座承接 DeepSeek 轻量总控" if primary_agent == "codex" else "优先 dsh 底座承接 DeepSeek 轻量总控",
+            "agent": l1_agent,
+            "model": l1_model,
+            "effort": l1_effort,
+            "reason": l1_reason,
+            "alternatives": l1_alternatives,
         },
         "l2": {
             "gemini": {
+                "display_name": "💎agy主控",
+                "vendor": "agy",
                 "agent": "antigravity",
                 "model": "gemini-4-neon",
                 "effort": "high",
                 "upgrade_model": "gemini-4-carbon",
+                "manual_opus_model": "claude-opus-5-5",
                 "installed": has_antigravity,
-                "native_pairing": "Gemini Neon/Carbon ↔ antigravity",
+                "native_pairing": "Gemini Neon/Carbon + 手动 Opus 5.5 ↔ antigravity",
             },
             "gpt": {
+                "display_name": "🧭gpt主控",
+                "vendor": "codex",
                 "agent": "codex",
                 "model": sol_model,
                 "effort": "medium",
@@ -244,34 +314,56 @@ def detect_environment(
                 "native_pairing": "GPT Sol/Astra ↔ codex",
             },
             "claude": {
+                "display_name": "Claude Code 手动专属",
+                "vendor": "claude",
                 "agent": "claude",
                 "model": "claude-opus-5-6",
+                "fable_model": "claude-fable-5-2",
                 "effort": "high",
                 "enabled": False,
                 "manual_only": True,
                 "owner_approved_only": True,
                 "installed": has_claude,
-                "native_pairing": "Claude Opus/Sonnet ↔ claude",
+                "native_pairing": "Claude Opus 5.6 / Fable ↔ claude",
             },
+            "recommended_vendors": recommended_vendors,
         },
         "l3": {
+            "default_choice": "auto",
+            "recommended_mains": l3_recommended_mains,
             "primary": {
                 "agent": primary_agent,
                 "model": flash_model,
                 "effort": primary_effort,
+                "installed": has_dsh or has_codex,
             },
             "helium": {
                 "agent": "antigravity",
                 "model": "gemini-helium",
                 "effort": "medium",
-                "installed": has_helium,
+                "installed": has_helium_ready,
+            },
+            "terra": {
+                "agent": "codex",
+                "model": terra_model,
+                "effort": "medium",
+                "installed": has_codex,
+                "note": "仓库级可合并修复 / 后端边界（v4 三主力之一）",
             },
             "free": {
                 "agent": primary_agent,
                 "model": free_model,
                 "effort": free_effort,
+                "installed": has_dsh or has_codex,
                 "note": "仅用于简单任务（low）与双枯竭兜底",
             },
+        },
+        "plan_tiers": {
+            "recommended_tier": "standard",
+            "neon_tier": "standard",
+            "sol_allowed_plans": ["plus", "pro"],
+            "options": ["standard", "5x", "20x"],
+            "note": "默认安全选 standard（$20+$20 保护 5h >= 20%，禁用 Astra/Carbon 自动升配）；请确认两端实际为 20x / 5x / standard。",
         },
     }
 
@@ -315,6 +407,12 @@ def detect_environment(
             "model": "gemini-helium",
             "effort": "medium",
             "display": "agy-GeminiHelium",
+        },
+        "terra": {
+            "agent": "codex",
+            "model": terra_model,
+            "effort": "medium",
+            "display": f"codex · {terra_model}",
         },
     }
 
@@ -371,11 +469,17 @@ def detect_environment(
     return {
         "host_type": host_type,
         "installed_agents": installed_agents,
+        "has_dsh": has_dsh,
+        "has_codex": has_codex,
+        "has_antigravity": has_antigravity,
         "has_claude": has_claude,
+        "has_grok": has_grok,
+        "has_pi": has_pi,
         "detected_prefix": detected_prefix,
         "has_helium": has_helium,
         "has_free_model": has_free_model,
         "bot_count": bot_count,
+        "bot_names": bot_names,
         "sol_quota_source": sol_quota_source,
         "magpie_detected": magpie_detected,
         "magpie_suggestion": magpie_suggestion,
@@ -396,7 +500,7 @@ def build_onboarding_plan(
     models_payload: dict[str, Any] | None = None,
     bots_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a 4-step layer-by-layer onboarding consultation plan based on probed host environment."""
+    """Build a v4 adaptive consultation plan with confirmation prompt and Needs-You options."""
     env = detect_environment(
         config,
         installed_payload=installed_payload,
@@ -407,17 +511,57 @@ def build_onboarding_plan(
     l1 = matrix["l1"]
     l2 = matrix["l2"]
     l3 = matrix["l3"]
-    primary_agent = l1["agent"]
+    plan_tiers = matrix["plan_tiers"]
     magpie_detected = bool(env["magpie_detected"])
 
+    installed_list_str = "、".join(env["installed_agents"]) if env["installed_agents"] else "未探测到"
+    bot_names = env.get("bot_names") or []
+    bots_desc = f"{env['bot_count']} 个" + (f"（{', '.join(bot_names[:10])}{'...' if len(bot_names) > 10 else ''}）" if bot_names else "")
+
+    l1_options = [f"{l1['agent']} / {l1['model']} (effort={l1['effort']})（推荐）"]
+    for alt in l1.get("alternatives") or []:
+        l1_options.append(alt["label"])
+
+    l2_installed_summary: list[str] = []
+    l2_missing_summary: list[str] = []
+    if l2["gemini"]["installed"]:
+        l2_installed_summary.append(
+            f"💎agy主控（antigravity / {l2['gemini']['model']} · 升配 {l2['gemini']['upgrade_model']} + 手动专属 Opus 5.5）"
+        )
+    else:
+        l2_missing_summary.append("💎agy主控（antigravity 未安装）")
+    if l2["gpt"]["installed"]:
+        l2_installed_summary.append(
+            f"🧭gpt主控（codex / {l2['gpt']['model']} · 升配 {l2['gpt']['upgrade_model']}）"
+        )
+    else:
+        l2_missing_summary.append("🧭gpt主控（codex 未安装）")
+    if l2["claude"]["installed"]:
+        l2_installed_summary.append(
+            f"Claude Code 手动专属（claude / {l2['claude']['model']} / Fable，仅手动指定）"
+        )
+    else:
+        l2_missing_summary.append("Claude Code（claude 未安装，可后续补充）")
+
     l2_options = [
-        f"Gemini（推荐 {l2['gemini']['agent']} / {l2['gemini']['model']}，套餐 20x / 5x / standard）",
-        f"GPT（推荐 {l2['gpt']['agent']} / {l2['gpt']['model']}，套餐 20x / 5x / standard）",
         (
-            f"Claude（已探测到 claude，推荐 {l2['claude']['agent']} / {l2['claude']['model']} · {l2['claude']['effort']}，仅手动切换/指定，不自动兜底，需显式 --enable-claude）"
-            if env["has_claude"]
-            else f"Claude（未探测到 claude，可选预留 {l2['claude']['agent']} / {l2['claude']['model']} · {l2['claude']['effort']}，仅手动切换/指定，不自动兜底）"
+            f"💎agy主控（{'已装' if l2['gemini']['installed'] else '未装'}：推荐 {l2['gemini']['agent']} / {l2['gemini']['model']} + 手动 Opus 5.5，套餐 20x / 5x / standard）"
         ),
+        (
+            f"🧭gpt主控（{'已装' if l2['gpt']['installed'] else '未装'}：推荐 {l2['gpt']['agent']} / {l2['gpt']['model']}，套餐 20x / 5x / standard）"
+        ),
+        (
+            f"Claude Code（已探测到 claude：可选手动专属 {l2['claude']['agent']} / {l2['claude']['model']} · {l2['claude']['effort']} / Fable，绝不自动兜底，需显式 --enable-claude）"
+            if env["has_claude"]
+            else f"Claude Code（未探测到 claude：留好扩展入口，安装后可用 --enable-claude 启用）"
+        ),
+    ]
+
+    l3_mains_text = " + ".join(l3.get("recommended_mains") or []) or "待手动指定"
+    l3_options = [
+        f"auto（默认推荐：三主力 [{l3_mains_text}] + free 仅简单任务 low / 兜底）",
+        f"helium（固定 AGY Helium）" if l3["helium"]["installed"] else "helium（需先安装 antigravity）",
+        f"dsh（固定常规主力 {l3['primary']['agent']} / {l3['primary']['model']}）",
     ]
     quota_options = (
         [
@@ -434,52 +578,45 @@ def build_onboarding_plan(
         {
             "step": 1,
             "id": "l1_router",
-            "title": "第一层（Home 主聊天）：轻量总控底座与模型",
+            "title": "第一层（Leader 主聊天）：轻量总控底座与模型",
             "question": "请选择第一层主聊天（Home）使用的底座与轻量模型：",
             "default_recommendation": f"{l1['agent']} / {l1['model']} (effort={l1['effort']})",
-            "options": [
-                f"{l1['agent']} / {l1['model']}（本机默认推荐）",
-                "codex / <deepseek-flash>（无 dsh 宿主承接方案）" if primary_agent == "dsh" else "dsh / <deepseek-flash>（需先安装 dsh）",
-            ],
+            "options": l1_options,
             "apply_flags": ["--l1-agent", "--l1-model", "--l1-effort"],
         },
         {
             "step": 2,
             "id": "l2_analysis",
-            "title": "第二层（分析与规划 0.🧭主控）：订阅清单、套餐档位与原生底座配对",
-            "question": "请确认你有哪些主力订阅及其套餐档位（20x / 5x / standard 普通档），并确认是否采用原生底座配对：",
-            "default_recommendation": (
-                f"Gemini↔{l2['gemini']['agent']} ({l2['gemini']['model']})、"
-                f"GPT↔{l2['gpt']['agent']} ({l2['gpt']['model']})"
-                + (f"；可选 Claude↔{l2['claude']['agent']} ({l2['claude']['model']} · {l2['claude']['effort']}, 仅手动切换/指定，不自动兜底)" if env["has_claude"] else "")
-            ),
+            "title": "第二层（Analyze 双常驻底座 💎agy主控 / 🧭gpt主控）：套餐档位与原生配对",
+            "question": "请确认已装底座与两端套餐档位（默认安全 standard = $20+$20，保护 5h >= 20%），以及是否启用手动专属 Claude Code：",
+            "default_recommendation": "、".join(l2_installed_summary) if l2_installed_summary else "未探测到第二层底座",
             "options": l2_options,
             "apply_flags": [
                 "--l2-neon-agent", "--l2-neon-model", "--l2-neon-effort",
                 "--l2-sol-agent", "--l2-sol-model", "--l2-sol-effort",
                 "--l2-claude-agent", "--l2-claude-model", "--l2-claude-effort", "--enable-claude",
+                "--neon-tier", "--sol-allowed-plans",
             ],
         },
         {
             "step": 3,
             "id": "l3_execution",
-            "title": "第三层（[工作者] 执行层）：双主力常规底座与简单任务 free 模型",
-            "question": "请确认第三层常规主力（DeepSeek + AGY Helium）与简单任务（low）免费模型（free）的底座：",
+            "title": "第三层（Worker 三主力 + Free 简单任务）",
+            "question": "请确认第三层执行主力（Helium + Terra + DeepSeek，按已装动态组装）与简单任务（low）free 底座：",
             "default_recommendation": (
-                f"常规主力 {l3['primary']['agent']} / {l3['primary']['model']} (effort={l3['primary']['effort']}) + "
-                f"AGY {l3['helium']['agent']} / {l3['helium']['model']} (effort={l3['helium']['effort']})；"
-                f"简单任务 {l3['free']['agent']} / {l3['free']['model']} (effort={l3['free']['effort']})"
+                f"auto：主力 [{l3_mains_text}]；"
+                f"DeepSeek {l3['primary']['agent']}/{l3['primary']['model']}、"
+                f"Terra {l3['terra']['agent']}/{l3['terra']['model']}({'已装' if l3['terra']['installed'] else '未装'})、"
+                f"Helium {l3['helium']['agent']}/{l3['helium']['model']}({'已装' if l3['helium']['installed'] else '未装'})；"
+                f"简单任务 {l3['free']['agent']}/{l3['free']['model']} (effort={l3['free']['effort']})"
             ),
-            "options": [
-                f"auto（默认推荐：常规 {l3['primary']['agent']} Flash + AGY Helium，简单任务→{l3['free']['agent']} free）",
-                f"dsh（固定常规主力 {l3['primary']['agent']} DeepSeek）",
-                "helium（固定 AGY Helium）",
-            ],
+            "options": l3_options,
             "apply_flags": [
                 "--l3-primary-agent", "--l3-primary-model", "--l3-primary-effort",
                 "--l3-helium-agent", "--l3-helium-model", "--l3-helium-effort",
+                "--l3-terra-agent", "--l3-terra-model", "--l3-terra-effort",
                 "--l3-free-agent", "--l3-free-model", "--l3-free-effort",
-                "--l3-default-choice",
+                "--l3-default-choice", "--exempt-bots", "--add-choice",
             ],
         },
         {
@@ -497,31 +634,83 @@ def build_onboarding_plan(
         },
     ]
 
+    prompt_lines = [
+        f"已探测到你本机安装的底座：{installed_list_str}"
+        + (f"（Claude Code: {'已装' if env['has_claude'] else '未装'}）")
+        + f"；Magpie：{'已探测到' if magpie_detected else '未探测到'}；当前 Bot：{bots_desc}。",
+        "我为你生成的 v4 推荐三层架构如下（未擅自写入配置）：",
+        f"- L1 Leader：{l1['agent']} / {l1['model']} (effort={l1['effort']})",
+        f"- L2 Analyze（默认只启已装底座）：" + ("；".join(l2_installed_summary) if l2_installed_summary else "无")
+        + (f"（未装留空：{', '.join(l2_missing_summary)}）" if l2_missing_summary else ""),
+        f"- L3 Worker（策略 auto）：主力 [{l3_mains_text}] + free 仅简单任务 low / 兜底",
+        f"- 套餐档位：默认安全 standard（$20+$20 保护 5h >= 20%）；请确认两端实际是 20x / 5x / standard",
+        f"- 额度源：{env['sol_quota_source'] or 'orca'}（后续可随时用 --add-choice 新增自定义模型/底座）",
+        "请问直接按此推荐一键落地，还是你想自定义各层模型 / 新增其他底座或模型？",
+    ]
+    confirmation_prompt = "\n".join(prompt_lines)
+    needs_you_ask = {
+        "question": "已探测本机底座并生成 v4 推荐三层架构，是否按此推荐落地？",
+        "options": [
+            "按推荐架构一键落地",
+            "调整某层底座/模型或套餐档位",
+            "新增自定义模型/豁免 Bot 后再落地",
+        ],
+        "recommended": 1,
+    }
+
     apply_cmd_parts = [
         "python configure_router.py apply-onboarding",
         f"--l1-agent {l1['agent']} --l1-model {l1['model']} --l1-effort {l1['effort']}",
-        f"--l2-neon-agent {l2['gemini']['agent']} --l2-neon-model {l2['gemini']['model']} --l2-neon-effort {l2['gemini']['effort']}",
-        f"--l2-sol-agent {l2['gpt']['agent']} --l2-sol-model {l2['gpt']['model']} --l2-sol-effort {l2['gpt']['effort']}",
-        f"--l3-primary-agent {l3['primary']['agent']} --l3-primary-model {l3['primary']['model']} --l3-primary-effort {l3['primary']['effort']}",
-        f"--l3-helium-agent {l3['helium']['agent']} --l3-helium-model {l3['helium']['model']} --l3-helium-effort {l3['helium']['effort']}",
+    ]
+    if l2["gemini"]["installed"]:
+        apply_cmd_parts.append(
+            f"--l2-neon-agent {l2['gemini']['agent']} --l2-neon-model {l2['gemini']['model']} --l2-neon-effort {l2['gemini']['effort']}"
+        )
+    if l2["gpt"]["installed"]:
+        apply_cmd_parts.append(
+            f"--l2-sol-agent {l2['gpt']['agent']} --l2-sol-model {l2['gpt']['model']} --l2-sol-effort {l2['gpt']['effort']}"
+        )
+    apply_cmd_parts.append(
+        f"--l3-primary-agent {l3['primary']['agent']} --l3-primary-model {l3['primary']['model']} --l3-primary-effort {l3['primary']['effort']}"
+    )
+    if l3["helium"]["installed"]:
+        apply_cmd_parts.append(
+            f"--l3-helium-agent {l3['helium']['agent']} --l3-helium-model {l3['helium']['model']} --l3-helium-effort {l3['helium']['effort']}"
+        )
+    if l3["terra"]["installed"]:
+        apply_cmd_parts.append(
+            f"--l3-terra-agent {l3['terra']['agent']} --l3-terra-model {l3['terra']['model']} --l3-terra-effort {l3['terra']['effort']}"
+        )
+    apply_cmd_parts.extend([
         f"--l3-free-agent {l3['free']['agent']} --l3-free-model {l3['free']['model']} --l3-free-effort {l3['free']['effort']}",
         "--l3-default-choice auto",
+        f"--neon-tier {plan_tiers['neon_tier']}",
+        f"--sol-allowed-plans {','.join(plan_tiers['sol_allowed_plans'])}",
         f"--sol-quota-source {env['sol_quota_source'] or 'orca'}",
-    ]
+    ])
 
     return {
+        "schema_version": 4,
         "environment": {
             "host_type": env["host_type"],
             "installed_agents": env["installed_agents"],
+            "has_dsh": env["has_dsh"],
+            "has_codex": env["has_codex"],
+            "has_antigravity": env["has_antigravity"],
             "has_claude": env["has_claude"],
+            "has_grok": env["has_grok"],
+            "has_pi": env["has_pi"],
             "has_helium": env["has_helium"],
             "has_free_model": env["has_free_model"],
             "detected_prefix": env["detected_prefix"],
             "magpie_detected": env["magpie_detected"],
             "sol_quota_source": env["sol_quota_source"],
             "bot_count": env["bot_count"],
+            "bot_names": bot_names,
         },
         "recommended_layer_matrix": matrix,
+        "confirmation_prompt": confirmation_prompt,
+        "needs_you_ask": needs_you_ask,
         "native_pairing_warnings": env["native_pairing_warnings"],
         "warnings": env["warnings"],
         "steps": steps,
@@ -532,11 +721,21 @@ def build_onboarding_plan(
 def format_onboarding_plan_text(plan: dict[str, Any]) -> str:
     env = plan["environment"]
     lines = [
-        "=== Orca Quota Router 首次接入逐层咨询清单（Onboarding） ===",
+        "=== Orca Quota Router v4 首次接入自适应引导清单（Onboarding） ===",
         f"宿主类型: {env['host_type']} | 已装底座: {', '.join(env['installed_agents']) or '(未探测到)'} | Claude Code: {'已装' if env['has_claude'] else '未装'}",
-        f"网关前缀: {env['detected_prefix'] or '(无前缀)'} | Magpie: {'已探测到' if env['magpie_detected'] else '未探测到'} | 当前额度源: {env['sol_quota_source']}",
+        f"网关前缀: {env['detected_prefix'] or '(无前缀)'} | Magpie: {'已探测到' if env['magpie_detected'] else '未探测到'} | 当前额度源: {env['sol_quota_source']} | Bot 数: {env['bot_count']}",
+        "",
+        "【向用户展示的确认摘要（confirmation_prompt）】",
+        plan.get("confirmation_prompt", ""),
         "",
     ]
+    ask = plan.get("needs_you_ask") or {}
+    if ask.get("options"):
+        lines.append(f"【Needs you 询问选项】{ask.get('question', '')}")
+        for idx, opt in enumerate(ask["options"], 1):
+            mark = "（推荐）" if idx == ask.get("recommended") else ""
+            lines.append(f"  {idx}. {opt}{mark}")
+        lines.append("")
     for s in plan["steps"]:
         lines.append(f"[{s['step']}] {s['title']}")
         lines.append(f"    问题: {s['question']}")
@@ -550,9 +749,39 @@ def format_onboarding_plan_text(plan: dict[str, Any]) -> str:
         for w in plan["native_pairing_warnings"]:
             lines.append(f"  - {w}")
         lines.append("")
-    lines.append("示例应用命令:")
+    lines.append("示例应用命令（等用户确认后再执行）:")
     lines.append(f"  {plan['apply_example_command']}")
     return "\n".join(lines)
+
+
+def _parse_add_choice(spec: str) -> tuple[str, str, str, str, str]:
+    """Parse `<layer>:<key>:<agent>:<model>:<effort>` (preserving colons inside `<model>`)."""
+    parts = spec.split(":")
+    if len(parts) < 5:
+        raise ValueError(f"--add-choice must be <layer>:<key>:<agent>:<model>:<effort>, got: {spec!r}")
+    layer = parts[0].strip().lower()
+    key = parts[1].strip()
+    agent = parts[2].strip()
+    effort = parts[-1].strip()
+    model = ":".join(parts[3:-1]).strip()
+    if layer not in ("router", "analysis", "execution"):
+        raise ValueError(f"--add-choice layer must be router|analysis|execution, got: {layer!r}")
+    if not (key and agent and model and effort):
+        raise ValueError(f"--add-choice fields must be non-empty, got: {spec!r}")
+    return layer, key, agent, model, effort
+
+
+def _parse_csv_list(raw: str, *, lower: bool = False) -> list[str]:
+    items: list[str] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        val = part.strip()
+        if lower:
+            val = val.lower()
+        if val and val not in seen:
+            seen.add(val)
+            items.append(val)
+    return items
 
 
 def apply_onboarding_config(
@@ -577,10 +806,17 @@ def apply_onboarding_config(
     l3_helium_agent: str | None = None,
     l3_helium_model: str | None = None,
     l3_helium_effort: str | None = None,
+    l3_terra_agent: str | None = None,
+    l3_terra_model: str | None = None,
+    l3_terra_effort: str | None = None,
     l3_free_agent: str | None = None,
     l3_free_model: str | None = None,
     l3_free_effort: str | None = None,
     l3_default_choice: str | None = None,
+    neon_tier: str | None = None,
+    sol_allowed_plans: str | None = None,
+    exempt_bots: str | None = None,
+    add_choices: list[str] | None = None,
     sol_quota_source: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Apply only explicitly passed onboarding fields without touching analysis_chats or unspecified fields."""
@@ -643,12 +879,37 @@ def apply_onboarding_config(
     )
     _update_choice("execution", "dsh", l3_primary_agent, l3_primary_model, l3_primary_effort)
     _update_choice("execution", "helium", l3_helium_agent, l3_helium_model, l3_helium_effort)
+    _update_choice("execution", "terra", l3_terra_agent, l3_terra_model, l3_terra_effort)
     _update_choice("execution", "free", l3_free_agent, l3_free_model, l3_free_effort)
 
     if l3_default_choice is not None:
         exec_layer = updated.setdefault("diy", {}).setdefault("layers", {}).setdefault("execution", {})
         exec_layer["default_choice"] = l3_default_choice
         changes.append(f"diy.layers.execution.default_choice = {l3_default_choice}")
+
+    if neon_tier is not None:
+        neon_main = updated.setdefault("neon", {}).setdefault("roles", {}).setdefault("main", {})
+        neon_main["tier"] = neon_tier
+        changes.append(f"neon.roles.main.tier = {neon_tier}")
+
+    if sol_allowed_plans is not None:
+        plans = _parse_csv_list(sol_allowed_plans, lower=True)
+        if not plans:
+            raise ValueError("--sol-allowed-plans must contain at least one plan name (e.g. pro or plus,pro)")
+        updated.setdefault("routing_policy", {})["sol_allowed_plans"] = plans
+        updated.setdefault("sol", {})["enabled_plans"] = list(plans)
+        changes.append(f"routing_policy.sol_allowed_plans = {plans}")
+        changes.append(f"sol.enabled_plans = {plans}")
+
+    if exempt_bots is not None:
+        bots = _parse_csv_list(exempt_bots, lower=False)
+        updated["three_layer_exempt_bots"] = bots
+        changes.append(f"three_layer_exempt_bots = {bots}")
+
+    if add_choices:
+        for spec in add_choices:
+            layer_name, choice_key, agent, model, effort = _parse_add_choice(spec)
+            _update_choice(layer_name, choice_key, agent, model, effort)
 
     if sol_quota_source is not None:
         sol_cfg = updated.setdefault("sol", {})
@@ -745,10 +1006,23 @@ def main() -> int:
     apply_onb.add_argument("--l3-helium-agent")
     apply_onb.add_argument("--l3-helium-model")
     apply_onb.add_argument("--l3-helium-effort")
+    apply_onb.add_argument("--l3-terra-agent")
+    apply_onb.add_argument("--l3-terra-model")
+    apply_onb.add_argument("--l3-terra-effort")
     apply_onb.add_argument("--l3-free-agent")
     apply_onb.add_argument("--l3-free-model")
     apply_onb.add_argument("--l3-free-effort")
-    apply_onb.add_argument("--l3-default-choice", choices=("auto", "helium", "dsh"))
+    apply_onb.add_argument("--l3-default-choice", choices=("auto", "helium", "dsh", "terra"))
+    apply_onb.add_argument("--neon-tier", choices=("20x", "5x", "standard"))
+    apply_onb.add_argument("--sol-allowed-plans", help="Comma-separated allowed GPT/Codex plans, e.g. pro or plus,pro.")
+    apply_onb.add_argument("--exempt-bots", help="Comma-separated bot names exempt from L2/L3 split, e.g. Router,Hub.")
+    apply_onb.add_argument(
+        "--add-choice",
+        action="append",
+        dest="add_choices",
+        metavar="LAYER:KEY:AGENT:MODEL:EFFORT",
+        help="Repeatable. Register a custom model/backend into diy.layers.<layer>.choices.<key>.",
+    )
     apply_onb.add_argument("--sol-quota-source", choices=("orca", "magpie", "auto"))
 
     set_quota = subparsers.add_parser("set-quota")
@@ -834,10 +1108,17 @@ def main() -> int:
             l3_helium_agent=args.l3_helium_agent,
             l3_helium_model=args.l3_helium_model,
             l3_helium_effort=args.l3_helium_effort,
+            l3_terra_agent=args.l3_terra_agent,
+            l3_terra_model=args.l3_terra_model,
+            l3_terra_effort=args.l3_terra_effort,
             l3_free_agent=args.l3_free_agent,
             l3_free_model=args.l3_free_model,
             l3_free_effort=args.l3_free_effort,
             l3_default_choice=args.l3_default_choice,
+            neon_tier=args.neon_tier,
+            sol_allowed_plans=args.sol_allowed_plans,
+            exempt_bots=args.exempt_bots,
+            add_choices=args.add_choices,
             sol_quota_source=args.sol_quota_source,
         )
         if changes:

@@ -276,7 +276,7 @@ class ConfigureRouterTests(unittest.TestCase):
         self.assertTrue(claude_preset["owner_approved_only"])
 
         with mock.patch("shutil.which", return_value=None):
-            # 1) dsh_host (no claude)
+            # 1) dsh_host with AGY + Codex + DSH (no claude) -> v4 recommends AGY Helium for L1, dsh in alternatives
             dsh_plan = configure_router.build_onboarding_plan(
                 example_cfg,
                 installed_payload={"result": {"agents": [{"id": "dsh"}, {"id": "codex"}, {"id": "antigravity"}]}},
@@ -285,42 +285,65 @@ class ConfigureRouterTests(unittest.TestCase):
             )
             self.assertEqual(dsh_plan["environment"]["host_type"], "dsh_host")
             self.assertFalse(dsh_plan["environment"]["has_claude"])
-            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l1"]["agent"], "dsh")
+            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l1"]["agent"], "antigravity")
+            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l1"]["model"], "gemini-helium")
+            self.assertTrue(any(a["agent"] == "dsh" for a in dsh_plan["recommended_layer_matrix"]["l1"]["alternatives"]))
             self.assertEqual(dsh_plan["recommended_layer_matrix"]["l3"]["primary"]["agent"], "dsh")
+            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l3"]["terra"]["agent"], "codex")
             self.assertEqual(dsh_plan["recommended_layer_matrix"]["l3"]["free"]["agent"], "dsh")
-            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l2"]["gemini"]["agent"], "antigravity")
-            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l2"]["gpt"]["agent"], "codex")
+            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l2"]["gemini"]["display_name"], "💎agy主控")
+            self.assertEqual(dsh_plan["recommended_layer_matrix"]["l2"]["gpt"]["display_name"], "🧭gpt主控")
+            self.assertEqual(dsh_plan["recommended_layer_matrix"]["plan_tiers"]["recommended_tier"], "standard")
+            self.assertIn("confirmation_prompt", dsh_plan)
+            self.assertEqual(dsh_plan["needs_you_ask"]["options"][0], "按推荐架构一键落地")
             self.assertEqual(len(dsh_plan["steps"]), 4)
 
-            # 2) codex_only_host (no dsh, no claude)
+            # 2) codex_only_host (no dsh, no agy, no claude) -> adaptive downgrade to codex
             codex_plan = configure_router.build_onboarding_plan(
                 example_cfg,
-                installed_payload={"result": {"agents": [{"id": "codex"}, {"id": "antigravity"}]}},
-                models_payload={"result": {"models": ["nas-magpie/group/deepseek-v4-1-flash", "nas-magpie/group/free", "gemini-helium"]}},
+                installed_payload={"result": {"agents": [{"id": "codex"}]}},
+                models_payload={"result": {"models": ["nas-magpie/group/deepseek-v4-1-flash", "nas-magpie/group/free"]}},
                 bots_payload={"result": {"bots": [{"name": "WorkBot"}]}},
             )
             self.assertEqual(codex_plan["environment"]["host_type"], "codex_only_host")
             self.assertFalse(codex_plan["environment"]["has_claude"])
+            self.assertFalse(codex_plan["recommended_layer_matrix"]["l2"]["gemini"]["installed"])
+            self.assertTrue(codex_plan["recommended_layer_matrix"]["l2"]["gpt"]["installed"])
+            self.assertFalse(codex_plan["recommended_layer_matrix"]["l3"]["helium"]["installed"])
+            self.assertTrue(codex_plan["recommended_layer_matrix"]["l3"]["terra"]["installed"])
             self.assertEqual(codex_plan["recommended_layer_matrix"]["l1"]["agent"], "codex")
             self.assertEqual(codex_plan["recommended_layer_matrix"]["l3"]["primary"]["agent"], "codex")
             self.assertEqual(codex_plan["recommended_layer_matrix"]["l3"]["free"]["agent"], "codex")
             self.assertEqual(codex_plan["recommended_layer_matrix"]["l2"]["gpt"]["agent"], "codex")
+            self.assertEqual(codex_plan["recommended_layer_matrix"]["l2"]["recommended_vendors"], ["codex"])
+            self.assertNotIn("--l2-neon-agent", codex_plan["apply_example_command"])
+            self.assertIn("--l3-terra-agent codex", codex_plan["apply_example_command"])
             rendered_text = configure_router.format_onboarding_plan_text(codex_plan)
             self.assertIn("codex_only_host", rendered_text)
             self.assertIn("codex / nas-magpie/group/deepseek-v4-1-flash", rendered_text)
+            self.assertIn("confirmation_prompt", rendered_text)
+            self.assertIn("按推荐架构一键落地", rendered_text)
 
-            # 3) host with claude installed
+            # 3) full-base host with AGY + Codex + Claude + DSH + Magpie
             claude_plan = configure_router.build_onboarding_plan(
                 example_cfg,
                 installed_payload={"result": {"agents": [{"id": "dsh"}, {"id": "codex"}, {"id": "antigravity"}, {"id": "claude"}]}},
                 models_payload={"result": {"models": ["nas/group/deepseek-v4-1-flash", "nas/group/free", "gemini-helium"]}},
-                bots_payload={"result": {"bots": []}},
+                bots_payload={"result": {"bots": [{"name": "Router"}, {"name": "DevBot"}]}},
             )
             self.assertTrue(claude_plan["environment"]["has_claude"])
+            self.assertTrue(claude_plan["environment"]["magpie_detected"])
+            self.assertEqual(claude_plan["environment"]["bot_count"], 2)
+            self.assertEqual(claude_plan["recommended_layer_matrix"]["l1"]["agent"], "antigravity")
+            self.assertEqual(claude_plan["recommended_layer_matrix"]["l2"]["recommended_vendors"], ["agy", "codex"])
+            self.assertEqual(claude_plan["recommended_layer_matrix"]["l3"]["recommended_mains"], ["Helium", "Terra", "DeepSeek"])
             l2_claude = claude_plan["recommended_layer_matrix"]["l2"]["claude"]
             self.assertTrue(l2_claude["installed"])
             self.assertEqual(l2_claude["agent"], "claude")
             self.assertFalse(l2_claude["enabled"])
+            self.assertIn("💎agy主控", claude_plan["confirmation_prompt"])
+            self.assertIn("🧭gpt主控", claude_plan["confirmation_prompt"])
+            self.assertIn("Terra", claude_plan["confirmation_prompt"])
 
     def test_apply_onboarding_codex_only_claude_and_native_pairing_warnings(self):
         example_cfg = json.loads((HERE / "config.example.json").read_text(encoding="utf-8"))
@@ -390,6 +413,55 @@ class ConfigureRouterTests(unittest.TestCase):
             self.assertIn("codex", saved["diy"]["layers"]["execution"]["choices"]["dsh"]["display"])
             self.assertIn("已启用", saved["diy"]["layers"]["analysis"]["choices"]["claude"]["display"])
 
+    def test_apply_onboarding_v4_terra_tiers_exempt_and_add_choice(self):
+        example_cfg = json.loads((HERE / "config.example.json").read_text(encoding="utf-8"))
+        example_cfg["analysis_chats"] = {"KeepBot": {"session_id": "keep-session-123"}}
+        example_cfg["analysis_chats_by_vendor"] = {"KeepBot": {"agy": {"session_id": "agy-1"}, "codex": {"session_id": "codex-1"}}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text(json.dumps(example_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            res = self._run(
+                cfg_path,
+                "apply-onboarding",
+                "--l3-terra-agent",
+                "codex",
+                "--l3-terra-model",
+                "nas/group/gpt-6-1-terra",
+                "--l3-terra-effort",
+                "medium",
+                "--neon-tier",
+                "standard",
+                "--sol-allowed-plans",
+                "plus,pro",
+                "--exempt-bots",
+                "Router,Hub,RelayBot",
+                "--add-choice",
+                "execution:myfast:dsh:wb2api/cn:deepseek-v4.1-flash:low",
+                "--add-choice",
+                "analysis:grok:grok:grok-4.7:medium",
+            )
+            self.assertTrue(res["applied"])
+
+            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["analysis_chats"], {"KeepBot": {"session_id": "keep-session-123"}})
+            self.assertEqual(saved["analysis_chats_by_vendor"], example_cfg["analysis_chats_by_vendor"])
+            self.assertEqual(saved["diy"]["layers"]["execution"]["choices"]["terra"]["model"], "nas/group/gpt-6-1-terra")
+            self.assertEqual(saved["neon"]["roles"]["main"]["tier"], "standard")
+            self.assertEqual(saved["routing_policy"]["sol_allowed_plans"], ["plus", "pro"])
+            self.assertEqual(saved["sol"]["enabled_plans"], ["plus", "pro"])
+            self.assertEqual(saved["three_layer_exempt_bots"], ["Router", "Hub", "RelayBot"])
+            # Custom choice preserves colon inside model ID
+            myfast = saved["diy"]["layers"]["execution"]["choices"]["myfast"]
+            self.assertEqual(myfast["agent"], "dsh")
+            self.assertEqual(myfast["model"], "wb2api/cn:deepseek-v4.1-flash")
+            self.assertEqual(myfast["effort"], "low")
+            grok = saved["diy"]["layers"]["analysis"]["choices"]["grok"]
+            self.assertEqual(grok["agent"], "grok")
+            self.assertEqual(grok["model"], "grok-4.7")
+            self.assertEqual(grok["effort"], "medium")
+
     def test_panel_dynamically_renders_primary_agent_labels(self):
         panel_html = (HERE / "orca-plugin" / "panel" / "index.html").read_text(encoding="utf-8")
         for needle in (
@@ -398,7 +470,7 @@ class ConfigureRouterTests(unittest.TestCase):
             "agentLabel(choices.dsh.agent)",
             "l1.label = `${agentLabel(l1.agent)} · ${prettyModel(l1.model)}`",
             "free: 'Free'",
-            "sub: '简单活 / 兜底'",
+            "sub: '简单任务 / 兜底'",
         ):
             self.assertIn(needle, panel_html)
 

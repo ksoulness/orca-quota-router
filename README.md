@@ -122,7 +122,7 @@ orca-quota-router/
 ├── manage_queues.py                       # 全服失败排队消息扫描与 0-Token 一键清理
 ├── supervise_bots.py                      # 全服异常巡查（6h 窗口 + 真实报错降噪 + 尾部 kind=error 实读，0 误报）
 ├── auto_patrol_rescue.py                  # 30m 0-Token precheck + 规则内自动救援 + 规则外 Needs you + 0-Token 工作者停滞/弹窗看门狗（`scan_stalled_workers`）
-├── configure_router.py                    # 宿主探测（detect-env）、新用户 4 步逐层咨询（onboarding-plan）、原子应用（apply-onboarding）与 DIY 阈值直改 CLI
+├── configure_router.py                    # v4 自适应宿主探测（detect-env）、询问式引导（onboarding-plan：confirmation_prompt / needs_you_ask）、原子应用与扩展（apply-onboarding：--l3-terra-* / --neon-tier / --sol-allowed-plans / --exempt-bots / --add-choice）及 DIY 阈值直改 CLI
 ├── install_orca_integration.py            # 全服 Bot SOUL 顶置硬禁令 + 技能双路径同步 + `<QUOTA_ROUTER_DIR>` 自动渲染 + 更名自动迁移
 ├── scripts/
 │   └── ratchet_check.py                   # 1s 自动棘轮检查（隐私/CLI --help/GBK/config.example 默认值）
@@ -150,7 +150,15 @@ cp config.example.json config.json      # Windows: copy config.example.json conf
 python -m pytest -q                     # 离线自测 210 用例，不联网、不碰本机 Orca
 ```
 
-编辑 `config.json`：
+编辑 `config.json`（**推荐首次接入先跑自适应询问式引导，绝不擅自写死**）：
+```bash
+python configure_router.py detect-env
+python configure_router.py onboarding-plan          # 输出 confirmation_prompt 与 needs_you_ask 询问卡片
+python configure_router.py onboarding-plan --json   # 给 Router Bot 直接发 Needs you 卡片确认
+```
+向用户展示探测到的已装底座与 v4 推荐三层架构（L1 Leader 优先 AGY Helium，L2 `💎agy主控` / `🧭gpt主控` 只启已装底座，L3 `Helium + Terra + DeepSeek` + `free` 仅简单任务，套餐默认安全 `standard`），**等用户确认「按推荐一键落地」还是「自定义各层模型 / 新增底座或豁免 Bot」后**，再执行 `python configure_router.py apply-onboarding ...`（支持 `--l3-terra-*`、`--neon-tier`、`--sol-allowed-plans`、`--exempt-bots`、`--add-choice <layer>:<key>:<agent>:<model>:<effort>`）。
+
+关键配置字段：
 - `neon.roles.main.account_id`：填入 `orca account list --json` 里的主账号 UUID（**不存邮箱与密钥**）。
 - `sol.ssh_host` / `sol.quota_command`：填入你的 Magpie 网关 SSH 别名与 `magpie quota --json` 命令。
 - `three_layer_exempt_bots`：不需要 `0.🧭主控` 的轻量中转 Bot（默认 `["Router", "Hub"]`）。

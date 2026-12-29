@@ -21,32 +21,46 @@
 
 > 关键原则：所有模型 ID、网关前缀（`nas/group/` vs `nas-magpie/group/`）、Agent 类型与 `effort` 全部从本机 `config.json -> diy.layers` 读取；`dispatch_execution.py` 内置 `normalize_effort_for_agent()` 自动规范化跨 Agent 的 `effort`。
 
-## 2. 新用户 / 新电脑首次接入（Onboarding）与跨机升级步骤
+## 2. 新用户 / 新电脑首次接入（v4 自适应询问式 Onboarding）与跨机升级步骤
 
-面向新用户或新电脑，**推荐先探测本机底座，再逐层向用户确认每一层的底座与模型，最后原子写入**：
+面向新用户或新电脑，**必须先自动探测本机底座，再以询问方式向用户展示探测结果与 v4 推荐三层架构，等用户确认「按推荐一键落地」还是「自定义/新增模型」后再执行 `apply-onboarding`（绝不擅自替新用户写死配置）**：
 
 ```bash
 # 1) 拉取最新代码
 git pull origin main
 
-# 2) 探测本机底座（dsh / codex / antigravity / claude）、网关前缀与原生配对提示
+# 2) 探测本机底座（antigravity / codex / claude / dsh / grok / pi）、Magpie、Bot 列表与原生配对提示
 python configure_router.py detect-env
 
-# 3) 生成 4 步逐层咨询清单（L1 主聊天 / L2 分析与原生底座配对 / L3 双主力与 free / 额度源）
+# 3) 生成 v4 自适应引导清单（含 confirmation_prompt 与结构化 needs_you_ask 卡片选项）
 python configure_router.py onboarding-plan
 python configure_router.py onboarding-plan --json
 
-# 4) 根据用户确认结果原子写入（只改显式传入字段，绝不碰未传字段或 analysis_chats）
-#    - 无 dsh 的电脑：用 codex 底座承接 DeepSeek（主力）与 free（仅简单任务 low）
-#    - 第二层强烈推荐原生底座配对：GPT Sol/Astra ↔ codex、Gemini Neon/Carbon ↔ antigravity、Claude Opus 5.6 ↔ claude（claude-opus-5-6 · high，仅手动切换/指定，绝不自动兜底）
+#    推荐流程：把 confirmation_prompt 展示给用户（或用 needs_you_ask 发 Needs you 卡片）：
+#    - 选项 1：按推荐架构一键落地
+#    - 选项 2：调整某层底座/模型或套餐档位
+#    - 选项 3：新增自定义模型/豁免 Bot 后再落地
+#    v4 动态推荐口径：
+#    - L1 Leader：装了 AGY+Helium 优先 antigravity/gemini-helium/medium（给出 dsh/codex 替代）；无 AGY 有 dsh 推 dsh；仅 codex 推 codex
+#    - L2 Analyze：只启实际已装的纯名底座（💎agy主控 Neon/Carbon + 手动 Opus 5.5；🧭gpt主控 Sol/Astra；可选手动 Claude Code Opus 5.6/Fable）
+#    - L3 Worker：策略 auto，按已装动态组装 Helium + Terra(gpt-6-1-terra) + DeepSeek + free(仅简单任务 low/兜底)
+#    - 套餐档位：默认安全 standard（$20+$20 保护 5h >= 20%，禁升顶配），询问两端实际为 20x / 5x / standard
+
+# 4) 等用户确认后，再原子写入（只改显式传入字段，绝不碰未传字段、analysis_chats 或 analysis_chats_by_vendor）
 python configure_router.py apply-onboarding \
-  --l1-agent codex --l1-model nas-magpie/group/deepseek-v4-1-flash --l1-effort low \
+  --l1-agent antigravity --l1-model gemini-helium --l1-effort medium \
   --l2-neon-agent antigravity --l2-neon-model gemini-4-neon --l2-neon-effort high \
   --l2-sol-agent codex --l2-sol-model nas-magpie/group/gpt-6-2-sol --l2-sol-effort medium \
   --l3-primary-agent codex --l3-primary-model nas-magpie/group/deepseek-v4-1-flash --l3-primary-effort low \
   --l3-helium-agent antigravity --l3-helium-model gemini-helium --l3-helium-effort medium \
+  --l3-terra-agent codex --l3-terra-model nas-magpie/group/gpt-6-1-terra --l3-terra-effort medium \
   --l3-free-agent codex --l3-free-model nas-magpie/group/free --l3-free-effort low \
-  --l3-default-choice auto --sol-quota-source orca
+  --l3-default-choice auto --neon-tier standard --sol-allowed-plans plus,pro \
+  --exempt-bots Router,Hub --sol-quota-source orca
+
+#    扩展入口：后续随时用 --add-choice 往 L1/L2/L3 注册自定义模型或新底座（可重复传）
+python configure_router.py apply-onboarding \
+  --add-choice execution:myfast:dsh:custom/fast-model:low
 
 # （已有老机器升级）仅安全补齐 L3 execution_routing 与缺失的 execution choices（不改 L1 router 与 analysis_chats）
 python configure_router.py detect-env --apply
