@@ -30,6 +30,8 @@
 - 越界切换一律拦截并留在 `needs_owner_items`（`category = vendor_locked_cross_switch_blocked`），建 `Needs you` 请老大拍板。
 
 ### 3. 工作者看门狗处置（`worker_stalled` vs `worker_waiting_human`）
+- **`worker_failed_unhandled`**：逐条核查失败原因并立即建 `Needs you` 告知老大；仅在确认事项创建成功后，运行 `python "{{QUOTA_ROUTER_DIR}}/auto_patrol_rescue.py" ack-failed-worker --dispatch <dispatch_id>` 写入去重，创建失败时不得确认，下一轮继续告警。
+- **`worker_monitor_error`**：巡查不完整，立即报告老大并建立 `Needs you`，不得当成全绿。
 - **`worker_stalled`（`state == working` 且停滞 `>= 25m`）**：按定规**直接处置，不再逐次建 `Needs you` 问老大**：
   1. 走旁路 CLI 刹车：`node "{{SIDECAR_CLI_PATH}}" chat stop --session <session_id> --json`
   2. 发送续跑指令重排：`orca agent send <session_id> "检测到任务停滞 >=25m，已刹车重排，请汇报当前进度并继续未完步骤。"`

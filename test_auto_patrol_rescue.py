@@ -1157,6 +1157,20 @@ class WorkerMonitorTests(unittest.TestCase):
             **kwargs,
         )
 
+    def test_recent_failed_worker_detected_and_deduplicated(self):
+        workers = self._workers({"dispatchId": "ctx_failed", "state": "failed", "workspace": "Win"})
+        detail = {"result": {"dispatch": {"completedAt": self.NOW_MS - 47 * 60_000,
+                   "lastFailure": '{"subject":"任务失败","body":"临时错误"}'}}}
+        result = self._scan(self._agents(), workers, patrol_state={}, failed_show=lambda _: detail)
+        item = result["needs_owner_items"][0]
+        self.assertEqual(item["category"], "worker_failed_unhandled")
+        self.assertEqual(item["failed_minutes"], 47.0)
+        self.assertIn("Win", item["reason"])
+        self.assertIn("临时错误", item["reason"])
+        again = self._scan(self._agents(), workers, patrol_state={"reported_failed_workers": {"ctx_failed": "done"}},
+                           failed_show=lambda _: self.fail("reported worker must not be probed"))
+        self.assertEqual(again["needs_owner_items"], [])
+
     def test_waiting_human_alerts_immediately_without_waiting_25_minutes(self):
         agents = self._agents({
             "orcaSessionId": "s-wait",

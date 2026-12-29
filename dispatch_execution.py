@@ -1335,6 +1335,8 @@ def build_worker_spec(title: str, task: str, handoff: str, choice: str, owner_ve
 
 执行要求：
 - 先核对工作区和执行前状态。
+- Windows 下调用含中文、反引号或复杂引号的 CLI（如 orca bot memory forget、orca automations edit），一律通过 UTF-8 Python 脚本使用 subprocess.run([...])，严禁在 PowerShell 5.1 命令行硬拼转义。
+- 单条非破坏性命令报错（如参数转义或临时查询失败）时先自查换法重试 1 次；仅确认真正阻塞或触及安全红线时停止并汇报，不要碰壁一次就报 failed。
 - 只完成交接中明确的具体工作，不偏题重做上层分析。
 - 单工人尽量精简工具调用与上下文，避免无意义长轮询；超 80 步的大任务应拆分为阶段性子任务汇报。
 - 实测验证改动，记录修改文件、命令结果、验证结果和未完成项。

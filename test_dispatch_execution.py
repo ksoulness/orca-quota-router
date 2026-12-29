@@ -1212,6 +1212,16 @@ class AdaptiveExecutionEffortTests(unittest.TestCase):
         self.assertEqual(fn("free", "dsh", explicit_effort="medium"), ("low", "explicit"))
 
 
+def test_worker_spec_windows_cli_and_non_destructive_retry():
+    spec = dispatch_execution.build_worker_spec("title", "task", "handoff", "dsh")
+    assert "Windows 下调用含中文、反引号或复杂引号的 CLI" in spec
+    assert "UTF-8 Python 脚本使用 subprocess.run([...])" in spec
+    assert "严禁在 PowerShell 5.1 命令行硬拼转义" in spec
+    assert "单条非破坏性命令报错" in spec
+    assert "先自查换法重试 1 次" in spec
+    assert "仅确认真正阻塞或触及安全红线时停止并汇报" in spec
+
+
 def test_owner_verbatim_guard():
     from dispatch_execution import build_worker_spec, build_continue_body
     for text in (build_worker_spec("title", "task", "handoff", "dsh", "原话\n第二行"), build_continue_body("title", "task", "handoff", "原话\n第二行")):

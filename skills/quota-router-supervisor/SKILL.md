@@ -166,6 +166,7 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 - **CLI 解析**：全脚本统一 `resolve_orca_bin()` / `resolve_agy_bin()`（`ORCA_BIN`/`AGY_BIN` → `shutil.which` → 常见安装路径 → 字面量兜底），Orca 调度器 PATH 无 `orca.exe` 时不再 `FileNotFoundError`。
 - **0-Token 工作者停滞/弹窗看门狗（`config.json -> worker_monitor`，默认 `{"enabled": true, "stalled_minutes": 25}`，硬夹在 20~30 分钟之间）**：`auto_patrol_rescue.scan_stalled_workers()` 纯只读 `orca agent list --json`（`state` / `updatedAt` / `kind` / `title` / `workspace`）与 `orca orchestration worker-list --json`，并对活跃/非终态 dispatch 按需 `worker-show --dispatch` 看 `waitingOnHuman`：
   - **规则 A（等人工弹窗，立刻告警）**：任意在途 worker / agent `waitingOnHuman == True`（或 `"yes"`）或 `state` 为 `blocked` / `waiting_permission` → **立刻**进 `needs_owner_items`（`category = worker_waiting_human`），**不等待 25 分钟**；
+  - **规则 C（失败兜底）**：`worker_failed_unhandled` 逐条建 `Needs you` 并告知老大；仅在确认事项创建成功后执行 `python "<QUOTA_ROUTER_DIR>/auto_patrol_rescue.py" ack-failed-worker --dispatch <dispatch_id>` 记录去重；`worker_monitor_error` 表示巡查不完整，须告警而非视作全绿。
   - **规则 B（静默停滞，>= `stalled_minutes` 才告警 — 按 Item 612 直接处置）**：`state == working` 的第三层工作者/子会话 `updatedAt` 距今 `>= 25m` 无任何活动推进 → `category = worker_stalled`（写明 Bot/workspace、session/dispatch、标题与已停滞分钟数）。**按老大 Item 612 定规**：巡查发现 `worker_stalled` 后**直接执行 `orca chat stop` 刹车 + `orca agent send` 发续跑指令重排 + 记 `comment` 结单，不再逐次建 `Needs you` 问老大**；仅 `worker_waiting_human` 立刻建 `Needs you`。
   - 正常活跃 / 空闲 / 已完成工作者零误报；orca 命令失败只记 `errors` 平滑降级不阻断主巡查，全绿仍 `exit 1`。巡查 JSON 输出附 `worker_monitor_summary`（`checked` / `waiting_human_count` / `stalled_count`）。
 
@@ -187,6 +188,7 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 
 - **Opus 仅限第二层**：AGY Opus 5.5、Claude Code Opus 5.6 / Fable 只做设计、方案评审、建议与验收，严禁直接改代码、改 UI 或跑测试；实际写码、页面修改与测试交第三层 Helium / Terra / DeepSeek。
 - **同仓串行与自愈重派**：并行写码只用于不同仓库或独立 worktree；同一 git 工作区默认串行。第三层因并发占仓或瞬时抖动 outcome=failed 时，上层等待前置任务结束后自动重派一次，再失败才上报主人。
+- **失败回执不吞没**：L1/L2 收到 L3 `worker_done(outcome=failed)` 严禁静默吞掉；瞬时、占仓或转义错误先自动换路重试一次，占仓时等前置任务结束；确认真阻塞或业务门控拒行（含安全拦截），以及重试仍失败，立刻回传 L1 明文报告老大，由 L1 建 `Needs you` 卡片。
 - **自适应 effort**：L1 稳态 medium；L2 实时额度 sprint/abundant 为 high、normal/conserve 为 medium（默认 low 保留 low），仅空闲同底座原地调整；L3 付费 Helium/Terra/DeepSeek 按 complexity medium/low→medium、high→high，不自动选 xhigh，free 默认 xhigh，不支持则降 high；底座不支持的强度按其支持列表适配。显式 effort 优先。
 
 - **可选专项底座**：`pi` 用于自定义专项网关链路，`opencode` 用于第三方 CLI 包装；两者均仅主人显式指定（`owner_specified_only`），不进入自动主力池。按需通过 `special_workers` 或 `apply-onboarding --add-choice` 显式配置；自行确保其不成为自动默认项。

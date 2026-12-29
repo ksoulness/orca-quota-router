@@ -1886,6 +1886,8 @@ def scan_stalled_workers(
     now_ms: int | None = None,
     *,
     worker_show: Callable[[str], Any] | None = None,
+    patrol_state: dict[str, Any] | None = None,
+    failed_show: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
     """0-Token 工作者停滞/弹窗看门狗（纯确定性；支持单测注入 payload 与 now_ms）。
 
@@ -1919,9 +1921,27 @@ def scan_stalled_workers(
             if err:
                 errors.append(err)
         if workers_payload is None:
-            workers_payload, err = _worker_orca_json(["orchestration", "worker-list"])
-            if err:
-                errors.append(err)
+            rows = []
+            cursor = None
+            cursors = set()
+            while True:
+                args = ["orchestration", "worker-list", "--limit", "100"]
+                if cursor:
+                    args += ["--cursor", cursor]
+                payload, err = _worker_orca_json(args)
+                if err:
+                    errors.append(err)
+                    break
+                rows.extend(_payload_rows(payload, "workers"))
+                envelope = payload.get("result", {}) if isinstance(payload, dict) else {}
+                cursor = envelope.get("nextCursor") or (envelope.get("page") or {}).get("nextCursor")
+                if not cursor:
+                    break
+                if cursor in cursors:
+                    errors.append("worker-list 返回重复分页游标")
+                    break
+                cursors.add(cursor)
+            workers_payload = {"result": {"workers": rows}}
 
         agents = _payload_rows(agents_payload, "agents")
         workers = _payload_rows(workers_payload, "workers")
@@ -1995,6 +2015,42 @@ def scan_stalled_workers(
         for row in workers:
             state = str(row.get("state") or "").strip().lower()
             liveness = str(row.get("liveness") or "").strip().lower()
+            if state == "failed" or str(row.get("outcome") or "").lower() == "failed":
+                dispatch_id = str(row.get("dispatchId") or "").strip()
+                reported = (patrol_state or {}).get("reported_failed_workers") or {}
+                if not dispatch_id or dispatch_id in reported:
+                    continue
+                if failed_show:
+                    detail = failed_show(dispatch_id)
+                else:
+                    detail, err = _worker_orca_json(["orchestration", "worker-show", "--dispatch", dispatch_id, "--full"])
+                    if err:
+                        errors.append(err)
+                        continue
+                data = detail.get("result", {}) if isinstance(detail, dict) else {}
+                dispatch = data.get("dispatch") or {}
+                worker = data.get("worker") or {}
+                finished = dispatch.get("completedAt") or dispatch.get("completed_at") or worker.get("updatedAt")
+                idle_ms = worker_idle_ms(finished, now)
+                if idle_ms is None:
+                    errors.append(f"failed worker {dispatch_id} 缺少可解析的完成时间")
+                    continue
+                if idle_ms > 6 * 60 * 60_000:
+                    continue
+                failure = dispatch.get("lastFailure") or dispatch.get("last_failure") or worker.get("lastError") or ""
+                if isinstance(failure, str):
+                    try:
+                        failure = json.loads(failure)
+                    except (ValueError, TypeError):
+                        pass
+                title = str((failure.get("subject") if isinstance(failure, dict) else "") or dispatch_id)
+                reason = str((failure.get("body") if isinstance(failure, dict) else failure) or "失败原因未提供")[:300]
+                bot = str(row.get("workspace") or row.get("bot") or worker.get("worktreeId") or "全服")
+                _push({"category": "worker_failed_unhandled", "bot": bot, "session_id": dispatch_id,
+                       "dispatch_id": dispatch_id, "title": f"工作者失败待处理：{title}",
+                       "failed_minutes": round(idle_ms / 60_000, 1), "source": "worker_list",
+                       "reason": f"{bot} 的工作者「{title}」失败已 {round(idle_ms / 60_000, 1)} 分钟：{reason}"})
+                continue
             if state in WORKER_TERMINAL_STATES or liveness == "exited":
                 continue  # 终态 dispatch 一概不查（0 Token 预算只花在在途工作者上）
             dispatch_id = str(row.get("dispatchId") or "").strip()
@@ -2050,7 +2106,7 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
         f_sup = pool.submit(supervise_bots.scan)
         f_models = pool.submit(scan_model_chats.scan_all_bot_chats, config_path)
         f_queues = pool.submit(manage_queues.scan_failed_queues, config_path)
-        f_workers = pool.submit(scan_stalled_workers, config)
+        f_workers = pool.submit(scan_stalled_workers, config, patrol_state=load_state())
         quota = f_quota.result()
         supervise = f_sup.result()
         model_chats = f_models.result()
@@ -2109,6 +2165,10 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
     }
     if worker_monitor.get("errors"):
         findings["worker_monitor_summary"]["errors"] = list(worker_monitor["errors"])
+        findings["needs_owner_items"].append({"category": "worker_monitor_error", "bot": "Router",
+            "title": "工作者巡查不完整", "reason": "; ".join(worker_monitor["errors"])[:500]})
+        findings["summary"]["needs_owner_items"] = len(findings["needs_owner_items"])
+        findings["has_action"] = True
     findings["summary"]["worker_waiting_human"] = findings["worker_monitor_summary"]["waiting_human_count"]
     findings["summary"]["worker_stalled"] = findings["worker_monitor_summary"]["stalled_count"]
     if worker_monitor.get("needs_owner_items"):
@@ -2302,8 +2362,20 @@ def main() -> int:
     sub.add_parser("precheck", help="Run 0-token scan; exit 0 if issues found, exit 1 if clean.")
     p_exec = sub.add_parser("execute", help="Execute auto-switches & queue clears, return owner items.")
     p_exec.add_argument("--fresh", action="store_true")
+    p_ack = sub.add_parser("ack-failed-worker", help="Record a failed worker after its owner item is confirmed created.")
+    p_ack.add_argument("--dispatch", required=True)
 
     args = parser.parse_args()
+    if args.command == "ack-failed-worker":
+        findings = json.loads(FINDINGS_PATH.read_text(encoding="utf-8"))
+        if not any(i.get("category") == "worker_failed_unhandled" and i.get("dispatch_id") == args.dispatch
+                   for i in findings.get("needs_owner_items", [])):
+            raise ValueError("dispatch 不在当前巡查结果中")
+        state = load_state()
+        state.setdefault("reported_failed_workers", {})[args.dispatch] = utc_now_iso()
+        save_state(state)
+        print(json.dumps({"acknowledged": args.dispatch}))
+        return 0
     if args.command == "precheck":
         try:
             findings = run_patrol_scan(args.config)

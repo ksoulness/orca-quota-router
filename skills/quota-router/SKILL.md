@@ -164,6 +164,7 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
 
 - **Opus 仅限第二层**：AGY Opus 5.5、Claude Code Opus 5.6 / Fable 只做设计、方案评审、建议与验收，严禁直接改代码、改 UI 或跑测试；实际写码、页面修改与测试交第三层 Helium / Terra / DeepSeek。
 - **同仓串行与自愈重派**：并行写码只用于不同仓库或独立 worktree；同一 git 工作区默认串行。第三层因并发占仓或瞬时抖动 outcome=failed 时，上层等待前置任务结束后自动重派一次，再失败才上报主人。
+- **失败回执不吞没**：L1/L2 收到 L3 `worker_done(outcome=failed)` 严禁静默吞掉；瞬时、占仓或转义错误先自动换路重试一次，占仓时等前置任务结束；确认真阻塞或业务门控拒行（含安全拦截），以及重试仍失败，立刻回传 L1 明文报告老大，由 L1 建 `Needs you` 卡片。
 - **自适应 effort**：L1 稳态 medium；L2 实时额度 sprint/abundant 为 high、normal/conserve 为 medium（默认 low 保留 low），仅空闲同底座原地调整；L3 付费 Helium/Terra/DeepSeek 按 complexity medium/low→medium、high→high，不自动选 xhigh，free 默认 xhigh，不支持则降 high；底座不支持的强度按其支持列表适配。显式 effort 优先。
 
 - **可选专项底座**：`pi` 用于自定义专项网关链路，`opencode` 用于第三方 CLI 包装；两者均仅主人显式指定（`owner_specified_only`），不进入自动主力池。按需通过 `special_workers` 或 `apply-onboarding --add-choice` 显式配置；自行确保其不成为自动默认项。
