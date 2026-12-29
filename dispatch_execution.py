@@ -27,14 +27,15 @@ from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 
 OWNER_APPROVED_CHOICES = frozenset({"self-neon", "self-sol"})
+PAID_MAIN_CHOICES = frozenset({"helium", "terra", "dsh"})
 COMPLEXITY_LEVELS = ("low", "medium", "high")
 TASK_KINDS = ("auto", "frontend", "ui", "docs", "backend", "fix", "ops", "bulk", "review")
 EXECUTION_CHOICES = ("freecode", "dsh", "free", "lite", "helium", "terra", "auto", "self-neon", "self-sol")
 EXECUTION_DEFAULTS = {
     "freecode": ("dsh", "freecode/deepseek-flash-1214", "low"),
     "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "low"),
-    "free": ("dsh", "nas/group/free", "low"),
-    "lite": ("dsh", "nas/group/free", "low"),  # retired alias -> free
+    "free": ("dsh", "nas/group/free", "xhigh"),
+    "lite": ("dsh", "nas/group/free", "xhigh"),  # retired alias -> free
     "helium": ("antigravity", "gemini-helium", "medium"),
     "terra": ("codex", "nas/group/gpt-6-1-terra", "medium"),
     "self-neon": ("antigravity", "gemini-4-neon", "high"),
@@ -83,6 +84,38 @@ AGENT_ALLOWED_EFFORTS: dict[str, tuple[str, ...]] = {
     "antigravity": ("low", "medium", "high", "xhigh"),
     "codex": ("low", "medium", "high", "xhigh"),
 }
+
+
+def resolve_execution_effort(
+    choice: str,
+    agent: str,
+    *,
+    complexity: str = "medium",
+    explicit_effort: str | None = None,
+    recommended_effort: str | None = None,
+    config_effort: str | None = None,
+    fallback_effort: str = "medium",
+) -> tuple[str, str]:
+    """Resolve (effort, effort_source) for a Layer 3 execution worker.
+
+    - Explicit `--effort` always wins (`"explicit"`).
+    - `free` defaults to `"xhigh"` (`"free_max_effort"`), normalized per agent (falls back to `"high"` if unsupported).
+    - Paid mains (`helium`/`terra`/`dsh`) adapt to `--complexity` (`high` -> `"high"`, `medium`/`low` -> `"medium"`),
+      never auto-selecting `"xhigh"` (`"complexity_adaptive"`).
+    - Other choices fall back to recommended/config default (`"config_default"`).
+    """
+    if explicit_effort is not None and str(explicit_effort).strip():
+        return normalize_effort_for_agent(agent, explicit_effort, fallback_effort), "explicit"
+
+    if choice == "free":
+        return normalize_effort_for_agent(agent, "xhigh", "high"), "free_max_effort"
+
+    if choice in PAID_MAIN_CHOICES:
+        target = "high" if str(complexity or "").strip().lower() == "high" else "medium"
+        return normalize_effort_for_agent(agent, target, fallback_effort), "complexity_adaptive"
+
+    raw = recommended_effort or config_effort or fallback_effort
+    return normalize_effort_for_agent(agent, raw, fallback_effort), "config_default"
 
 
 def normalize_effort_for_agent(agent: str | None, effort: str | None, fallback: str) -> str:
@@ -1457,8 +1490,15 @@ def main() -> int:
     effective_effort_arg = args.effort
     if redirected_from == "dsh" and effective_effort_arg in DSH_ONLY_EFFORTS:
         effective_effort_arg = None
-    raw_effort = effective_effort_arg or recommended_effort or selected.get("effort", defaults[2])
-    effort = normalize_effort_for_agent(agent, raw_effort, defaults[2])
+    effort, effort_source = resolve_execution_effort(
+        choice,
+        agent,
+        complexity=args.complexity,
+        explicit_effort=effective_effort_arg,
+        recommended_effort=recommended_effort,
+        config_effort=selected.get("effort"),
+        fallback_effort=defaults[2],
+    )
     title = args.title or args.task.splitlines()[0][:100]
     spec = build_worker_spec(title, args.task, args.handoff, choice)
 
@@ -1503,6 +1543,7 @@ def main() -> int:
                     "agent": agent,
                     "model": model,
                     "effort": effort,
+                    "effort_source": effort_source,
                     "title": title,
                     "quota_check": reason,
                     "command": command,
@@ -1538,6 +1579,7 @@ def main() -> int:
                 "agent": agent,
                 "model": model,
                 "effort": effort,
+                "effort_source": effort_source,
                 "title": title,
                 "quota_check": reason,
                 "worker": worker,

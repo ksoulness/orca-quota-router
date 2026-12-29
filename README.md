@@ -112,7 +112,7 @@ orca-quota-router/
 ├── reset_signals.py                       # Muse 重置信号判定引擎（5 条规则 + 事件状态升级 + out/reset-signals.json）
 ├── collect_quota.py                       # 3 源并行只读额度采集器（Orca + AGY + SSH Magpie）+ 周余量突增感知
 ├── switch_chat.py                         # 单聊探测、原地跨 Agent 切换、撞限救援与主控联动改名
-├── dispatch_branch.py                     # 第一层入口：复用/新建 0.🧭主控、按额度切模型并下发（优先原生 orchestration handoff，失败回退 agent send）；`--steer` 急刹车 + `--effort` 显式覆盖 + conserve 仅新建/换卷降 medium
+├── dispatch_branch.py                     # 第一层入口：复用/新建 0.🧭主控、按额度切模型并下发（优先原生 orchestration handoff，失败回退 agent send）；`--steer` 急刹车 + `--effort` 显式覆盖 + 按实时额度档位调整 effort
 ├── dispatch_execution.py                  # 第三层 [工作者] 派发器（默认 auto：low→free / medium·high 充裕时优先 AGY helium；支持 --continue-dispatch 原包续接）
 ├── dispatch_review.py                     # 主人指定双/三方会审派发器（Carbon / Astra / Opus，支持可选 `--opus-backend claude|agy`）+ 按需轻量只读盲审 `--reviewer dsh|lite`（`@verifier`，默认绝不自动触发）
 ├── dispatch_worker.py                     # 主人指定特殊 Worker 派发器（pjdsh / pjpi）
@@ -435,7 +435,6 @@ python dispatch_branch.py --bot <Bot名> --task "<任务>" --effort xhigh   # �
 
 ## 0-Token 工作者看门狗 + 按需 `@verifier` 盲审 + 省流定档（v3.9 · Win 事项 433 方案 1+2+3）
 
-> **⛔ 铁律（写进代码、单测与文档）**：**凡会耗 Token 的增强功能（`@verifier` 盲审、`--effort xhigh` 等）默认绝不自动触发** —— 只能由主人**明确手动点名**，或在**改线上配置 / 核心代码 / 复杂脚本等高危交付**时由上层**建议**主人触发。任何自动路径都不选 `xhigh`；`dispatch_execution.py` 绝不自动阻塞式会审；**绝不修改生产 `out/unified-quota-live.json`**。
 
 ### 方案 1 · 0-Token 停滞/弹窗看门狗 `@monitor` + `dispatch_branch.py --steer`
 
@@ -458,11 +457,10 @@ python dispatch_review.py --reviewer lite --task "<验收目标>" --context "<�
 - **盲审 spec 硬要求**：**严格只读盲审**（不修改业务代码、不 git 提交、不碰线上）、**不继承作者偏见**（只认真实 `git diff` / 改动文件与自己复跑的命令输出）、复跑指定验证命令、逐条对照验收清单核查并输出结构化 `VERDICT: PASS | FAIL` + 缺陷清单，完成后 2 分钟自动关闭归档；输出 JSON 标 `trigger = explicit_manual`。
 - **不动 `dispatch_execution.py`**（绝不做自动阻塞式会审）；原有 `--mode bilateral|trilateral|single`（Carbon / Astra / Opus）逻辑 100% 向后兼容（无需 `--mode` 的盲审与需要 `--mode` 的会审互不干扰）。
 
-### 方案 3 · 省流 `conserve` 自动降 `medium`（仅新建 / 换卷定档，绝不热聊横跳，不自动 `xhigh`）
+
+### 方案 3 · 按额度档位调整 effort
 
 - `branch_spec(route, config, *, budget_tier=None, effort_override=None, is_new_chat=False)` 保持元组返回向后兼容；`branch_spec_detail()` 额外给出 `effort_source` 与 `conserve_downgraded_effort`。
-- 显式 `--effort low|medium|high|xhigh`（`dispatch_branch.py` 新增可选参数，`xhigh` 仅限主人手动点名）优先；否则**仅当新建 `0.🧭主控`（`is_new_chat=True`）或 `rollover_analysis.py rebuild` 换卷重建定档**、该 provider `budget_tier == "conserve"` 且默认 effort 为 `high`（如 Neon）时自动降为 `medium`（输出标注 `conserve_downgraded_effort: true`）；`abundant / normal / sprint` 保持配置默认，**绝不自动升 `xhigh`**。
-- **热聊防横跳硬保护**：复用已有 `0.🧭主控`（`existing_session`）且**未**显式传 `--effort` 时，`needs_switch` 只看 `current.agent != agent or current.model != model` —— 绝不因为 `conserve` 与 `high/medium` 的 effort 差异在热聊中途切模型横跳；只有显式 `--effort` 才按 effort 差异切换。
 - `switch_chat.py switch --effort` 支持显式 `xhigh` 覆盖（仅手动调用生效，绝不自动触发）。
 
 ---
@@ -509,3 +507,11 @@ python dispatch_review.py --reviewer lite --task "<验收目标>" --context "<�
 - [docs/COST-OPTIMIZATION.md](docs/COST-OPTIMIZATION.md) — 动脑/机械分离 + `group/lite` 免费池 + `--precheck` 降本指南
 - [docs/UPSTREAM-RESET-MONITOR.md](docs/UPSTREAM-RESET-MONITOR.md) — 上游重置监控（Muse / 外部 Agent）配置与接入指南：消息模板、时间三档、状态升级与两种接入方式
 - [docs/WIN-LOCAL-FREECODE-GROUP.md](docs/WIN-LOCAL-FREECODE-GROUP.md) — 可选扩展：Windows 本机 FreeCode 桌面 relay 桥接入说明（默认关闭）
+
+### 执行与推理强度规则
+
+- 付费增强功能（如 `@verifier` 盲审）仅在主人明确点名时运行；高风险任务可建议主人使用。`dispatch_execution.py` 不自动阻塞式会审。付费模型的 `xhigh` 仅显式指定；生产 `out/unified-quota-live.json` 不得被测试修改。
+
+- **Opus 仅限第二层**：AGY Opus 5.5、Claude Code Opus 5.6 / Fable 只做设计、方案评审、建议与验收，严禁直接改代码、改 UI 或跑测试；实际写码、页面修改与测试交第三层 Helium / Terra / DeepSeek。
+- **同仓串行与自愈重派**：并行写码只用于不同仓库或独立 worktree；同一 git 工作区默认串行。第三层因并发占仓或瞬时抖动 outcome=failed 时，上层等待前置任务结束后自动重派一次，再失败才上报主人。
+- **自适应 effort**：L1 稳态 medium；L2 实时额度 sprint/abundant 为 high、normal/conserve 为 medium（默认 low 保留 low），仅空闲同底座原地调整；L3 付费 Helium/Terra/DeepSeek 按 complexity medium/low→medium、high→high，不自动选 xhigh，free 默认 xhigh，不支持则降 high；底座不支持的强度按其支持列表适配。显式 effort 优先。

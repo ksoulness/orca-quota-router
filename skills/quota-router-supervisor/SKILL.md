@@ -165,8 +165,6 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 
 - **急刹车转向（`dispatch_branch.py --steer`）**：仅当复用已有固定 `0.🧭主控` 且无需切模型时生效——handoff 追加 `--interrupt`，`orca agent send` 回退追加 `--now`，输出 `steered: true`。**只用于对正在运行的第二层 `0.🧭主控` 急刹车/急补关键条件；实测 `--interrupt` 对 `dsh` 第三层工人无效，不要指望它。**
 - **按需轻量 `@verifier` 盲审（`dispatch_review.py --reviewer dsh|free`）**：使用本机 `config.json -> diy.layers.execution.choices` 中的 `dsh`（常规 Flash / `high`）或 `free`（免费轮询池 / `high`；旧 `--reviewer lite` 自动兼容映射到 `free`）各起 1 个**严格只读盲审**第三层 `[工作者]`，输出结构化 `VERDICT: PASS | FAIL` + 缺陷清单，完成后 2 分钟自动关闭归档；原有 `--mode bilateral|trilateral|single`（Carbon/Astra/Opus）会审完全兼容（**点名 Opus 且未指定底座时，必先问老大选 `claude` 还是 `agy`，再传 `--opus-backend claude|agy`**）。**`dispatch_execution.py` 不做任何自动阻塞式会审。**
-- **⛔ 老大铁律**：**凡会耗 Token 的增强功能（`@verifier` 盲审、`--effort xhigh` 等）默认绝不自动触发**——只能由主人明确手动点名，或在改线上配置 / 核心代码 / 复杂脚本等高危交付时由上层建议主人触发；任何自动路径都绝不自动选 `xhigh`。
-- **省流 `conserve` 自动降 `medium`**：仅新建 `0.🧭主控` 或 `rollover_analysis.py rebuild` 换卷定档时，该 provider `budget_tier == "conserve"` 且默认 effort 为 `high` → 定档降为 `medium`（标注 `conserve_downgraded_effort: true`）；`abundant/normal/sprint` 保持默认。**复用热聊且未显式 `--effort` 时 `needs_switch` 只看 agent/model，绝不因 effort 差异中途横跳。**
 
 ## 8. 路由铁律与升级边界
 
@@ -174,3 +172,11 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 - **规则外必建 `Needs you`**：凡双额度均不足、未约定模型（DeepSeek/wb2api/`lite` 兜底耗尽/`free`/Claude 等）出错无替代、受保护模型出错、`ENOENT` 会话损坏、`runsIn=new` 定时任务停在耗尽通道、24h 连续救援仍失败、**已确认直接重置但未给具体时间、插件自动换卷停摆超 6h、自动化固定子聊超硬线**，严禁擅自猜测，立即单独建 `Needs you` 事项请老大拍板。
 - 所有切换与派发显式传 `effort`；Astra / Carbon / Opus / `pjdsh` / `pjpi` / `self-neon` / `self-sol` 必须有老大明确授权；**凡点名 Opus 且当次未指定底座/版本，必先问老大选 Claude Code（`claude / claude-opus-5-6 / high`）还是 AGY（`antigravity / claude-opus-5-5 / high`），绝不固化或默认单一底座。**
 - 不执行业务 Bot 的具体业务任务，不修改业务项目/外部服务，不读取/打印任何凭据。
+
+### 执行与推理强度规则
+
+- 付费增强功能（如 `@verifier` 盲审）仅在主人明确点名时运行；高风险任务可建议主人使用。`dispatch_execution.py` 不自动阻塞式会审。付费模型的 `xhigh` 仅显式指定；生产 `out/unified-quota-live.json` 不得被测试修改。
+
+- **Opus 仅限第二层**：AGY Opus 5.5、Claude Code Opus 5.6 / Fable 只做设计、方案评审、建议与验收，严禁直接改代码、改 UI 或跑测试；实际写码、页面修改与测试交第三层 Helium / Terra / DeepSeek。
+- **同仓串行与自愈重派**：并行写码只用于不同仓库或独立 worktree；同一 git 工作区默认串行。第三层因并发占仓或瞬时抖动 outcome=failed 时，上层等待前置任务结束后自动重派一次，再失败才上报主人。
+- **自适应 effort**：L1 稳态 medium；L2 实时额度 sprint/abundant 为 high、normal/conserve 为 medium（默认 low 保留 low），仅空闲同底座原地调整；L3 付费 Helium/Terra/DeepSeek 按 complexity medium/low→medium、high→high，不自动选 xhigh，free 默认 xhigh，不支持则降 high；底座不支持的强度按其支持列表适配。显式 effort 优先。

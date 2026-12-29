@@ -157,7 +157,7 @@
           "free": {
             "agent": "dsh",
             "model": "nas/group/free",
-            "effort": "default",
+            "effort": "xhigh",
             "display": "dsh-free（仅简单任务）"
           },
           "helium": {

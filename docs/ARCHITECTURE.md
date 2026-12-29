@@ -219,8 +219,7 @@ Step 4 · 均不可用
 
 ### 铁律
 
-- **凡会耗 Token 的增强功能（`@verifier` 盲审、`--effort xhigh` 等）默认绝不自动触发**：只能由主人**明确手动点名**，或在**改线上配置 / 核心代码 / 复杂脚本等高危交付**时由上层**建议**主人触发。
-- 任何自动路径都不选 `xhigh`；`dispatch_execution.py` 不做任何自动阻塞式会审；**绝不修改生产 `out/unified-quota-live.json`**。
+付费增强功能需主人明确指定，免费池按下方规则使用最高可用强度。
 
 ### 8.1 急刹车转向 `dispatch_branch.py --steer`
 
@@ -233,8 +232,15 @@ Step 4 · 均不可用
 - 盲审 spec：**严格只读**（不改业务代码/配置、不 git 提交、不碰线上）、**不继承作者偏见**（只认真实 `git diff`/改动文件与亲手复跑的输出）、复跑验证命令、逐条对照验收清单、输出 `VERDICT: PASS | FAIL` + 缺陷清单、完成后 2 分钟自动关闭归档；JSON 输出带 `trigger = explicit_manual`。
 - 原有 `--mode bilateral|trilateral|single`（Carbon/Astra/Opus）路径 100% 向后兼容。
 
-### 8.3 省流 `conserve` 自动降 `medium`（不自动 `xhigh`）
+
+### 8.3 按额度档位调整 effort
 
 - `branch_spec(route, config, *, budget_tier=None, effort_override=None, is_new_chat=False)` 保持元组返回向后兼容；`branch_spec_detail()` 给出 `effort_source` 与 `conserve_downgraded_effort`。
-- 显式 `--effort low|medium|high|xhigh` 优先（`xhigh` 仅手动点名）；否则**仅新建 `0.🧭主控`（`is_new_chat=True`）或 `rollover_analysis.py rebuild` 换卷定档**、`budget_tier == "conserve"` 且默认 effort 为 `high` → 降为 `medium`；`abundant/normal/sprint` 保持配置默认，绝不自动升 `xhigh`。
-- **热聊防横跳硬保护**：复用 `0.🧭主控` 且未显式 `--effort` 时，`needs_switch` 只看 `agent`/`model`，绝不因 effort 差异中途切模型。`switch_chat.py switch --effort` 支持显式 `xhigh`（仅手动）。
+
+### 执行与推理强度规则
+
+- 付费增强功能（如 `@verifier` 盲审）仅在主人明确点名时运行；高风险任务可建议主人使用。`dispatch_execution.py` 不自动阻塞式会审。付费模型的 `xhigh` 仅显式指定；生产 `out/unified-quota-live.json` 不得被测试修改。
+
+- **Opus 仅限第二层**：AGY Opus 5.5、Claude Code Opus 5.6 / Fable 只做设计、方案评审、建议与验收，严禁直接改代码、改 UI 或跑测试；实际写码、页面修改与测试交第三层 Helium / Terra / DeepSeek。
+- **同仓串行与自愈重派**：并行写码只用于不同仓库或独立 worktree；同一 git 工作区默认串行。第三层因并发占仓或瞬时抖动 outcome=failed 时，上层等待前置任务结束后自动重派一次，再失败才上报主人。
+- **自适应 effort**：L1 稳态 medium；L2 实时额度 sprint/abundant 为 high、normal/conserve 为 medium（默认 low 保留 low），仅空闲同底座原地调整；L3 付费 Helium/Terra/DeepSeek 按 complexity medium/low→medium、high→high，不自动选 xhigh，free 默认 xhigh，不支持则降 high；底座不支持的强度按其支持列表适配。显式 effort 优先。

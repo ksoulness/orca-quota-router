@@ -775,6 +775,86 @@ def _default_branch_spec(route: dict[str, Any], config: dict[str, Any]) -> tuple
     return None
 
 
+def resolve_l2_quota_effort(
+    provider_budget_tier: str | None,
+    default_effort: str,
+    *,
+    explicit_effort: str | None = None,
+) -> tuple[str, str]:
+    """Resolve (target_effort, effort_source) for Layer 2 Analyze from live provider budget_tier.
+
+    - Explicit `--effort` always wins (`"explicit"`).
+    - `sprint` / `abundant` -> `"high"` (`"quota_tier_sprint"` / `"quota_tier_abundant"`).
+    - `normal` / `conserve` -> `"medium"` (keeps `"low"` if configured default is already `"low"`).
+    - Missing / unknown tier -> falls back to `default_effort` (`"config_default"`).
+    - Never auto-selects `"xhigh"`.
+    """
+    default_norm = str(default_effort or "medium").strip().lower() or "medium"
+    if explicit_effort is not None and str(explicit_effort).strip():
+        requested = str(explicit_effort).strip().lower()
+        if requested not in EFFORT_CHOICES:
+            raise ValueError(
+                f"不支持的 --effort: {explicit_effort}（仅 {' / '.join(EFFORT_CHOICES)}）"
+            )
+        return requested, "explicit"
+
+    tier = str(provider_budget_tier or "").strip().lower()
+    if tier in ("sprint", "abundant"):
+        return "high", f"quota_tier_{tier}"
+    if tier in ("normal", "conserve"):
+        target = "low" if default_norm == "low" else "medium"
+        return target, f"quota_tier_{tier}"
+    return ("high" if default_norm == "xhigh" else default_norm), "config_default"
+
+
+def get_session_state(session_id: str) -> str | None:
+    """Return live session state (e.g. 'working', 'idle') from `orca agent list`, or None if unavailable."""
+    agents_data = _orca_json_safe(["agent", "list"])
+    agents = (agents_data or {}).get("result", {}).get("agents", [])
+    if not isinstance(agents, list):
+        return None
+    for item in agents:
+        if isinstance(item, dict) and str(item.get("orcaSessionId") or "").strip() == session_id:
+            state = item.get("state")
+            return str(state).strip().lower() if state is not None else None
+    return None
+
+
+def smooth_update_session_effort(
+    session_id: str,
+    target_effort: str,
+    *,
+    cli_info: dict[str, Any],
+) -> dict[str, Any]:
+    """In-place same-base effort update via chat model CLI without touching title or switching agent."""
+    cmd = [
+        *cli_info["command"],
+        "chat",
+        "model",
+        "--session",
+        session_id,
+        "--effort",
+        target_effort,
+        "--json",
+    ]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        return {"ok": False, "error": detail or f"exit_{proc.returncode}"}
+    try:
+        payload = json.loads(proc.stdout or "{}")
+        return {"ok": payload.get("ok", False) is True, "result": payload.get("result", {}), "error": payload.get("error")}
+    except (ValueError, TypeError):
+        return {"ok": True, "result": (proc.stdout or "").strip()}
+
+
 def branch_spec_detail(
     route: dict[str, Any],
     config: dict[str, Any],
@@ -783,37 +863,31 @@ def branch_spec_detail(
     effort_override: str | None = None,
     is_new_chat: bool = False,
 ) -> dict[str, Any] | None:
-    """Resolve agent/model/effort with the v3.2 cost rules (backward-compatible tuple via `branch_spec`).
+    """Resolve agent/model/effort with quota-tier adaptive rules (backward-compatible tuple via `branch_spec`).
 
     1. 显式 `--effort low|medium|high|xhigh` → 按显式值生效（`xhigh` 仅主人手动点名才会出现）；
-    2. 否则**仅当新建 `0.🧭主控` / `rollover_analysis.py rebuild` 换卷定档**（`is_new_chat=True`）时：
-       该 provider `budget_tier == "conserve"` 且默认 effort 为 `high` → 自动降为 `medium`
-       （输出标注 `conserve_downgraded_effort: true`）；其余档位保持配置默认，**绝不自动升 xhigh**。
-    3. 热聊中途复用（`is_new_chat=False`）永不做 effort 降档，防横跳。
+    2. 否则按该底座实时 `budget_tier` 自动决策（**绝不自动选 xhigh**）：
+       - `sprint` / `abundant` → `high`
+       - `normal` / `conserve` → `medium`（若配置默认本就是 `low` 则保留 `low`）
+       - 档位缺失/未知 → 回退 `default_effort`。
+    3. 复用已有固定主控时仅在空闲（非 `working`）下同底座平滑调 `effort`，绝不打断运行中会话。
     """
     base = _default_branch_spec(route, config)
     if base is None:
         return None
     agent, model, default_effort = base
-    effort = default_effort
-    source = "config_default"
-    downgraded = False
-    if effort_override is not None and str(effort_override).strip():
-        requested = str(effort_override).strip().lower()
-        if requested not in EFFORT_CHOICES:
-            raise ValueError(
-                f"不支持的 --effort: {effort_override}（仅 {' / '.join(EFFORT_CHOICES)}）"
-            )
-        effort = requested
-        source = "explicit"
-    elif (
-        is_new_chat
-        and str(budget_tier or "").strip().lower() == "conserve"
+    effort, source = resolve_l2_quota_effort(
+        budget_tier,
+        default_effort,
+        explicit_effort=effort_override,
+    )
+    tier_norm = str(budget_tier or "").strip().lower()
+    downgraded = (
+        tier_norm == "conserve"
         and str(default_effort or "").strip().lower() == CONSERVE_DOWNGRADE_FROM
-    ):
-        effort = CONSERVE_DOWNGRADE_TO
-        source = "conserve_downgrade"
-        downgraded = True
+        and effort == CONSERVE_DOWNGRADE_TO
+        and source != "explicit"
+    )
     return {
         "agent": agent,
         "model": model,
@@ -1455,7 +1529,30 @@ def main() -> int:
                 )
                 return 0
 
-        # Already on exact target agent/model/effort -> send task directly to fixed Layer 2 chat.
+        # Already on exact target agent/model -> optionally smooth-adjust effort when idle, never interrupt working.
+        effort_auto_adjusted = False
+        effort_reason: str | None = None
+        session_state: str | None = None
+        tier_norm = str(budget_tier or "").strip().lower()
+        same_base_effort_diff = bool(
+            cli_info.get("available")
+            and not args.effort
+            and not force_claude
+            and not manual_model_preserved
+            and not premium_model_preserved
+            and current.get("effort")
+            and current.get("effort") != effort
+            and current.get("agent") == effective_agent
+            and current.get("model") == effective_model
+        )
+        if same_base_effort_diff and tier_norm in ("sprint", "abundant", "normal", "conserve"):
+            session_state = get_session_state(existing_session)
+            if session_state and session_state != "working":
+                upd = smooth_update_session_effort(existing_session, effort, cli_info=cli_info)
+                if upd.get("ok"):
+                    effort_auto_adjusted = True
+                    effort_reason = f"quota_tier_{tier_norm}"
+
         delivery = deliver_analysis_prompt(
             prompt,
             existing_session,
@@ -1481,6 +1578,9 @@ def main() -> int:
                     "model": effective_model,
                     "effort": effort,
                     "effort_source": detail["effort_source"],
+                    "effort_auto_adjusted": effort_auto_adjusted,
+                    "effort_reason": effort_reason,
+                    "session_state": session_state,
                     "conserve_downgraded_effort": conserve_downgraded,
                     "manual_model_preserved": manual_model_preserved,
                     "preserved_reason": preserved_reason,
@@ -1489,12 +1589,7 @@ def main() -> int:
                         current.get("effort") if cli_info.get("available") else None
                     ),
                     "effort_auto_switch_skipped": bool(
-                        cli_info.get("available")
-                        and not args.effort
-                        and current.get("effort")
-                        and current.get("effort") != effort
-                        and current.get("agent") == effective_agent
-                        and current.get("model") == effective_model
+                        same_base_effort_diff and not effort_auto_adjusted
                     ),
                     "steered": bool(delivery.get("steered", args.steer)),
                     "route": route,

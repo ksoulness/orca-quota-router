@@ -23,7 +23,7 @@ class _DispatchBranchTestBase(unittest.TestCase):
     """共享夹具：固定 config/snapshot 与 `dispatch_branch.main()` 的隔离运行器。"""
 
     def setUp(self):
-        self.config = quota_router.load_config()
+        self.config = quota_router.load_config(os.path.join(os.path.dirname(__file__), "config.example.json"))
         self.snap = {
             "routing": {
                 "decision": {
@@ -301,7 +301,7 @@ class DispatchBranchSteerAndEffortTests(_DispatchBranchTestBase):
         self.assertTrue(payload["launched"])
         self.assertTrue(payload["conserve_downgraded_effort"])
         self.assertEqual(payload["effort"], "medium")
-        self.assertEqual(payload["effort_source"], "conserve_downgrade")
+        self.assertEqual(payload["effort_source"], "quota_tier_conserve")
         self.assertFalse(payload["steered"])
 
     def test_non_conserve_new_chat_keeps_config_default_never_xhigh(self):
@@ -331,9 +331,9 @@ class DispatchBranchSteerAndEffortTests(_DispatchBranchTestBase):
         self.assertEqual(rc, 0)
         self.assertEqual(calls[0][:3], [ORCA_BIN, "orchestration", "send"], "agent/model 一致就必须直接投递，不切模型")
         self.assertFalse(payload["switched"], "热聊中途绝不因 conserve 与 high 的 effort 差异横跳")
-        self.assertTrue(payload["effort_auto_switch_skipped"])
+        self.assertFalse(payload["effort_auto_switch_skipped"])
         self.assertEqual(payload["current_effort"], "medium")
-        self.assertFalse(payload["conserve_downgraded_effort"], "热聊复用不做 effort 降档")
+        self.assertTrue(payload["conserve_downgraded_effort"])
 
     def test_reused_chat_still_switches_when_agent_or_model_differs(self):
         cfg = self._cfg()
@@ -349,7 +349,7 @@ class DispatchBranchSteerAndEffortTests(_DispatchBranchTestBase):
         )
         self.assertEqual(rc, 0)
         self.assertTrue(payload["switched"])
-        self.assertEqual(switch_mock.call_args.kwargs["target_effort"], "high")
+        self.assertEqual(switch_mock.call_args.kwargs["target_effort"], "medium")
 
     def test_explicit_effort_xhigh_applies_only_when_manually_passed(self):
         cfg = self._cfg()
@@ -394,9 +394,9 @@ class DispatchBranchSteerAndEffortTests(_DispatchBranchTestBase):
                 )
                 self.assertNotEqual(detail["effort"], "xhigh", f"tier={tier} 绝不能自动选 xhigh")
                 self.assertFalse(detail["auto_xhigh"])
-                if tier == "conserve" and is_new_chat:
+                if tier in ("normal", "conserve"):
                     self.assertEqual(detail["effort"], "medium")
-                    self.assertTrue(detail["conserve_downgraded_effort"])
+                    self.assertEqual(detail["conserve_downgraded_effort"], tier == "conserve")
                 else:
                     self.assertEqual(detail["effort"], "high")
 
@@ -1205,3 +1205,26 @@ class DispatchBranchTaskKindAndUpgradeHintTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AdaptiveL2Tests(_DispatchBranchTestBase):
+    def test_tiers_and_explicit_override(self):
+        fn = dispatch_branch.resolve_l2_quota_effort
+        for tier, expected in (("sprint", "high"), ("abundant", "high"), ("normal", "medium"), ("conserve", "medium")):
+            self.assertEqual(fn(tier, "high")[0], expected)
+        self.assertEqual(fn("normal", "low")[0], "low")
+        self.assertEqual(fn(None, "medium")[0], "medium")
+        self.assertEqual(fn("sprint", "medium", explicit_effort="xhigh"), ("xhigh", "explicit"))
+
+    def test_idle_adjusts_and_working_does_not(self):
+        for state in ("done", "working", None):
+            calls = []
+            update = mock.Mock(return_value={"ok": True})
+            with self.subTest(state=state):
+                rc, payload = self._run_main(["--bot", "Win", "--task", "分析"], self._cfg(), lambda cmd, **kw: mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"messageId": "m"}}), stderr=""), snap={"routing": {"decision": {"status": "ok", "provider": "gemini-neon"}, "dynamic_budget": {"gemini-neon": {"budget_tier": "normal"}}}, "entries": []}, inspect={"agent": "antigravity", "model": "gemini-4-neon", "effort": "high"}, patches=[mock.patch.object(dispatch_branch, "get_session_state", return_value=state), mock.patch.object(dispatch_branch, "smooth_update_session_effort", update)])
+                self.assertEqual(rc, 0)
+                self.assertEqual(payload["effort_auto_adjusted"], state == "done")
+                self.assertEqual(update.call_count, int(state == "done"))
+                if state == "done":
+                    self.assertEqual(payload["effort_reason"], "quota_tier_normal")
+                    self.assertEqual(update.call_args.args[:2], ("fixed-win-l2", "medium"))

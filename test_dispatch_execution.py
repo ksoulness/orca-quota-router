@@ -60,8 +60,8 @@ def _make_snapshot(
 class DispatchExecutionP1Tests(unittest.TestCase):
     def test_defaults_use_low_effort_for_dsh_and_free_pool_for_low(self):
         self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["dsh"][2], "low")
-        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["free"], ("dsh", "nas/group/free", "low"))
-        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["lite"], ("dsh", "nas/group/free", "low"))
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["free"], ("dsh", "nas/group/free", "xhigh"))
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["lite"], ("dsh", "nas/group/free", "xhigh"))
         self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["helium"], ("antigravity", "gemini-helium", "medium"))
 
     def test_auto_routes_low_to_free(self):
@@ -397,8 +397,8 @@ class DispatchExecutionP1Tests(unittest.TestCase):
         payload_c, cmd_c = self._run_main_with_config(cfg, snap_before_reset, ["--choice", "dsh", "--strict-choice"])
         self.assertEqual(payload_c["agent"], "codex")
         self.assertEqual(payload_c["model"], "nas-magpie/group/deepseek-v4-1-flash")
-        self.assertEqual(payload_c["effort"], "low")
-        self.assertEqual(cmd_c[cmd_c.index("--effort") + 1], "low")
+        self.assertEqual(payload_c["effort"], "medium")
+        self.assertEqual(cmd_c[cmd_c.index("--effort") + 1], "medium")
 
     def test_helium_allowed_during_gpt_sol_sprint_when_neon_main_eligible(self):
         # GPT Sol direct reset sprint active, decision.provider == "gpt-sol",
@@ -1081,3 +1081,16 @@ class V4TerraAndTaskKindTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AdaptiveExecutionEffortTests(unittest.TestCase):
+    def test_free_and_paid_effort(self):
+        fn = dispatch_execution.resolve_execution_effort
+        for agent, expected in (("codex", "xhigh"), ("antigravity", "xhigh"), ("dsh", "high")):
+            self.assertEqual(fn("free", agent), (expected, "free_max_effort"))
+        for choice, agent in (("helium", "antigravity"), ("terra", "codex"), ("dsh", "codex")):
+            for complexity, expected in (("low", "medium"), ("medium", "medium"), ("high", "high")):
+                self.assertEqual(fn(choice, agent, complexity=complexity, config_effort="xhigh"), (expected, "complexity_adaptive"))
+        self.assertEqual(fn("dsh", "dsh", complexity="medium"), ("low", "complexity_adaptive"))
+        self.assertEqual(fn("terra", "codex", explicit_effort="xhigh"), ("xhigh", "explicit"))
+        self.assertEqual(fn("free", "dsh", explicit_effort="medium"), ("low", "explicit"))

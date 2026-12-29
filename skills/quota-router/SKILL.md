@@ -102,9 +102,6 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
 - **按需轻量 `@verifier` 盲审（`dispatch_review.py --reviewer dsh|free`）**：
   `python <QUOTA_ROUTER_DIR>\dispatch_review.py --reviewer dsh --task "<验收目标>" --context "<改动文件、测试与验收清单>"`
   （`--reviewer dsh` = `dsh / nas/group/deepseek-v4-1-flash / high`；`--reviewer free` = `dsh / nas/group/free / high`，免费轮询池；旧 `--reviewer lite` 自动兼容映射到 `free`）启动 1 个**严格只读盲审**第三层 `[工作者]`：不修改任何业务代码、不继承作者偏见、只读 `git diff`/改动文件、亲手复跑指定验证命令、逐条对照验收清单输出结构化 `VERDICT: PASS | FAIL` + 缺陷清单，完成后 2 分钟自动关闭归档。原有 `--mode bilateral|trilateral|single`（Carbon/Astra/Opus）会审 100% 保持不变；**凡含 Opus 席位且老大未显式指定底座时，必先问老大二选一，再传 `--opus-backend claude|agy`**（`claude` → `claude / claude-opus-5-6 / high`；`agy` → `antigravity / claude-opus-5-5 / high`；不传则沿用既有配置）。
-- **⛔ 老大铁律（最高优先级，绝不违反）**：**凡会耗 Token 的增强功能（`@verifier` 盲审、`--effort xhigh` 等）默认绝不自动触发** —— 只能由主人**明确手动点名**，或在**改线上配置 / 核心代码 / 复杂脚本等高危交付**时由上层**建议**主人触发。`dispatch_execution.py` 绝不做自动阻塞式会审，任何自动路径都不选 `xhigh`。
-- **显式 `--effort xhigh`**：`dispatch_branch.py --effort low|medium|high|xhigh` 与 `switch_chat.py switch --effort ...` 支持显式覆盖；`xhigh` **只在主人手动点名时**才允许出现。
-- **省流 `conserve` 档只在定档时降 `medium`，热聊绝不横跳**：仅当**新建 `0.🧭主控`**（首次创建 / `--new-chat`）或 `rollover_analysis.py rebuild` 换卷重建定档，且该 provider `budget_tier == "conserve"` 而默认 effort 为 `high`（如 Neon）时，自动降为 `medium`（输出标注 `conserve_downgraded_effort: true`）；`abundant/normal/sprint` 保持配置默认，**绝不自动升 `xhigh`**。复用已有 `0.🧭主控` 热聊且未显式传 `--effort` 时，`needs_switch` 只看 `agent`/`model`，**绝不因为 effort 差异在热聊中途切模型横跳**。
 
 ## Layer 2 · Dual-Base Fixed Analysis & Planning Chats (`💎agy主控` / `🧭gpt主控`, legacy `0.🧭主控`)
 
@@ -148,9 +145,16 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
   - 自动建的 PR 临时 worktree 合入 `main` 后默认留 **24 小时冷静期**（保留验收微调热上下文），满 24h 确认 `MERGED`、工作区干净且无活跃终端再清；
   - 明确区分：无独立 worktree 的 Bot 任务 `[工作者]` 会话仍保持干完 **2 分钟自动关闭归档**。
 - **开源提交验收规范**：每次推送 GitHub 前先跑 1 秒 `python scripts/ratchet_check.py`（隐私扫描 + 主 CLI `--help` 冒烟 + GBK 默认编码安全 + `config.example.json` 开箱默认安全）。
-- Reviews (`dispatch_review.py`: Carbon `high` / Astra 6.3 `medium` / Opus `high`, or the on-demand lightweight **read-only blind review** `--reviewer dsh|free`) and special workers (`dispatch_worker.py`: `pjdsh` / `pjpi`) run **ONLY on explicit owner request**, also as `[工作者]` child workers. **Opus Backend Confirmation Rule**: whenever the owner asks for **Opus** (single/trilateral review, analysis, or design) without specifying the backend/version in that turn, **do NOT assume or hardcode a default (and never persist "always use X Opus" in `MEMORY.md`)** — ask the owner first (via `Needs you` in Bots) to choose between ① **Claude Code** (`claude / claude-opus-5-6 / high`) and ② **Antigravity / AGY** (`antigravity / claude-opus-5-5 / high`), then run `dispatch_review.py ... --opus-backend claude|agy`. **Iron law: any Token-spending enhancement (`@verifier`, `xhigh`, …) is NEVER auto-triggered** — the owner names it manually, or Layer 2 only *suggests* it to the owner for high-risk deliverables (live config / core code / complex scripts).
 
 ## Layer 3 · Execution `[工作者]` Workers (`orca orchestration worker-start`)
 
 - Every execution worker runs nested under the Bot with auto-close (`完成后 2 分钟关闭`) for clean archiving.
 - Execute only the approved plan, verify results, and report back cleanly.
+
+### 执行与推理强度规则
+
+- 付费增强功能（如 `@verifier` 盲审）仅在主人明确点名时运行；高风险任务可建议主人使用。`dispatch_execution.py` 不自动阻塞式会审。付费模型的 `xhigh` 仅显式指定；生产 `out/unified-quota-live.json` 不得被测试修改。
+
+- **Opus 仅限第二层**：AGY Opus 5.5、Claude Code Opus 5.6 / Fable 只做设计、方案评审、建议与验收，严禁直接改代码、改 UI 或跑测试；实际写码、页面修改与测试交第三层 Helium / Terra / DeepSeek。
+- **同仓串行与自愈重派**：并行写码只用于不同仓库或独立 worktree；同一 git 工作区默认串行。第三层因并发占仓或瞬时抖动 outcome=failed 时，上层等待前置任务结束后自动重派一次，再失败才上报主人。
+- **自适应 effort**：L1 稳态 medium；L2 实时额度 sprint/abundant 为 high、normal/conserve 为 medium（默认 low 保留 low），仅空闲同底座原地调整；L3 付费 Helium/Terra/DeepSeek 按 complexity medium/low→medium、high→high，不自动选 xhigh，free 默认 xhigh，不支持则降 high；底座不支持的强度按其支持列表适配。显式 effort 优先。

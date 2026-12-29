@@ -788,14 +788,14 @@ class RebuildConserveEffortTests(unittest.TestCase):
         self.assertEqual(launch[launch.index("--effort") + 1], "medium")
         self.assertEqual(payload["effort"], "medium")
         self.assertTrue(payload["conserve_downgraded_effort"])
-        self.assertEqual(payload["effort_source"], "conserve_downgrade")
+        self.assertEqual(payload["effort_source"], "quota_tier_conserve")
 
     def test_rebuild_non_conserve_keeps_default_and_never_xhigh(self):
         for tier in ("abundant", "normal", "sprint"):
             rc, payload, calls, _close_mock, _events = self._run_rebuild(tier)
             self.assertEqual(rc, 0)
             launch = next(c for c in calls if c[:3] == [quota_router.resolve_orca_bin(), "agent", "launch"])
-            self.assertEqual(launch[launch.index("--effort") + 1], "high", f"tier={tier} 保持配置默认 high")
+            self.assertEqual(launch[launch.index("--effort") + 1], "medium" if tier == "normal" else "high")
             self.assertFalse(payload["conserve_downgraded_effort"])
             self.assertNotEqual(payload["effort"], "xhigh")
 
