@@ -1228,3 +1228,11 @@ class AdaptiveL2Tests(_DispatchBranchTestBase):
                 if state == "done":
                     self.assertEqual(payload["effort_reason"], "quota_tier_normal")
                     self.assertEqual(update.call_args.args[:2], ("fixed-win-l2", "medium"))
+
+
+def test_owner_verbatim_guard():
+    from dispatch_branch import analysis_prompt
+    prompt = analysis_prompt("task", {"routing": {"decision": {}}}, "", is_new_chat=True, owner_verbatim="原话\n第二行")
+    assert prompt.startswith("【主人原文（原样传递，禁止改写、放大或夹带主观解读）】\n原话\n第二行")
+    assert "【Skill 优先与防添油加醋铁律】" in prompt
+    assert "【Skill 优先与防添油加醋铁律】" in analysis_prompt("t", {"routing": {"decision": {}}}, "", is_new_chat=False)

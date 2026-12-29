@@ -1101,6 +1101,7 @@ def analysis_prompt(
     *,
     is_new_chat: bool,
     bot_name: str | None = None,
+    owner_verbatim: str | None = None,
 ) -> str:
     route = snapshot["routing"]["decision"]
     target_bot = str(bot_name or "").strip() or "<本Bot名>"
@@ -1109,7 +1110,11 @@ def analysis_prompt(
         if is_new_chat
         else "第一层路由层发来新的分析与规划任务："
     )
-    return f"""{header}
+    verbatim = f"【主人原文（原样传递，禁止改写、放大或夹带主观解读）】\n{owner_verbatim}\n\n" if owner_verbatim is not None else ""
+    rule = "【Skill 优先与防添油加醋铁律】只按主人原文、适用 SKILL.md 路径与硬边界执行；工作区/Bot 的 SKILL.md 优先级高于派单口头转述，严禁因顺口参考绕开 SKILL.md，也严禁把局部一次性偏好放大写入 MEMORY.md。"
+    return f"""{verbatim}{rule}
+
+{header}
 
 任务：
 {task}
@@ -1184,6 +1189,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="v3 Layer 1 Router: route analysis task into a Bot's single fixed Layer 2 Analysis chat."
     )
+    parser.add_argument("--owner-verbatim", default=None, help="Owner request, passed through verbatim.")
     parser.add_argument("--task", required=True)
     parser.add_argument("--context", default="")
     parser.add_argument("--bot", help="Bot name key in config.json -> analysis_chats (recommended).")
@@ -1446,7 +1452,7 @@ def main() -> int:
     if existing_session:
         health = check_rollover_health(existing_session, config)
         prompt = analysis_prompt(
-            args.task, snapshot, args.context, is_new_chat=False, bot_name=args.bot
+            args.task, snapshot, args.context, is_new_chat=False, bot_name=args.bot, owner_verbatim=args.owner_verbatim
         )
         cli_info = resolve_chat_model_cli(config)
         current: dict[str, Any] = {}
@@ -1608,7 +1614,7 @@ def main() -> int:
 
     # First time (or explicit --new-chat): create the single fixed Layer 2 Analysis chat and register it.
     prompt = analysis_prompt(
-        args.task, snapshot, args.context, is_new_chat=True, bot_name=args.bot
+        args.task, snapshot, args.context, is_new_chat=True, bot_name=args.bot, owner_verbatim=args.owner_verbatim
     )
     command = [
         resolve_orca_bin(),

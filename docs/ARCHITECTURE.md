@@ -244,3 +244,12 @@ Step 4 · 均不可用
 - **Opus 仅限第二层**：AGY Opus 5.5、Claude Code Opus 5.6 / Fable 只做设计、方案评审、建议与验收，严禁直接改代码、改 UI 或跑测试；实际写码、页面修改与测试交第三层 Helium / Terra / DeepSeek。
 - **同仓串行与自愈重派**：并行写码只用于不同仓库或独立 worktree；同一 git 工作区默认串行。第三层因并发占仓或瞬时抖动 outcome=failed 时，上层等待前置任务结束后自动重派一次，再失败才上报主人。
 - **自适应 effort**：L1 稳态 medium；L2 实时额度 sprint/abundant 为 high、normal/conserve 为 medium（默认 low 保留 low），仅空闲同底座原地调整；L3 付费 Helium/Terra/DeepSeek 按 complexity medium/low→medium、high→high，不自动选 xhigh，free 默认 xhigh，不支持则降 high；底座不支持的强度按其支持列表适配。显式 effort 优先。
+
+
+## 派单与跨 Bot 协作防添油加醋铁律
+
+向上、向下及跨 Bot 派单时，原样转达主人原话、适用 SKILL.md 路径与硬边界；使用 `--owner-verbatim` 传递原文，不得添油加醋或放大解读。适用工作区/Bot 的 SKILL.md 优先于派单口头转述；禁止把局部 Case 或与 Skill 重叠的规则写入 MEMORY.md。
+
+## 每周日 20:00 全服记忆洁净巡检（人拍板再删，绝不盲删）
+
+运行 `python <QUOTA_ROUTER_DIR>/audit_memory_hygiene.py precheck --out <report.json>`；全绿 exit 1 跳过，有超标或疑似 Skill 重叠 exit 0。执行 `python <QUOTA_ROUTER_DIR>/audit_memory_hygiene.py audit --out <report.json> --md-out <report.md>` 生成只读候选报告，可用 `--bots-dir` 和 `--max-bytes`、`--max-lines`、`--warn-soul-bytes` 覆盖默认值。每周日 20:00 使用 `templates/memory-hygiene-automation-prompt.md`；只建 Needs you 请主人确认候选，确认后才允许按其具体决定处理，绝不盲删。

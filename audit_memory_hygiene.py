@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Read-only bot memory hygiene audit; reports are candidates for human review."""
+from __future__ import annotations
+import argparse
+import datetime as dt
+import json
+import re
+import sys
+from pathlib import Path
+
+SKILL_PATTERN = re.compile(r"SKILL\.md|三层|路由规则|路由策略|架构规范|派单规范|Opus.{0,20}(底座|版本)|(?:底座|版本).{0,20}Opus", re.I)
+DATE_PATTERN = re.compile(r"(?<!\d)(20\d{2})[-/](\d{1,2})[-/](\d{1,2})(?!\d)")
+EVENT_PATTERN = re.compile(r"一次性|已完成|已修复|已推送|passed|commit|流水|已部署", re.I)
+
+def read_stats(path: Path):
+    if not path.exists():
+        return "", 0, 0
+    raw = path.read_bytes()
+    text = raw.decode("utf-8-sig")
+    return text, len(raw), len(text.splitlines())
+
+def scan(bots_dir: Path, max_bytes: int, max_lines: int, warn_soul_bytes: int):
+    if not bots_dir.is_dir():
+        raise FileNotFoundError(f"Bots directory not found: {bots_dir}")
+    results = []
+    cutoff = dt.date.today() - dt.timedelta(days=30)
+    for bot in sorted((p for p in bots_dir.iterdir() if p.is_dir() and (p / "MEMORY.md").is_file()), key=lambda p: p.name.casefold()):
+        memory, size, lines = read_stats(bot / "MEMORY.md")
+        _, soul_bytes, soul_lines = read_stats(bot / "SOUL.md")
+        entries = []
+        for n, line in enumerate(memory.splitlines(), 1):
+            text = line.strip()
+            if not text or text.startswith("#"):
+                continue
+            reasons = []
+            if SKILL_PATTERN.search(text): reasons.append("skill_overlap")
+            if len(text) > 200: reasons.append("long_line")
+            match = DATE_PATTERN.search(text)
+            if match:
+                try:
+                    if dt.date(*(int(v) for v in match.groups())) < cutoff: reasons.append("old_date")
+                except ValueError:
+                    pass
+            if EVENT_PATTERN.search(text): reasons.append("one_off_event")
+            if reasons:
+                recommendation = "建议迁入 memory/ 归档" if any(x in reasons for x in ("long_line", "old_date", "one_off_event")) else "建议审查与 Skill 重叠，确认后使用 orca bot memory forget 删除"
+                entries.append({"line": n, "excerpt": text[:120], "reasons": reasons, "recommendation": recommendation})
+        archive = bot / "memory"
+        results.append({"bot": bot.name, "memory_bytes": size, "memory_lines": lines, "soul_bytes": soul_bytes, "soul_lines": soul_lines, "archive_files": sum(1 for p in archive.glob("*.md") if p.is_file()) if archive.is_dir() else 0, "over_limit": size > max_bytes or lines > max_lines, "soul_warning": soul_bytes > warn_soul_bytes, "candidates": entries})
+    return {"bots_dir": str(bots_dir), "thresholds": {"max_bytes": max_bytes, "max_lines": max_lines, "warn_soul_bytes": warn_soul_bytes}, "bots": results, "summary": {"bot_count": len(results), "over_limit": sum(b["over_limit"] for b in results), "skill_overlap_bots": sum(any("skill_overlap" in c["reasons"] for c in b["candidates"]) for b in results), "soul_warnings": sum(b["soul_warning"] for b in results)}}
+
+def markdown(report):
+    s = report["summary"]
+    out = ["# 全服记忆洁净巡检", "", f"Bot：{s['bot_count']}；MEMORY 超标：{s['over_limit']}；疑似 Skill 重叠：{s['skill_overlap_bots']}；SOUL 体积告警：{s['soul_warnings']}。", "", "候选仅供主人拍板；禁止自动修改或删除记忆。", ""]
+    for b in report["bots"]:
+        out += [f"## {b['bot']}", "", f"MEMORY：{b['memory_bytes']} 字节 / {b['memory_lines']} 行；SOUL：{b['soul_bytes']} 字节 / {b['soul_lines']} 行；归档：{b['archive_files']} 个；超标：{'是' if b['over_limit'] else '否'}。", ""]
+        out += [f"- 第 {c['line']} 行（{', '.join(c['reasons'])}）：{c['excerpt']} — {c['recommendation']}" for c in b['candidates']]
+        out.append("")
+    return "\n".join(out)
+
+def write_report(path, text, bots_dir):
+    if path is None: return
+    target = path.resolve()
+    # No report may overwrite any file inside the scanned bot tree.
+    if target == bots_dir.resolve() or bots_dir.resolve() in target.parents:
+        raise ValueError("Report output must be outside the bots directory")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Read-only bot memory hygiene audit")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("precheck", "audit"):
+        p = sub.add_parser(name)
+        p.add_argument("--bots-dir", type=Path, default=Path.home() / ".orca" / "bots")
+        p.add_argument("--out", type=Path)
+        p.add_argument("--md-out", type=Path)
+        p.add_argument("--max-bytes", type=int, default=3072)
+        p.add_argument("--max-lines", type=int, default=40)
+        p.add_argument("--warn-soul-bytes", type=int, default=16384)
+    args = parser.parse_args(argv)
+    try:
+        report = scan(args.bots_dir, args.max_bytes, args.max_lines, args.warn_soul_bytes)
+        alert = report["summary"]["over_limit"] or report["summary"]["skill_overlap_bots"]
+        if args.command == "precheck" and not alert: return 1
+        encoded = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+        write_report(args.out, encoded, args.bots_dir)
+        if args.command == "audit":
+            write_report(args.md_out, markdown(report), args.bots_dir)
+            if not args.out: print(encoded, end="")
+        return 0
+    except Exception as exc:
+        print(f"Memory audit error: {exc}", file=sys.stderr)
+        return 0 if args.command == "precheck" else 2
+
+if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"): sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.exit(main())

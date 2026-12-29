@@ -1094,3 +1094,11 @@ class AdaptiveExecutionEffortTests(unittest.TestCase):
         self.assertEqual(fn("dsh", "dsh", complexity="medium"), ("low", "complexity_adaptive"))
         self.assertEqual(fn("terra", "codex", explicit_effort="xhigh"), ("xhigh", "explicit"))
         self.assertEqual(fn("free", "dsh", explicit_effort="medium"), ("low", "explicit"))
+
+
+def test_owner_verbatim_guard():
+    from dispatch_execution import build_worker_spec, build_continue_body
+    for text in (build_worker_spec("title", "task", "handoff", "dsh", "原话\n第二行"), build_continue_body("title", "task", "handoff", "原话\n第二行")):
+        assert text.startswith("【主人原文（原样传递，禁止改写、放大或夹带主观解读）】\n原话\n第二行")
+        assert "【Skill 优先与防添油加醋铁律】" in text
+    assert "【Skill 优先与防添油加醋铁律】" in build_worker_spec("title", "task", "handoff", "dsh")

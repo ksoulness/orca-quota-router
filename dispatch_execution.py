@@ -1224,9 +1224,14 @@ def normalize_dispatch_target(dispatch_id: str) -> str:
     return f"dispatch:{raw}"
 
 
-def build_continue_body(title: str, task: str, handoff: str) -> str:
+def dispatch_guard(owner_verbatim: str | None) -> str:
+    verbatim = f"【主人原文（原样传递，禁止改写、放大或夹带主观解读）】\n{owner_verbatim}\n\n" if owner_verbatim is not None else ""
+    return verbatim + "【Skill 优先与防添油加醋铁律】只按主人原文、适用 SKILL.md 路径与硬边界执行；工作区/Bot 的 SKILL.md 优先级高于派单口头转述，严禁因顺口参考绕开 SKILL.md，也严禁把局部一次性偏好放大写入 MEMORY.md。\n\n"
+
+
+def build_continue_body(title: str, task: str, handoff: str, owner_verbatim: str | None = None) -> str:
     """Build a concise continuation message body for reusing an existing Layer 3 worker dispatch."""
-    return f"""任务名称：{title}
+    return dispatch_guard(owner_verbatim) + f"""任务名称：{title}
 
 这是对同一任务包的续接指令（复用你已有上下文）。
 
@@ -1243,13 +1248,13 @@ def build_continue_body(title: str, task: str, handoff: str) -> str:
 """
 
 
-def build_worker_spec(title: str, task: str, handoff: str, choice: str) -> str:
+def build_worker_spec(title: str, task: str, handoff: str, choice: str, owner_verbatim: str | None = None) -> str:
     role_note = (
         f"你是主人明确授权的第三层自干 `[工作者]`（{choice}），负责在隔离工作会话里完成以下已批准工作。"
         if choice in OWNER_APPROVED_CHOICES
         else "你是第三层执行 `[工作者]`，只负责落地已批准的具体工作，完成后自动回报并关闭归档。"
     )
-    return f"""任务名称：{title}
+    return dispatch_guard(owner_verbatim) + f"""任务名称：{title}
 
 {role_note}
 
@@ -1276,6 +1281,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Launch a Layer 3 supervised `[工作者]` worker via `orca orchestration worker-start`."
     )
+    parser.add_argument("--owner-verbatim", default=None, help="Owner request, passed through verbatim.")
     parser.add_argument("--task", required=True)
     parser.add_argument("--handoff", required=True, help="Concrete execution plan from Layer 2 (or simple task from Layer 1).")
     parser.add_argument("--workspace", default="current", help="Worktree selector (default: current bot/workspace).")
@@ -1338,7 +1344,7 @@ def main() -> int:
         raw_dispatch_id = target[len("dispatch:") :]
         title = (args.title or args.task.splitlines()[0][:100]).strip() or "任务包续接"
         subject = (args.subject or args.title or args.task.splitlines()[0][:100]).strip() or title
-        body = build_continue_body(title, args.task, args.handoff)
+        body = build_continue_body(title, args.task, args.handoff, args.owner_verbatim)
         command = [
             resolve_orca_bin(),
             "orchestration",
@@ -1500,7 +1506,7 @@ def main() -> int:
         fallback_effort=defaults[2],
     )
     title = args.title or args.task.splitlines()[0][:100]
-    spec = build_worker_spec(title, args.task, args.handoff, choice)
+    spec = build_worker_spec(title, args.task, args.handoff, choice, args.owner_verbatim)
 
     command = [
         resolve_orca_bin(),

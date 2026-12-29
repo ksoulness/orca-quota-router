@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_REPO = HERE.parent
 
 PRIMARY_CLIS = (
+    "audit_memory_hygiene.py",
     "dispatch_execution.py",
     "dispatch_branch.py",
     "dispatch_review.py",
