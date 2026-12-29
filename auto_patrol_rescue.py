@@ -71,8 +71,39 @@ WORKER_SHOW_PROBE_LIMIT = 12
 
 PROVIDER_FAMILY = {"gemini-neon": "gemini", "gpt-sol": "gpt"}
 PRESET_FAMILY = {"neon": "gemini", "sol": "gpt", "astra": "gpt", "carbon": "gemini"}
+VENDOR_ALLOWED_FAMILY = {"agy": "gemini", "codex": "gpt"}
 
 PROTECTED_MODELS = ("astra", "carbon", "opus", "claude", "sonnet", "fable", "haiku")
+
+
+def build_vendor_locked_analysis_map(config: dict[str, Any]) -> dict[str, tuple[str, str]]:
+    """Return {session_id: (bot_name, vendor)} for all vendor-locked Layer 2 analysis chats."""
+    out: dict[str, tuple[str, str]] = {}
+    by_vendor = config.get("analysis_chats_by_vendor")
+    if not isinstance(by_vendor, dict):
+        return out
+    for bot_name, vmap in by_vendor.items():
+        if not isinstance(vmap, dict):
+            continue
+        for vendor, rec in vmap.items():
+            v_low = str(vendor).strip().lower()
+            if v_low not in VENDOR_ALLOWED_FAMILY or not isinstance(rec, dict):
+                continue
+            sid = str(rec.get("session_id") or "").strip()
+            if sid:
+                out[sid] = (str(bot_name), v_low)
+    return out
+
+
+def preset_allowed_for_vendor(preset: str | None, locked_vendor: str | None) -> bool:
+    """Return False if switching to `preset` would cross the locked vendor boundary."""
+    if not locked_vendor:
+        return True
+    want_fam = PRESET_FAMILY.get(str(preset or "").strip().lower())
+    allowed_fam = VENDOR_ALLOWED_FAMILY.get(str(locked_vendor).strip().lower())
+    if not want_fam or not allowed_fam:
+        return True
+    return want_fam == allowed_fam
 
 
 def is_manual_claude_chat(chat: dict[str, Any] | None) -> bool:
@@ -556,17 +587,28 @@ def evaluate_premium_upgrade(
         notified = {}
         state["premium_upgrade_notified"] = notified
 
-    analysis_entries: list[tuple[str, str, dict[str, Any]]] = []
-    for bot_name, rec in (config.get("analysis_chats") or {}).items():
-        if not isinstance(rec, dict):
-            continue
-        sid = str(rec.get("session_id") or "").strip()
-        if not sid or sid in exempt_switch_sids:
+    vendor_locked_map = build_vendor_locked_analysis_map(config)
+    analysis_entries: list[tuple[str, str, dict[str, Any], str | None]] = []
+    seen_analysis_sids: set[str] = set()
+    for sid, (bot_name, locked_vendor) in vendor_locked_map.items():
+        if sid in exempt_switch_sids or sid in seen_analysis_sids:
             continue
         chat = by_sid.get(sid)
         if chat is None or chat.get("busy") or is_manual_claude_chat(chat):
             continue
-        analysis_entries.append((bot_name, sid, chat))
+        analysis_entries.append((bot_name, sid, chat, locked_vendor))
+        seen_analysis_sids.add(sid)
+    for bot_name, rec in (config.get("analysis_chats") or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        sid = str(rec.get("session_id") or "").strip()
+        if not sid or sid in exempt_switch_sids or sid in seen_analysis_sids:
+            continue
+        chat = by_sid.get(sid)
+        if chat is None or chat.get("busy") or is_manual_claude_chat(chat):
+            continue
+        analysis_entries.append((bot_name, sid, chat, vendor_locked_map.get(sid, (None, None))[1]))
+        seen_analysis_sids.add(sid)
 
     auto_switchable: list[dict[str, Any]] = []
     needs_owner_items: list[dict[str, Any]] = []
@@ -661,8 +703,9 @@ def evaluate_premium_upgrade(
     ):
         eligible_gpt = [
             (b, sid, chat)
-            for b, sid, chat in analysis_entries
-            if gpt_target not in str(chat.get("model") or "").lower()
+            for b, sid, chat, locked_vendor in analysis_entries
+            if preset_allowed_for_vendor(gpt_target, locked_vendor)
+            and gpt_target not in str(chat.get("model") or "").lower()
             and gpt_target not in str(chat.get("model_short") or "").lower()
         ]
         selective_note = "（5x 档：按时间与重活选择性切用，不要全量常驻）" if gpt_scope == "selective_by_time" else ""
@@ -773,8 +816,9 @@ def evaluate_premium_upgrade(
         if gem_hit and gem_target:
             eligible_gem = [
                 (b, sid, chat)
-                for b, sid, chat in analysis_entries
-                if "neon" in (str(chat.get("model") or "").lower() + " " + str(chat.get("model_short") or "").lower())
+                for b, sid, chat, locked_vendor in analysis_entries
+                if preset_allowed_for_vendor(gem_target, locked_vendor)
+                and "neon" in (str(chat.get("model") or "").lower() + " " + str(chat.get("model_short") or "").lower())
                 and gem_target not in str(chat.get("model") or "").lower()
                 and gem_target not in str(chat.get("model_short") or "").lower()
             ]
@@ -1149,6 +1193,7 @@ def classify_patrol(
         else f"GPT Pro 周余量已低于阈值（{gpt_weekly.get('remaining_percent') if gpt_weekly else 'N/A'}%）"
     )
 
+    vendor_locked_map = build_vendor_locked_analysis_map(config)
     for c in model_chats.get("chats") or []:
         sid = c["session_id"]
         if sid in exempt_switch_sids:
@@ -1160,6 +1205,10 @@ def classify_patrol(
         fam = c.get("family")
         model_l = str(c.get("model") or "").lower()
         if any(k in model_l for k in PROTECTED_MODELS):
+            continue
+        locked_vendor = vendor_locked_map.get(sid, (None, None))[1]
+        if locked_vendor:
+            # 底座锁定固定分析聊（💎agy主控 / 🧭gpt主控）：绝不跨底座互切
             continue
         if fam == "gemini" and neon_exhausted:
             if target_preset == "sol":
@@ -1227,6 +1276,9 @@ def classify_patrol(
             sid = str(rec.get("session_id") or "").strip()
             if not sid or sid in seen_sids:
                 continue
+            locked_vendor = vendor_locked_map.get(sid, (None, None))[1]
+            if locked_vendor and not preset_allowed_for_vendor(sprint_preset, locked_vendor):
+                continue
             chat = by_sid.get(sid)
             if chat is None or chat.get("family") == sprint_family or is_manual_claude_chat(chat):
                 continue
@@ -1256,6 +1308,9 @@ def classify_patrol(
             for sid, info in list(sprint_switched.items()):
                 chat = by_sid.get(sid)
                 if chat is None or is_manual_claude_chat(chat):
+                    continue
+                locked_vendor = vendor_locked_map.get(sid, (None, None))[1]
+                if locked_vendor and not preset_allowed_for_vendor(target_preset, locked_vendor):
                     continue
                 cur_model_text = (str(chat.get("model") or "") + " " + str(chat.get("model_short") or "")).lower()
                 is_on_target_model = (

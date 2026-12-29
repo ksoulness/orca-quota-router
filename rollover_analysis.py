@@ -34,17 +34,21 @@ from pathlib import Path
 from typing import Any
 
 from dispatch_branch import (
+    VENDOR_BASE_TITLES,
+    VENDOR_CHOICES,
     branch_spec,
     branch_spec_detail,
     resolve_budget_tier,
     run_collector,
     update_analysis_chat_record,
+    update_vendor_analysis_chat_record,
 )
 from quota_router import CONFIG_PATH, load_config, utc_now_iso, resolve_orca_bin
 from switch_chat import (
     DEFAULT_ANALYSIS_BASE_TITLE,
     format_analysis_title,
     resolve_chat_model_cli,
+    resolve_preset,
 )
 
 
@@ -385,8 +389,50 @@ def close_archived_chat(session_id: str, config: dict[str, Any] | None = None) -
 
 
 _ANALYSIS_TITLE_PREFIX = "0.🧭主控"
+_ANALYSIS_TITLE_PREFIXES = (
+    "0.🧭主控",
+    "💎agy主控",
+    "🧭gpt主控",
+)
 _ARCHIVE_TITLE_PREFIX = "归档·"
 _WORKER_CHAT_MARKER = "[工作者]"
+
+
+def _is_analysis_title(title: str) -> bool:
+    t = str(title or "").strip()
+    return any(t.startswith(prefix) for prefix in _ANALYSIS_TITLE_PREFIXES)
+
+
+def _bot_vendor_analysis_records(config: dict[str, Any], bot_name: str) -> dict[str, dict[str, Any]]:
+    """Return {vendor: record_dict} from config.json -> analysis_chats_by_vendor[bot]."""
+    by_vendor = config.get("analysis_chats_by_vendor")
+    if not isinstance(by_vendor, dict):
+        return {}
+    bot_map = by_vendor.get(bot_name)
+    if not isinstance(bot_map, dict):
+        for k, v in by_vendor.items():
+            if str(k).strip().lower() == bot_name.strip().lower() and isinstance(v, dict):
+                bot_map = v
+                break
+    if not isinstance(bot_map, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for vendor, rec in bot_map.items():
+        if isinstance(rec, dict) and str(rec.get("session_id") or "").strip():
+            out[str(vendor).strip().lower()] = rec
+    return out
+
+
+def _bot_all_analysis_sids(config: dict[str, Any], bot_name: str) -> set[str]:
+    """Return all registered Layer 2 session IDs (legacy + dual-base vendor chats) for a Bot."""
+    sids: set[str] = set()
+    analysis_chats = config.get("analysis_chats") if isinstance(config.get("analysis_chats"), dict) else {}
+    rec = analysis_chats.get(bot_name)
+    if isinstance(rec, dict) and str(rec.get("session_id") or "").strip():
+        sids.add(str(rec["session_id"]).strip())
+    for vrec in _bot_vendor_analysis_records(config, bot_name).values():
+        sids.add(str(vrec["session_id"]).strip())
+    return sids
 
 
 def _orca_json(args: list[str], timeout: float = 30.0) -> Any:
@@ -436,6 +482,9 @@ def list_bot_names(config: dict[str, Any]) -> list[str]:
                     discovered.append(name)
     configured = {str(k).strip() for k in (config.get("analysis_chats") or {}) if str(k).strip()}
     configured |= {
+        str(k).strip() for k in (config.get("analysis_chats_by_vendor") or {}) if str(k).strip()
+    }
+    configured |= {
         str(x).strip() for x in (config.get("three_layer_exempt_bots") or []) if str(x).strip()
     }
     return sorted(set(discovered) | configured)
@@ -477,16 +526,21 @@ def select_extra_chats(
     chats: list[dict[str, Any]],
     *,
     analysis_sid: str | None = None,
+    analysis_sids: set[str] | None = None,
     bound_sessions: set[str] | None = None,
     exempt_sessions: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Metadata-only selection of monitored extra chats (no measurement).
 
-    Excludes Home, fixed ``0.🧭主控`` analysis chat, ``归档·`` archived chats, ``[工作者]`` temp
-    worker chats, closed chats, and ``config.json -> rollover_exempt_sessions``.
+    Excludes Home, fixed ``0.🧭主控`` / ``💎agy主控`` / ``🧭gpt主控`` analysis chats,
+    ``归档·`` archived chats, ``[工作者]`` temp worker chats, closed chats, and
+    ``config.json -> rollover_exempt_sessions``.
     """
     bound = set(bound_sessions or set())
     exempt = set(exempt_sessions or set())
+    protected_analysis = set(analysis_sids or set())
+    if analysis_sid:
+        protected_analysis.add(str(analysis_sid).strip())
     rows: list[dict[str, Any]] = []
     for chat in chats or []:
         if not isinstance(chat, dict):
@@ -497,9 +551,9 @@ def select_extra_chats(
             continue
         if chat.get("home") or title.lower() == "home":
             continue
-        if analysis_sid and sid == analysis_sid:
+        if sid in protected_analysis:
             continue
-        if title.startswith(_ANALYSIS_TITLE_PREFIX):
+        if _is_analysis_title(title):
             continue
         if title.startswith(_ARCHIVE_TITLE_PREFIX) or _WORKER_CHAT_MARKER in title:
             continue
@@ -696,12 +750,15 @@ def collect_context_levels(
     def _meta(name: str) -> dict[str, Any]:
         rec = analysis_chats.get(name) if isinstance(analysis_chats.get(name), dict) else {}
         l2_sid = str(rec.get("session_id") or "").strip() or None
+        vendor_recs = _bot_vendor_analysis_records(config, name)
+        all_l2_sids = _bot_all_analysis_sids(config, name)
         chats = list_bot_chats(name)
         home_sid = get_bot_home_chat_id(name, chats)
         home_agent = chat_agent_for(chats, home_sid, agents_map)
         extras = select_extra_chats(
             chats,
             analysis_sid=l2_sid,
+            analysis_sids=all_l2_sids,
             bound_sessions=bound,
             exempt_sessions=exempt_sessions,
         )
@@ -714,7 +771,8 @@ def collect_context_levels(
             "bot": name,
             "rec": rec,
             "l2_sid": l2_sid,
-            "is_exempt": name.lower() in exempt_set and not l2_sid,
+            "vendor_recs": vendor_recs,
+            "is_exempt": name.lower() in exempt_set and not all_l2_sids,
             "home_sid": home_sid,
             "home_agent": home_agent,
             "extras": extras,
@@ -745,6 +803,13 @@ def collect_context_levels(
             tasks.append(
                 (("analysis", meta["bot"]), (meta["l2_sid"], l2_wm, l2_wc, l2_mm, l2_mc, activity.get(meta["l2_sid"])))
             )
+        if not meta["is_exempt"]:
+            for v_name, v_rec in (meta.get("vendor_recs") or {}).items():
+                v_sid = str(v_rec.get("session_id") or "").strip()
+                if v_sid and v_sid != meta["l2_sid"]:
+                    tasks.append(
+                        (("analysis_vendor", meta["bot"], v_name), (v_sid, l2_wm, l2_wc, l2_mm, l2_mc, activity.get(v_sid)))
+                    )
         for idx, extra in enumerate(meta["extras"]):
             w_m, w_c, m_m, m_c = (
                 automation_thresholds if extra["role"] == "automation_bound" else branch_thresholds
@@ -831,20 +896,49 @@ def collect_context_levels(
             l2_health = dict(measured.get(("analysis", name)) or missing_health)
         else:
             l2_health = dict(missing_health)
+        analysis_by_vendor_row: dict[str, dict[str, Any]] = {}
+        for v_name, v_rec in (meta.get("vendor_recs") or {}).items():
+            v_sid = str(v_rec.get("session_id") or "").strip()
+            if meta["is_exempt"]:
+                v_health = {"checked": True, "level": "exempt", "rollover_recommended": False}
+            elif v_sid == meta["l2_sid"]:
+                v_health = dict(l2_health)
+            else:
+                v_health = dict(measured.get(("analysis_vendor", name, v_name)) or missing_health)
+            analysis_by_vendor_row[v_name] = {
+                "session_id": v_sid,
+                "title": v_rec.get("title"),
+                "vendor": v_name,
+                **v_health,
+            }
         branches = [
             build_branch_row(extra, measured.get(("branch", name, idx)) or {})
             for idx, extra in enumerate(meta["extras"])
         ]
-        rows.append(
-            {
-                "bot": name,
-                "home": {"session_id": meta["home_sid"], "agent": meta["home_agent"], **home_health},
-                "analysis": {"session_id": meta["l2_sid"], "title": meta["rec"].get("title"), **l2_health},
-                "branches": branches,
-            }
-        )
+        row_out: dict[str, Any] = {
+            "bot": name,
+            "home": {"session_id": meta["home_sid"], "agent": meta["home_agent"], **home_health},
+            "analysis": {"session_id": meta["l2_sid"], "title": meta["rec"].get("title"), **l2_health},
+            "branches": branches,
+        }
+        if analysis_by_vendor_row:
+            row_out["analysis_by_vendor"] = analysis_by_vendor_row
+        rows.append(row_out)
 
     all_branches = [b for r in rows for b in r.get("branches", [])]
+    seen_warn_sids: set[str] = set()
+    seen_roll_sids: set[str] = set()
+    for r in rows:
+        a = r.get("analysis") or {}
+        if a.get("session_id") and a.get("level") == "warn":
+            seen_warn_sids.add(str(a["session_id"]))
+        elif a.get("session_id") and a.get("level") == "rollover":
+            seen_roll_sids.add(str(a["session_id"]))
+        for v in (r.get("analysis_by_vendor") or {}).values():
+            if v.get("session_id") and v.get("level") == "warn":
+                seen_warn_sids.add(str(v["session_id"]))
+            elif v.get("session_id") and v.get("level") == "rollover":
+                seen_roll_sids.add(str(v["session_id"]))
     return {
         "checked_at": utc_now_iso(),
         "bots": rows,
@@ -852,8 +946,8 @@ def collect_context_levels(
             "total": len(rows),
             "home_warn": sum(r["home"].get("level") == "warn" for r in rows),
             "home_rollover": sum(r["home"].get("level") == "rollover" for r in rows),
-            "analysis_warn": sum(r["analysis"].get("level") == "warn" for r in rows),
-            "analysis_rollover": sum(r["analysis"].get("level") == "rollover" for r in rows),
+            "analysis_warn": len(seen_warn_sids),
+            "analysis_rollover": len(seen_roll_sids),
             "branch_warn": sum(b.get("role") == "branch" and b.get("level") == "warn" for b in all_branches),
             "branch_rollover": sum(b.get("role") == "branch" and b.get("level") == "rollover" for b in all_branches),
             "automation_warn": sum(b.get("role") == "automation_bound" and b.get("level") == "warn" for b in all_branches),
@@ -1421,6 +1515,7 @@ def main() -> int:
 
     p_rebuild = sub.add_parser("rebuild", help="Create a fresh fixed Layer 2 chat with Layer 1's memory summary.")
     p_rebuild.add_argument("--bot", required=True)
+    p_rebuild.add_argument("--vendor", choices=VENDOR_CHOICES, default="auto", help="Dual-base vendor lock: auto (legacy), agy (💎agy主控), codex (🧭gpt主控).")
     p_rebuild.add_argument("--workspace", default="current")
     p_rebuild.add_argument("--summary", default="")
     p_rebuild.add_argument("--summary-file")
@@ -1512,8 +1607,27 @@ def main() -> int:
     if not summary:
         raise SystemExit("重建固定第二层分析聊天必须提供 --summary 或 --summary-file（由第一层总结记忆）")
 
+    vendor = str(getattr(args, "vendor", "auto") or "auto").strip().lower()
+    use_vendor = vendor in ("agy", "codex")
+    if use_vendor:
+        existing = _bot_vendor_analysis_records(config, args.bot).get(vendor) or {}
+
     snapshot = run_collector(args.config)
-    route = snapshot["routing"]["decision"]
+    if use_vendor:
+        vendor_preset = "neon" if vendor == "agy" else "sol"
+        vendor_provider = "gemini-neon" if vendor == "agy" else "gpt-sol"
+        vendor_resolved = resolve_preset(vendor_preset, config, snapshot=snapshot)
+        route = {
+            "status": "ok",
+            "provider": vendor_provider,
+            "agent": vendor_resolved["agent"],
+            "model": vendor_resolved["model"],
+            "effort": vendor_resolved["effort"],
+            "plan": "pro" if vendor == "codex" else None,
+            "reason": f"vendor_locked_{vendor}",
+        }
+    else:
+        route = snapshot["routing"]["decision"]
     # 换卷 rebuild 是「重新定档」：省流 conserve 档可把默认 high 自动降为 medium（绝不自动升 xhigh）。
     budget_tier = resolve_budget_tier(snapshot, route)
     detail = branch_spec_detail(route, config, budget_tier=budget_tier, is_new_chat=True)
@@ -1536,7 +1650,12 @@ def main() -> int:
     agent, model, effort = selected
     old_session = existing.get("session_id")
     workspace = args.workspace if args.workspace != "current" else (existing.get("worktree") or "current")
-    base_title = args.title or existing.get("title") or config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
+    default_base_title = (
+        VENDOR_BASE_TITLES[vendor]
+        if use_vendor
+        else config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
+    )
+    base_title = args.title or (VENDOR_BASE_TITLES[vendor] if use_vendor else (existing.get("title") or default_base_title))
     title = format_analysis_title(base_title, agent, model)
 
     prompt = rollover_prompt(args.bot, old_session, summary, route)
@@ -1593,17 +1712,19 @@ def main() -> int:
         history = list(existing.get("archived_sessions", []))
         if old_session and old_session not in history:
             history.append(old_session)
-        update_analysis_chat_record(
-            args.bot,
-            {
-                "session_id": new_session,
-                "title": title,
-                "worktree": workspace,
-                "updated_at": utc_now_iso(),
-                "archived_sessions": history[-10:],
-            },
-            args.config,
-        )
+        new_rec: dict[str, Any] = {
+            **({"bot_id": existing["bot_id"]} if existing.get("bot_id") else {}),
+            "session_id": new_session,
+            "title": title,
+            "worktree": workspace,
+            "updated_at": utc_now_iso(),
+            "archived_sessions": history[-10:],
+        }
+        if use_vendor:
+            new_rec["vendor"] = vendor
+            update_vendor_analysis_chat_record(args.bot, vendor, new_rec, args.config)
+        else:
+            update_analysis_chat_record(args.bot, new_rec, args.config)
         # 新 0.🧭主控 已创建且 config.json 已落盘，再关闭旧聊标签页（完整保留历史记录）。
         if old_session:
             if args.keep_old_open:

@@ -39,8 +39,8 @@ COLLECTOR = ROOT / "collect_quota.py"
 EFFORT_CHOICES = ("low", "medium", "high", "xhigh")
 VENDOR_CHOICES = ("auto", "agy", "codex")
 VENDOR_BASE_TITLES = {
-    "agy": "0.🧭主控·AGY",
-    "codex": "0.🧭主控·Codex",
+    "agy": "💎agy主控",
+    "codex": "🧭gpt主控",
 }
 CONSERVE_DOWNGRADE_FROM = "high"
 CONSERVE_DOWNGRADE_TO = "medium"
@@ -759,7 +759,7 @@ def main() -> int:
         "--vendor",
         choices=VENDOR_CHOICES,
         default="auto",
-        help="Dual-base Layer 2 vendor lock: auto (legacy analysis_chats), agy (0.🧭主控·AGY), codex (0.🧭主控·Codex).",
+        help="Dual-base Layer 2 vendor lock: auto (prefer registered analysis_chats_by_vendor, fallback legacy analysis_chats), agy (💎agy主控), codex (🧭gpt主控).",
     )
     parser.add_argument(
         "--force-claude",
@@ -879,6 +879,7 @@ def main() -> int:
     # Resolve existing fixed Layer 2 session for this Bot unless --new-chat is explicitly requested.
     existing_session: str | None = None
     resolved_bot_id: str | None = None
+    auto_matched_vendor: str | None = None
     if not args.new_chat:
         if args.session:
             existing_session = args.session.strip()
@@ -887,10 +888,34 @@ def main() -> int:
                 existing_session, resolved_bot_id = resolve_existing_vendor_analysis_chat(
                     args.bot, vendor, config
                 )
+            elif not force_claude:
+                # --vendor auto: prefer registered vendor-locked analysis chat matching the routed family
+                route_provider = str(route.get("provider") or "").strip().lower()
+                route_agent = str(route.get("agent") or "").strip().lower()
+                inferred_vendor: str | None = None
+                if route_provider == "gemini-neon" or route_agent == "antigravity":
+                    inferred_vendor = "agy"
+                elif route_provider == "gpt-sol" or route_agent == "codex":
+                    inferred_vendor = "codex"
+                if inferred_vendor:
+                    v_sid, v_bot_id = resolve_existing_vendor_analysis_chat(
+                        args.bot, inferred_vendor, config
+                    )
+                    if v_sid:
+                        existing_session = v_sid
+                        resolved_bot_id = v_bot_id
+                        auto_matched_vendor = inferred_vendor
+                if not existing_session:
+                    existing_session, resolved_bot_id = resolve_existing_analysis_chat(
+                        args.bot, config, args.config
+                    )
             else:
                 existing_session, resolved_bot_id = resolve_existing_analysis_chat(
                     args.bot, config, args.config
                 )
+
+    effective_vendor = vendor if use_vendor_registry else auto_matched_vendor
+    report_vendor_registry = bool(use_vendor_registry or auto_matched_vendor)
 
     # 省流自动降 medium 只在「新建 0.🧭主控 / 换卷 rebuild 定档」时生效；热聊复用绝不横跳。
     if not force_claude:
@@ -906,8 +931,8 @@ def main() -> int:
     agent, model, effort = detail["agent"], detail["model"], detail["effort"]
     conserve_downgraded = bool(detail["conserve_downgraded_effort"])
     default_title = (
-        VENDOR_BASE_TITLES[vendor]
-        if use_vendor_registry
+        VENDOR_BASE_TITLES[effective_vendor]
+        if effective_vendor in VENDOR_BASE_TITLES
         else config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
     )
     title = format_analysis_title(args.title or default_title, agent, model)
@@ -975,7 +1000,8 @@ def main() -> int:
                             "sessionId": existing_session,
                             "bot": args.bot,
                             "vendor": args.vendor,
-                            **({"vendor_registry": True} if use_vendor_registry else {}),
+                            **({"matched_vendor": auto_matched_vendor} if auto_matched_vendor else {}),
+                            **({"vendor_registry": True} if report_vendor_registry else {}),
                             "agent": effective_agent,
                             "model": effective_model,
                             "effort": effort,
@@ -1013,7 +1039,8 @@ def main() -> int:
                     "sessionId": existing_session,
                     "bot": args.bot,
                     "vendor": args.vendor,
-                    **({"vendor_registry": True} if use_vendor_registry else {}),
+                    **({"matched_vendor": auto_matched_vendor} if auto_matched_vendor else {}),
+                    **({"vendor_registry": True} if report_vendor_registry else {}),
                     "agent": effective_agent,
                     "model": effective_model,
                     "effort": effort,

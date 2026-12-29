@@ -82,20 +82,42 @@ def sync_registered_analysis_title(
 ) -> dict[str, Any] | None:
     """If session_id is a registered fixed Layer 2 chat, rename its tab to reflect Neon/Sol and update config.json."""
     cfg = config if config is not None else load_config(config_path)
-    analysis_chats = cfg.get("analysis_chats") if isinstance(cfg, dict) else None
-    if not isinstance(analysis_chats, dict):
+    if not isinstance(cfg, dict):
         return None
-    matched_bot = None
-    matched_rec = None
-    for bot_name, rec in analysis_chats.items():
-        if isinstance(rec, dict) and str(rec.get("session_id") or "").strip() == session_id:
-            matched_bot = bot_name
-            matched_rec = rec
+    analysis_chats = cfg.get("analysis_chats") if isinstance(cfg.get("analysis_chats"), dict) else {}
+    by_vendor = cfg.get("analysis_chats_by_vendor") if isinstance(cfg.get("analysis_chats_by_vendor"), dict) else {}
+
+    matched_bot: str | None = None
+    matched_vendor: str | None = None
+    matched_rec: dict[str, Any] | None = None
+
+    for bot_name, vmap in by_vendor.items():
+        if not isinstance(vmap, dict):
+            continue
+        for vendor_name, rec in vmap.items():
+            if isinstance(rec, dict) and str(rec.get("session_id") or "").strip() == session_id:
+                matched_bot = bot_name
+                matched_vendor = str(vendor_name).strip().lower()
+                matched_rec = rec
+                break
+        if matched_bot:
             break
+
+    if not matched_bot:
+        for bot_name, rec in analysis_chats.items():
+            if isinstance(rec, dict) and str(rec.get("session_id") or "").strip() == session_id:
+                matched_bot = bot_name
+                matched_rec = rec
+                break
     if not matched_bot or not isinstance(matched_rec, dict):
         return None
 
-    base_title = cfg.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
+    if matched_vendor == "agy":
+        base_title = "💎agy主控"
+    elif matched_vendor == "codex":
+        base_title = "🧭gpt主控"
+    else:
+        base_title = cfg.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
     new_title = format_analysis_title(base_title, agent, model)
     renamed = _run_cli_json([resolve_orca_bin(), "chat", "rename", "--session", session_id, "--name", new_title, "--json"], timeout=30)
 
@@ -122,9 +144,21 @@ def sync_registered_analysis_title(
     try:
         if fd is not None and target.is_file():
             latest = load_config(target)
+            updated = False
+            if matched_vendor:
+                rec_v = (
+                    latest.get("analysis_chats_by_vendor", {})
+                    .get(matched_bot, {})
+                    .get(matched_vendor)
+                )
+                if isinstance(rec_v, dict) and rec_v.get("session_id") == session_id:
+                    rec_v["title"] = new_title
+                    updated = True
             rec_latest = latest.get("analysis_chats", {}).get(matched_bot)
             if isinstance(rec_latest, dict) and rec_latest.get("session_id") == session_id:
                 rec_latest["title"] = new_title
+                updated = True
+            if updated:
                 tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}")
                 tmp.write_text(json.dumps(latest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 os.replace(tmp, target)
@@ -136,7 +170,10 @@ def sync_registered_analysis_title(
             except OSError:
                 pass
 
-    return {"bot": matched_bot, "title": new_title, "rename": renamed.get("result", renamed)}
+    out: dict[str, Any] = {"bot": matched_bot, "title": new_title, "rename": renamed.get("result", renamed)}
+    if matched_vendor:
+        out["vendor"] = matched_vendor
+    return out
 
 
 def resolve_chat_model_cli(

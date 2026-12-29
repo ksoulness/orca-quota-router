@@ -17,7 +17,7 @@
 
 ### v4 三层分工（Leader → 双底座 Analyze → Terra 三主力 Worker）
 
-闭环链路：**`Leader`（Helium） → 双常驻底座 `Analyze`（`0.🧭主控·AGY` + `0.🧭主控·Codex`） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨） → `Analyze` 验收 → `Leader` 明文回报**。
+闭环链路：**`Leader`（Helium） → 双常驻底座 `Analyze`（`💎agy主控` + `🧭gpt主控`，`--vendor auto` 自动命中路由对应底座固定主控且巡查不跨底座互切） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨） → `Analyze` 验收 → `Leader` 明文回报**。
 
 - **双底座 `Analyze`**：`dispatch_branch.py --vendor auto|agy|codex`。默认 `auto` 100% 兼容 `analysis_chats[bot]`；显式 `--vendor agy|codex` 时读写独立注册表 `analysis_chats_by_vendor[bot][vendor]`，不破坏既有单聊会话，并保留同族顶配防误降级与手动 `claude` 锁保护。
 - **三主力 `Worker`**：`dispatch_execution.py --task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review`。`frontend|ui|docs` 优先 `helium`（回退 `terra`→`dsh`）；`backend|fix|ops` 优先 `terra`（回退 `helium`→`dsh`）；`bulk` 优先 `dsh`；`free` 仍仅限简单任务 `low` 与兜底。

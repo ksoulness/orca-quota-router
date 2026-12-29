@@ -101,6 +101,15 @@ def scan_all_bot_chats(
         for bot_name, rec in analysis_chats.items()
         if isinstance(rec, dict) and str(rec.get("session_id") or "").strip()
     }
+    by_vendor = config.get("analysis_chats_by_vendor") if isinstance(config.get("analysis_chats_by_vendor"), dict) else {}
+    for bot_name, vmap in by_vendor.items():
+        if not isinstance(vmap, dict):
+            continue
+        for rec in vmap.values():
+            if isinstance(rec, dict):
+                sid = str(rec.get("session_id") or "").strip()
+                if sid:
+                    analysis_sid_to_bot.setdefault(sid, bot_name)
 
     bots = _run_orca_json(["bot", "list"]).get("result", {}).get("bots", [])
     agents = _run_orca_json(["agent", "list"]).get("result", {}).get("agents", [])

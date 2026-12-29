@@ -970,5 +970,79 @@ class CloseArchivedChatTests(unittest.TestCase):
             self.assertFalse(rollover_analysis._official_chat_close_supported())
 
 
+class DualBaseVendorRolloverTests(unittest.TestCase):
+    """双底座 💎agy主控 / 🧭gpt主控 必须被识别为 analysis 层且 rebuild 回写 analysis_chats_by_vendor。"""
+
+    def test_select_extra_chats_excludes_dual_base_analysis_chats(self):
+        chats = [
+            {"id": "home-1", "title": "Home", "home": True},
+            {"id": "agy-l2", "title": "💎agy主控，Neon"},
+            {"id": "codex-l2", "title": "🧭gpt主控，Sol"},
+            {"id": "reg-vendor-custom", "title": "自定义名"},
+            {"id": "branch-1", "title": "普通支线"},
+        ]
+        extras = rollover_analysis.select_extra_chats(
+            chats,
+            analysis_sids={"reg-vendor-custom"},
+            bound_sessions=set(),
+            exempt_sessions=set(),
+        )
+        self.assertEqual([e["session_id"] for e in extras], ["branch-1"])
+
+    def test_rebuild_vendor_codex_preserves_prefix_and_updates_vendor_registry(self):
+        cfg = _test_config()
+        cfg["analysis_chats"] = {"Demo": {"session_id": "legacy-l2", "title": "0.🧭主控：分析与规划，Neon"}}
+        cfg["analysis_chats_by_vendor"] = {
+            "Demo": {
+                "codex": {
+                    "bot_id": "b-1",
+                    "session_id": "old-codex",
+                    "title": "🧭gpt主控，Sol",
+                    "worktree": "folder:wt-1",
+                }
+            }
+        }
+        snap = {
+            "routing": {
+                "decision": {"status": "ok", "provider": "gemini-neon", "account": "acct/demo"},
+                "dynamic_budget": {"gpt-sol": {"budget_tier": "normal"}},
+            },
+            "entries": [],
+        }
+        orca_bin = quota_router.resolve_orca_bin()
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:3] == [orca_bin, "agent", "launch"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps({"ok": True, "result": {"outcome": {"sessionId": "new-codex"}}}),
+                    stderr="",
+                )
+            return mock.Mock(returncode=0, stdout=json.dumps({"ok": True}), stderr="")
+
+        with mock.patch.object(rollover_analysis, "load_config", return_value=cfg), \
+             mock.patch.object(rollover_analysis, "run_collector", return_value=snap), \
+             mock.patch.object(rollover_analysis, "rename_old_analysis_chat", return_value={"ok": True}), \
+             mock.patch.object(rollover_analysis, "archive_summary_to_bot_memory", return_value="memory/x.md"), \
+             mock.patch.object(rollover_analysis, "update_vendor_analysis_chat_record") as m_vendor, \
+             mock.patch.object(rollover_analysis, "update_analysis_chat_record") as m_legacy, \
+             mock.patch.object(rollover_analysis, "close_archived_chat", return_value={"ok": True}), \
+             mock.patch("subprocess.run", side_effect=fake_run), \
+             mock.patch("sys.argv", ["rollover_analysis.py", "rebuild", "--bot", "Demo", "--vendor", "codex", "--summary", "codex换卷"]), \
+             mock.patch("builtins.print") as m_print:
+            rc = rollover_analysis.main()
+
+        self.assertEqual(rc, 0)
+        payload = json.loads(m_print.call_args[0][0])
+        self.assertEqual(payload["title"], "🧭gpt主控，Sol")
+        self.assertEqual(payload["agent"], "codex")
+        m_legacy.assert_not_called()
+        m_vendor.assert_called_once()
+        self.assertEqual(m_vendor.call_args[0][0], "Demo")
+        self.assertEqual(m_vendor.call_args[0][1], "codex")
+        self.assertEqual(m_vendor.call_args[0][2]["session_id"], "new-codex")
+        self.assertEqual(m_vendor.call_args[0][2]["title"], "🧭gpt主控，Sol")
+
+
 if __name__ == "__main__":
     unittest.main()

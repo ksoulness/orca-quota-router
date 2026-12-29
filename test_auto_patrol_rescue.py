@@ -1911,5 +1911,84 @@ class PremiumUpgradePolicyTests(unittest.TestCase):
         self.assertEqual(rlq["skipped"][0]["reason"], "quiet_hours_deferred")
 
 
+class DualBaseVendorLockPatrolTests(unittest.TestCase):
+    """30m 巡查绝不对 analysis_chats_by_vendor 中的底座锁定主控做跨底座切换（允许同底座升级）。"""
+
+    def test_sprint_and_premium_upgrade_respect_vendor_lock(self):
+        cfg = json.loads(
+            (Path(auto_patrol_rescue.__file__).resolve().parent / "config.example.json").read_text(encoding="utf-8")
+        )
+        cfg["premium_upgrade_policy"] = {
+            "mode": "auto",
+            "gpt_direct_reset_upgrade_model": "astra",
+            "gemini_upgrade_model": "carbon",
+            "auto_restore_after_reset": True,
+        }
+        cfg["analysis_chats"] = {
+            "Demo": {"session_id": "sid-agy", "title": "💎agy主控，Neon"}
+        }
+        cfg["analysis_chats_by_vendor"] = {
+            "Demo": {
+                "agy": {"session_id": "sid-agy", "title": "💎agy主控，Neon"},
+                "codex": {"session_id": "sid-codex", "title": "🧭gpt主控，Sol"},
+            }
+        }
+        model_chats = {
+            "chats": [
+                {
+                    "bot": "Demo",
+                    "session_id": "sid-agy",
+                    "title": "💎agy主控，Neon",
+                    "agent": "antigravity",
+                    "family": "gemini",
+                    "model": "gemini-4-neon",
+                    "model_short": "neon",
+                    "busy": False,
+                },
+                {
+                    "bot": "Demo",
+                    "session_id": "sid-codex",
+                    "title": "🧭gpt主控，Sol",
+                    "agent": "codex",
+                    "family": "gpt",
+                    "model": "nas/group/gpt-6-2-sol",
+                    "model_short": "sol",
+                    "busy": False,
+                },
+            ]
+        }
+        quota = {
+            "entries": [
+                {"provider": "gpt-sol", "window": "weekly", "plan": "pro", "status": "ok", "remaining_percent": 60.0, "reset_at": "2026-12-30T00:00:00Z"},
+                {"provider": "gpt-sol", "window": "5h", "plan": "pro", "status": "ok", "remaining_percent": 80.0},
+                {"provider": "gemini-neon", "window": "weekly", "status": "ok", "remaining_percent": 50.0, "reset_at": "2027-01-01T00:00:00Z"},
+                {"provider": "gemini-neon", "window": "5h", "status": "ok", "remaining_percent": 80.0},
+            ],
+            "routing": {
+                "decision": {"status": "ok", "provider": "gpt-sol", "sprint_active": True, "sprint_provider": "gpt-sol"},
+                "dynamic_budget": {
+                    "sprint_active": True,
+                    "sprint_provider": "gpt-sol",
+                    "sprint_reset_at": "2026-12-30T00:00:00Z",
+                    "gpt-sol": {"hours_to_reset": 12.0, "remaining_percent": 60.0, "dynamic_floor": 1.0},
+                    "gemini-neon": {"hours_to_reset": 48.0, "remaining_percent": 50.0, "dynamic_floor": 6.0},
+                },
+            },
+        }
+        res = auto_patrol_rescue.classify_patrol(
+            quota=quota,
+            supervise={"issues": [], "failures": []},
+            model_chats=model_chats,
+            failed_queues={"chats": []},
+            state={"rescued": {}, "sprint_switched": {}},
+            config=cfg,
+            now=datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc),
+        )
+        by_sid = {x["session_id"]: x for x in res["auto_switchable"]}
+        self.assertNotIn("sid-agy", by_sid, "💎agy主控 绝不能被冲刺或升档切到 Codex Sol/Astra")
+        self.assertIn("sid-codex", by_sid, "🧭gpt主控 同底座升级 Sol->Astra 仍正常允许")
+        self.assertEqual(by_sid["sid-codex"]["to_preset"], "astra")
+
+
 if __name__ == "__main__":
     unittest.main()
