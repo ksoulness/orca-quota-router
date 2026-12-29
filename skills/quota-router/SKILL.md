@@ -128,7 +128,10 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
   | `Helium` | AGY (`antigravity`) | 快速执行 / UI / 前端 / 文档 / 并行子代理 |
   | `Terra` | Magpie (`codex`) | 仓库级可合并修复 / 后端边界 / 运维（`--choice terra`） |
   | `DeepSeek` | Magpie (`dsh`) | 极低成本批量编码 / 杂活（`--task-kind bulk`）；`free` 仅简单任务 `low` 与兜底 |
-  | `Grok 4.7` | 手动按需 | 口碑偏弱，不入自动主力池，仅显式手动调用 |
+  | `Grok 4.7` | 搜索优先；写码手动按需 | 不入自动写码主力池 |
+
+- **Grok 自动搜索规则**：凡搜索类的活，特别是 X / Twitter 搜索、实时动态、帖子原帖核验与社区口碑检索，只要本机探测到可用的 Grok 订阅 / `grok` CLI 或底座，一律自动优先使用 `grok` CLI / `--agent grok` 去查，无需主人单独点名提醒。Grok 不进入自动写码主力池。
+
   - **Opus / Fable 简称硬规**：均须老大显式指定、绝不自动调用；泛说 **`Opus`** 未带版本先问选哪家；禁用 `oh-claude-fable-5-2`：
     - 说 **`5.5`** → AGY (`antigravity / claude-opus-5-5`，`--to opus --owner-approved` / `--opus-backend agy`)
     - 说 **`5.6`** → Claude Code (`claude / claude-opus-5-6`，`--to claude --owner-approved` / `--opus-backend claude`)
