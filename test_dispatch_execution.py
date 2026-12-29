@@ -114,8 +114,9 @@ class DispatchExecutionP1Tests(unittest.TestCase):
     def test_auto_medium_falls_back_to_free_when_budget_exhausted(self):
         snap = _make_snapshot(provider="gpt-sol", neon_tier="exhausted", sol_tier="exhausted", wb2api_pct=3.0)
         choice, info = dispatch_execution.resolve_auto_choice(snap, complexity="medium")
-        self.assertEqual(choice, "free")
-        self.assertEqual(info["reason"], "all_primary_unavailable_fallback_free")
+        self.assertEqual(choice, "pause_and_ask_owner")
+        self.assertEqual(info["action"], "pause_and_ask_owner")
+        self.assertEqual(info["reason"], "all_primary_unavailable_pause_and_ask_owner")
 
     def test_load_quota_snapshot_cached_fresh_vs_expired_vs_corrupt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -806,8 +807,9 @@ class FreecodeFirstRoutingTests(unittest.TestCase):
                 shared_daily={"remainingRatio": 0.0, "usedRatio": 1.0, "available": False, "source": "status_url:direct"}
             ),
         )
-        self.assertEqual(c4, "free")
-        self.assertIn("all_primary_unavailable_fallback_free", i4["reason"])
+        self.assertEqual(c4, "pause_and_ask_owner")
+        self.assertEqual(i4["action"], "pause_and_ask_owner")
+        self.assertIn("all_primary_unavailable_pause_and_ask_owner", i4["reason"])
 
     def test_extract_usage_today_shared_daily_and_panel_drops_promotion(self):
         sd_direct = dispatch_execution._extract_usage_today_shared_daily(
@@ -1185,7 +1187,7 @@ def test_cli_dry_run_probes_auto_but_low_skips_live_reads(monkeypatch, capsys):
     monkeypatch.setattr(dispatch_execution, "load_quota_snapshot_cached", quota)
     monkeypatch.setattr(dispatch_execution, "probe_worker_concurrency", probe)
     cli = ["dispatch_execution.py", "--choice", "auto", "--task", "demo", "--handoff", "demo", "--dry-run"]
-    monkeypatch.setattr(sys, "argv", cli + ["--complexity", "low", "--task-kind", "backend"])
+    monkeypatch.setattr(sys, "argv", cli + ["--complexity", "low", "--task-kind", "docs"])
     assert dispatch_execution.main() == 0
     assert json.loads(capsys.readouterr().out)["choice"] == "free"
     quota.assert_not_called()

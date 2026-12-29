@@ -648,8 +648,9 @@ class DispatchExecutionChoiceTests(unittest.TestCase):
             }
         }
         choice, info = dispatch_execution.resolve_auto_choice(snapshot, complexity="medium")
-        self.assertEqual(choice, "free")
-        self.assertEqual(info["reason"], "all_primary_unavailable_fallback_free")
+        self.assertEqual(choice, "pause_and_ask_owner")
+        self.assertEqual(info["action"], "pause_and_ask_owner")
+        self.assertEqual(info["reason"], "all_primary_unavailable_pause_and_ask_owner")
 
         no_route = {"routing": {"decision": {"provider": "none", "status": "owner_decision_required"}}}
         self.assertEqual(dispatch_execution.resolve_auto_choice(no_route, complexity="medium")[0], "dsh")

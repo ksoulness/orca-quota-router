@@ -727,8 +727,10 @@ def evaluate_premium_upgrade(
 
     gpt_sprint_hit = sprint_active and sprint_provider in ("gpt-sol", "both")
     gpt_sprint_allowed = gpt_sprint_hit and bool(gpt_tcfg.get("allow_direct_reset_sprint", False))
+    # P1-4: 12h 倒数免审自动直切仅对 20x 档生效；5x 档须走自身 before_reset_hours/min_weekly/min_5h 门槛；standard 禁升
     gpt_countdown_hit = bool(
-        (
+        gpt_tier == "20x"
+        and (
             bool(gpt_dyn.get("countdown_auto_sprint"))
             or (gpt_hours is not None and 0.0 < gpt_hours <= auto_sprint_countdown_hours)
         )
@@ -869,8 +871,10 @@ def evaluate_premium_upgrade(
         gem_min_weekly = float(gem_tcfg.get("min_weekly_percent", policy.get("gemini_before_reset_min_weekly_percent", 40.0)))
         gem_min_5h = float(gem_tcfg.get("min_5h_percent", policy.get("gemini_before_reset_min_5h_percent", 20.0)))
         gem_target = str(policy.get("gemini_upgrade_model") or "carbon").strip().lower()
+        # P1-4: 12h 倒数免审自动直切仅对 20x 档生效；5x 档须走自身 before_reset_hours/min_weekly/min_5h 门槛；standard 禁升
         gem_countdown_hit = bool(
-            (
+            gem_tier == "20x"
+            and (
                 bool(neon_dyn.get("countdown_auto_sprint"))
                 or (neon_hours is not None and 0.0 < neon_hours <= auto_sprint_countdown_hours)
             )
@@ -1509,18 +1513,19 @@ def classify_patrol(
     for sid in cleared_sprint_sessions:
         sprint_switched.pop(sid, None)
 
-    # 3. Check stuck failed queued messages
+    # 3. Check stuck failed queued messages (P0-6: 正向校验受管身份，绝不误清手动独立聊排队卡)
     for row in failed_queues.get("chats") or []:
         sid = row["session_id"]
         cards = row.get("cards") or []
-        if sid in by_sid and sid not in managed_sids and not sid.startswith("bot-group-"):
+        is_managed_queue = (sid in managed_sids) or sid.startswith("bot-group-")
+        if not is_managed_queue or sid in exempt_switch_sids:
             if cards and sid not in seen_sids:
                 needs_owner_items.append({
                     "category": "manual_chat_failed_queue",
                     "bot": row["bot"],
                     "session_id": sid,
                     "title": row["title"],
-                    "reason": "独立会话的失败排队消息需人工处理。",
+                    "reason": "非受管/手动独立会话的失败排队消息豁免自动清理，需人工处理。",
                 })
             continue
         reasons = [str(c.get("reason") or "") for c in cards]
@@ -2179,6 +2184,14 @@ def scan_stalled_workers(
 
         agents = _payload_rows(agents_payload, "agents")
         workers = _payload_rows(workers_payload, "workers")
+        worker_session_ids: set[str] = set()
+        for wrow in workers:
+            if not isinstance(wrow, dict):
+                continue
+            for wk in ("workerSessionId", "sessionId", "orcaSessionId", "childSessionId"):
+                wsid = str(wrow.get(wk) or "").strip()
+                if wsid:
+                    worker_session_ids.add(wsid)
         probe = worker_show or _worker_show_waiting_probe
         items: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
@@ -2196,7 +2209,7 @@ def scan_stalled_workers(
             bot = str(row.get("workspace") or row.get("bot") or "").strip() or "全服"
             title = str(row.get("title") or sid[:8] or "未命名会话")
             agent_name = str(row.get("agent") or "")
-            kind = str(row.get("kind") or "")
+            kind = str(row.get("kind") or "").strip().lower()
             result["checked"] += 1
 
             if worker_waiting_human_flag(row.get("waitingOnHuman")) or state in WORKER_WAITING_HUMAN_STATES:
@@ -2217,6 +2230,15 @@ def scan_stalled_workers(
                         "不等待 25 分钟。请老大到该会话放行/deny 后才会继续推进。"
                     ),
                 })
+                continue
+
+            # P0-6: 规则 B 停滞看门狗只管受管第三层 [工作者]，严格排除手动独立/临时聊天与主控/Home
+            is_worker_target = (
+                kind == "worker"
+                or (sid and sid in worker_session_ids)
+                or title.strip().startswith("[工作者]")
+            )
+            if not is_worker_target:
                 continue
 
             if state != "working":
@@ -2640,15 +2662,24 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
         clr = manage_queues.clear_failed_queues(session_ids=queue_sids, config_path=config_path)
         cleared_queues = clr.get("results") or []
 
-    # 老大规则（item 428）：startFailed 失败排队卡 → 清卡后原样重发原文；连续 3 次才升级。
+    # 老大规则（item 428）：startFailed 失败排队卡 → 仅单卡且清卡核验成功后原样重发原文；
+    # P0-6: 多卡时严禁「只读首卡却清空全部失败卡」，清理失败时严禁重发，均升级人工处理。
     resent: list[dict[str, Any]] = []
     for item in findings.get("auto_resend_queue") or []:
         sid = item["session_id"]
+        failed_count = int(item.get("failed_count") or 1)
         try:
+            if failed_count > 1:
+                raise RuntimeError(f"存在 {failed_count} 张 startFailed 失败卡，为防丢消息已跳过批量清卡")
             text = manage_queues.first_failed_card_text(sid, config_path)
             if not (text or "").strip():
                 raise RuntimeError("未取到失败排队卡原文")
-            manage_queues.clear_failed_queues(session_ids=[sid], config_path=config_path)
+            clr_res = manage_queues.clear_failed_queues(session_ids=[sid], config_path=config_path)
+            if isinstance(clr_res, dict):
+                rows = clr_res.get("results") or []
+                summary = clr_res.get("summary") or {}
+                if summary.get("failed", 0) or (rows and not all(r.get("ok") for r in rows if isinstance(r, dict))):
+                    raise RuntimeError(f"清卡核验未通过：{rows[:1]}")
             _orca_agent_send(sid, text)
             attempt = record_startfail_resend(state, sid)
             resent.append({
@@ -2665,7 +2696,7 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                 "bot": item.get("bot"),
                 "session_id": sid,
                 "title": item.get("title"),
-                "reason": f"startFailed 自动清卡重发失败，请人工确认：{str(exc)[:180]}",
+                "reason": f"startFailed 自动清卡重发已保护拦截或失败，请人工确认：{str(exc)[:180]}",
             })
 
     findings["needs_owner_items"].extend(extra_owner_items)

@@ -77,7 +77,7 @@ class AutoPatrolRescueTests(unittest.TestCase):
         cats = {x["category"] for x in res["needs_owner_items"]}
         self.assertIn("session_corrupted", cats)
         self.assertIn("both_quotas_below_threshold", cats)
-        self.assertIn("unknown_failed_queue", cats)
+        self.assertIn("manual_chat_failed_queue", cats)
 
     def test_5h_window_exhaustion_triggers_proactive_switch_to_sol(self):
         quota = {

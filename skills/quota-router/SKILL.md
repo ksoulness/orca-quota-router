@@ -120,7 +120,7 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
   - Keep the report concise and conclusion-first; list any options needing the owner's decision so Layer 1 can answer the owner and raise the right-sidebar `Needs you` item.
   - **Anti-swallow reminder (required)**: when replying to Layer 1, append one short reminder line at the end (or start) of the body — `【请第一层在主聊天底部用 3-5 句明文向老大总结本结论，勿因卡片折叠只写「下一步」或 NO_REPLY】` — so Layer 1 still reports plainly to the owner even with long context or Orca's `don't repeat` hint.
 - Once planning is ready, **Layer 2 directly dispatches Layer 3 `[工作者]` child workers** (`dispatch_execution.py`, auto-closing 2m after completion):
-  - Default execution: `--choice auto --complexity low|medium|high [--task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review]` (`--complexity low` **always** takes precedence → free `free` pool; for `medium|high`: `frontend|ui|docs` → `helium`→`terra`→`dsh`; `backend|fix|ops|review` → `terra`→`helium`→`dsh`; `bulk` → `dsh`; `auto` → `helium` when abundant or `<=48h` before reset, else `terra` if Helium is unavailable and GPT per `sol_allowed_plans` is eligible, else `dsh`).
+  - Default execution: `--choice auto --complexity low|medium|high [--task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review] [--critical-chain] --owner-verbatim "<owner request>"` (`--complexity low` uses `free` ONLY for non-critical tasks; `--critical-chain` and critical `task-kind` forbid `free`; `medium|high` score available pools `helium`/`terra`/`dsh` by real-time concurrency, sprint, quota, and task-kind preference; if all three main pools are unavailable, pause and return `pause_and_ask_owner` for Layer 1 to ask the owner — NEVER silently fall back to `free`).
   - **Only exception**: when the owner explicitly approves "let Neon/Sol execute it itself", STILL do not work inside Layer 2 — spawn a Layer 3 `[工作者]` with `--choice self-neon --owner-approved` or `--choice self-sol --owner-approved`.
 - **v4 Closed-Loop Architecture**: **`Leader`（Helium） → 双常驻底座 `Analyze`（`💎agy主控` + `🧭gpt主控`，`dispatch_branch.py --vendor auto|agy|codex`） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨，`dispatch_execution.py --task-kind ...`） → `Analyze` 验收 → `Leader` 明文回报**。
 - **Grok X Real-World Model Division & Opus Shorthand Rule**:
@@ -168,7 +168,7 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
 - **失败回执不吞没**：L1/L2 收到 L3 `worker_done(outcome=failed)` 严禁静默吞掉；瞬时、占仓或转义错误先自动换路重试一次，占仓时等前置任务结束；确认真阻塞或业务门控拒行（含安全拦截），以及重试仍失败，立刻回传 L1 明文报告老大，由 L1 建 `Needs you` 卡片。
 - **自适应 effort**：L1 稳态 medium；L2 实时额度 sprint/abundant 为 high、normal/conserve 为 medium（默认 low 保留 low），仅空闲同底座原地调整；L3 付费 Helium/Terra/DeepSeek 按 complexity medium/low→medium、high→high，不自动选 xhigh，free 默认 xhigh，不支持则降 high；底座不支持的强度按其支持列表适配。显式 effort 优先。
 
-- **可选专项底座**：`pi` 用于自定义专项网关链路，`opencode` 用于第三方 CLI 包装；两者均仅主人显式指定（`owner_specified_only`），不进入自动主力池。按需通过 `special_workers` 或 `apply-onboarding --add-choice` 显式配置；自行确保其不成为自动默认项。
+- **可选专项底座**：`pi` 用于 `armor` / `purge` 等专项链路（含 `pjpi`）；`opencode` 是 `zcode` 包装底座。两者仅主人显式指定（`owner_specified_only`），绝不自动路由。
 
 
 ## 自主排障与升级边界
@@ -179,6 +179,6 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
 
 向上、向下及跨 Bot 派单时，原样转达主人原话、适用 SKILL.md 路径与硬边界；使用 `--owner-verbatim` 传递原文，不得添油加醋或放大解读。适用工作区/Bot 的 SKILL.md 优先于派单口头转述；禁止把局部 Case 或与 Skill 重叠的规则写入 MEMORY.md。
 
-## 每周日 20:00 全服记忆洁净巡检（人拍板再删，绝不盲删）
+## 每周日 20:00 全服记忆洁净巡检（自主无损瘦身）
 
-运行 `python <QUOTA_ROUTER_DIR>/audit_memory_hygiene.py precheck --out <report.json>`；全绿 exit 1 跳过，有超标或疑似 Skill 重叠 exit 0。执行 `python <QUOTA_ROUTER_DIR>/audit_memory_hygiene.py audit --out <report.json> --md-out <report.md>` 生成只读候选报告，可用 `--bots-dir` 和 `--max-bytes`、`--max-lines`、`--warn-soul-bytes` 覆盖默认值。每周日 20:00 使用 `templates/memory-hygiene-automation-prompt.md`；只建 Needs you 请主人确认候选，确认后才允许按其具体决定处理，绝不盲删。
+运行 `python <QUOTA_ROUTER_DIR>/audit_memory_hygiene.py precheck --check-orca-settings --out <report.json>`，全绿 exit 1 跳过。若超 3 KB / 40 行或疑似 Skill 重叠，由 Router 自主闭环（业务 Bot 不擅自建 `Needs you`）：先把完整原文按字节归档至该 Bot 的 `memory/archive-memory-YYYY-MM-DD.md` 并校验 SHA256，再使用报告中的官方 `bot_name`（绝不使用目录名 `bot_dir`）调 `orca bot memory forget --bot <bot_name> --fact <完整原行> --json` 瘦身，保留长期定案与归档指针。只有涉及花钱、破坏性操作或自修无果且确需主人介入的真实外部阻塞，才建 `Needs you`。

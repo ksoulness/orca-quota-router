@@ -71,7 +71,8 @@ def is_agy_transient_model_key_error(text: str) -> bool:
 COMPLETED_REPORT_RE = re.compile(
     r"已完结|已完成|已建好并登记|已就绪|已消化|已闭环|不重做、不重发|已恢复|已自愈|已处理完|不用换卷|"
     r"历史失败原因|历史错误|不需要我回执|"
-    r"已收悉|已转交|已归位|已修复|已切换|已验收|已同步|实测通过|根因查实|误清事故|降本改造|全部恢复|已全部落地|并验真|补充同步|— 执行端：",
+    r"已收悉|已转交|已归位|已修复|已切换|已验收|已同步|实测通过|根因查实|误清事故|降本改造|全部恢复|已全部落地|并验真|补充同步|— 执行端：|"
+    r"^已收到|已派发第三层|已派发.*工作者",
 )
 
 # System-delivered failure notice in lastAsked when lastSaid is still empty.
@@ -512,7 +513,7 @@ def scan(
                     item["failure_subtype"] = "agy_transient_model_key"
                 if chat_id:
                     item["rescue_command"] = (
-                        f"python <QUOTA_ROUTER_DIR>\\switch_chat.py rescue --session {chat_id}"
+                        f'python "{HERE / "switch_chat.py"}" rescue --session {chat_id}'
                     )
                     if inspect_models and cli_info and cli_info.get("available"):
                         try:
@@ -599,7 +600,7 @@ def scan(
             if res.get("failure_subtype"):
                 item["failure_subtype"] = res["failure_subtype"]
             item["rescue_command"] = (
-                f"python <QUOTA_ROUTER_DIR>\\switch_chat.py rescue --session {sid}"
+                f'python "{HERE / "switch_chat.py"}" rescue --session {sid}'
             )
             if inspect_models and cli_info and cli_info.get("available"):
                 try:
@@ -664,7 +665,7 @@ def scan(
                         "title": "Home",
                         "messages": row["home"].get("messages"),
                         "chars": row["home"].get("chars"),
-                        "nudge_command": f'python <QUOTA_ROUTER_DIR>\\rollover_analysis.py nudge --bot "{bot_name}" --layer home',
+                        "nudge_command": f'python "{HERE / "rollover_analysis.py"}" nudge --bot "{bot_name}" --layer home',
                     }
                 )
             if row["analysis"].get("level") == "rollover":
@@ -676,7 +677,7 @@ def scan(
                         "title": row["analysis"].get("title") or "0.🧭主控：分析与规划",
                         "messages": row["analysis"].get("messages"),
                         "chars": row["analysis"].get("chars"),
-                        "nudge_command": f'python <QUOTA_ROUTER_DIR>\\rollover_analysis.py nudge --bot "{bot_name}" --layer analysis',
+                        "nudge_command": f'python "{HERE / "rollover_analysis.py"}" nudge --bot "{bot_name}" --layer analysis',
                     }
                 )
 

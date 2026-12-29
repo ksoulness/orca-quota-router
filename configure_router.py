@@ -119,16 +119,36 @@ def _extract_bot_count(payload: dict[str, Any] | None) -> int:
     return len(_extract_bot_names(payload))
 
 
-def _detect_gateway_prefix(model_ids: list[str], config: dict[str, Any]) -> str:
-    joined = list(model_ids)
-    layers = (config.get("diy") or {}).get("layers") or {}
-    for layer_name in ("router", "execution", "analysis"):
-        choices = (layers.get(layer_name) or {}).get("choices") or {}
-        if isinstance(choices, dict):
-            for item in choices.values():
-                if isinstance(item, dict) and isinstance(item.get("model"), str):
-                    joined.append(item["model"])
+PLACEHOLDER_NEON_ACCOUNT_ID = "00000000-0000-0000-0000-000000000001"
 
+
+def _extract_active_neon_account(payload: dict[str, Any] | None) -> tuple[str | None, str | None]:
+    """Extract (active_account_id, email_or_label) from `orca account list --json`."""
+    if not isinstance(payload, dict):
+        return None, None
+    res = payload.get("result") if isinstance(payload.get("result"), dict) else payload
+    active_id = str(res.get("activeAccountId") or "").strip() or None
+    accounts = res.get("accounts") if isinstance(res.get("accounts"), list) else []
+    if not active_id:
+        for acc in accounts:
+            if isinstance(acc, dict) and acc.get("active"):
+                active_id = str(acc.get("id") or "").strip() or None
+                break
+    label: str | None = None
+    if active_id:
+        for acc in accounts:
+            if isinstance(acc, dict) and str(acc.get("id") or "").strip() == active_id:
+                label = str(acc.get("email") or acc.get("name") or acc.get("label") or "").strip() or None
+                break
+    return active_id, label
+
+
+def _detect_gateway_prefix(model_ids: list[str], config: dict[str, Any] | None = None) -> str:
+    """Detect Magpie gateway model prefix ONLY from live probed `orca agent models` output.
+
+    Never treat template strings inside `config.example.json` / `config.json` as proof of Magpie.
+    """
+    joined = [str(m) for m in (model_ids or []) if isinstance(m, str)]
     if any("nas-magpie/group/" in m for m in joined):
         return "nas-magpie/group/"
     if any("nas/group/" in m for m in joined):
@@ -198,6 +218,7 @@ def detect_environment(
     installed_payload: dict[str, Any] | None = None,
     models_payload: dict[str, Any] | None = None,
     bots_payload: dict[str, Any] | None = None,
+    accounts_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Read-only host environment probe for multi-host quota-router adaptation."""
     installed_agents = _extract_installed_agents(
@@ -209,6 +230,10 @@ def detect_environment(
     bot_payload_eff = bots_payload if bots_payload is not None else _run_orca_json_safe(["bot", "list"])
     bot_names = _extract_bot_names(bot_payload_eff)
     bot_count = len(bot_names)
+    acc_payload_eff = accounts_payload if accounts_payload is not None else (
+        _run_orca_json_safe(["account", "list"]) if installed_payload is None else None
+    )
+    active_neon_account_id, active_neon_account_label = _extract_active_neon_account(acc_payload_eff)
 
     if "dsh" in installed_agents:
         host_type = "dsh_host"
@@ -231,9 +256,10 @@ def detect_environment(
     has_helium_ready = has_helium or (has_antigravity and not model_ids)
     has_free_model = any("group/free" in m.lower() for m in model_ids)
 
+    has_dsh_gateway = bool(has_dsh or detected_prefix)
     primary_agent = "dsh" if has_dsh else ("codex" if has_codex else ("antigravity" if has_antigravity else "dsh"))
-    flash_model = f"{detected_prefix}deepseek-v4-1-flash" if detected_prefix else "deepseek-v4-1-flash"
-    free_model = f"{detected_prefix}free" if detected_prefix else "free"
+    flash_model = f"{detected_prefix}deepseek-v4-1-flash" if detected_prefix else ("deepseek-v4-1-flash" if has_dsh else "")
+    free_model = f"{detected_prefix}free" if detected_prefix else ("free" if has_dsh else "")
     sol_model = f"{detected_prefix}gpt-6-2-sol" if detected_prefix else "gpt-6.2-sol"
     astra_model = f"{detected_prefix}gpt-6-3-astra" if detected_prefix else "gpt-6.3-astra"
     terra_model = f"{detected_prefix}gpt-6-1-terra" if detected_prefix else "gpt-6.1-terra"
@@ -249,23 +275,23 @@ def detect_environment(
         l1_reason = "v4 默认推荐：已探测到 antigravity + gemini-helium，轻量总控体验与速度最优"
         if has_dsh:
             l1_alternatives.append({"agent": "dsh", "model": flash_model, "effort": normalize_effort_for_agent("dsh", "low", "low"), "label": f"dsh / {flash_model} / low（低成本轻量替代）"})
-        if has_codex:
+        if has_codex and has_dsh_gateway:
             l1_alternatives.append({"agent": "codex", "model": flash_model, "effort": normalize_effort_for_agent("codex", "low", "low"), "label": f"codex / {flash_model} / low（Codex 轻量替代）"})
     elif has_dsh:
         l1_agent = "dsh"
         l1_model = flash_model
         l1_effort = normalize_effort_for_agent("dsh", "low", "low")
         l1_reason = "未探测到 AGY Helium，由 dsh 底座承接 DeepSeek 轻量总控"
-        if has_codex:
+        if has_codex and detected_prefix:
             l1_alternatives.append({"agent": "codex", "model": flash_model, "effort": normalize_effort_for_agent("codex", "low", "low"), "label": f"codex / {flash_model} / low（Codex 轻量替代）"})
     elif has_codex:
         l1_agent = "codex"
-        l1_model = flash_model
+        l1_model = flash_model if has_dsh_gateway else terra_model
         l1_effort = normalize_effort_for_agent("codex", "low", "low")
-        l1_reason = "无 dsh / AGY，由 codex 底座承接 DeepSeek 轻量总控"
+        l1_reason = "无 dsh / AGY，由 codex 底座原生模型承接轻量总控"
     else:
         l1_agent = primary_agent
-        l1_model = flash_model
+        l1_model = flash_model or "gemini-helium"
         l1_effort = primary_effort
         l1_reason = "未探测到常用底座，保留默认占位等待手动指定"
 
@@ -280,7 +306,7 @@ def detect_environment(
         l3_recommended_mains.append("Helium")
     if has_codex:
         l3_recommended_mains.append("Terra")
-    if has_dsh or has_codex:
+    if has_dsh_gateway:
         l3_recommended_mains.append("DeepSeek")
 
     recommended_layer_matrix: dict[str, Any] = {
@@ -333,29 +359,33 @@ def detect_environment(
             "recommended_mains": l3_recommended_mains,
             "primary": {
                 "agent": primary_agent,
-                "model": flash_model,
+                "model": flash_model or (terra_model if has_codex else "gemini-helium"),
                 "effort": primary_effort,
-                "installed": has_dsh or has_codex,
+                "installed": has_dsh_gateway,
+                "enabled": has_dsh_gateway,
             },
             "helium": {
                 "agent": "antigravity",
                 "model": "gemini-helium",
                 "effort": "medium",
                 "installed": has_helium_ready,
+                "enabled": has_helium_ready,
             },
             "terra": {
                 "agent": "codex",
                 "model": terra_model,
                 "effort": "medium",
                 "installed": has_codex,
+                "enabled": has_codex,
                 "note": "仓库级可合并修复 / 后端边界（v4 三主力之一）",
             },
             "free": {
                 "agent": primary_agent,
-                "model": free_model,
+                "model": free_model or (terra_model if has_codex else "gemini-helium"),
                 "effort": free_effort,
-                "installed": has_dsh or has_codex,
-                "note": "仅用于简单任务（low）与双枯竭兜底",
+                "installed": has_dsh_gateway or has_free_model,
+                "enabled": has_dsh_gateway or has_free_model,
+                "note": "仅用于简单任务（low）与非关键任务兜底（无 Magpie/dsh 时自动禁用）",
             },
         },
         "plan_tiers": {
@@ -393,24 +423,28 @@ def detect_environment(
             "agent": primary_agent,
             "model": flash_model,
             "effort": primary_effort,
-            "display": f"{primary_agent} · DeepSeekV4.1flash",
+            "enabled": has_dsh_gateway,
+            "display": f"{primary_agent} · DeepSeekV4.1flash" if has_dsh_gateway else f"{primary_agent} · DeepSeek（未探测到 dsh/Magpie，已禁用）",
         },
         "free": {
             "agent": primary_agent,
             "model": free_model,
             "effort": free_effort,
-            "display": f"{primary_agent}-free（仅简单任务）",
+            "enabled": has_dsh_gateway or has_free_model,
+            "display": f"{primary_agent}-free（仅简单任务）" if (has_dsh_gateway or has_free_model) else f"{primary_agent}-free（未探测到网关免费池，已禁用）",
         },
         "helium": {
             "agent": "antigravity",
             "model": "gemini-helium",
             "effort": "medium",
+            "enabled": has_helium_ready,
             "display": "agy-GeminiHelium",
         },
         "terra": {
             "agent": "codex",
             "model": terra_model,
             "effort": "medium",
+            "enabled": has_codex,
             "display": f"codex · {terra_model}",
         },
     }
@@ -479,6 +513,8 @@ def detect_environment(
         "has_free_model": has_free_model,
         "bot_count": bot_count,
         "bot_names": bot_names,
+        "active_neon_account_id": active_neon_account_id,
+        "active_neon_account_label": active_neon_account_label,
         "sol_quota_source": sol_quota_source,
         "magpie_detected": magpie_detected,
         "magpie_suggestion": magpie_suggestion,
@@ -830,6 +866,7 @@ def apply_onboarding_config(
     l3_free_effort: str | None = None,
     l3_default_choice: str | None = None,
     neon_tier: str | None = None,
+    neon_account_id: str | None = None,
     sol_allowed_plans: str | None = None,
     exempt_bots: str | None = None,
     add_choices: list[str] | None = None,
@@ -907,6 +944,13 @@ def apply_onboarding_config(
         neon_main = updated.setdefault("neon", {}).setdefault("roles", {}).setdefault("main", {})
         neon_main["tier"] = neon_tier
         changes.append(f"neon.roles.main.tier = {neon_tier}")
+
+    if neon_account_id is not None:
+        aid = str(neon_account_id).strip()
+        if aid:
+            neon_main = updated.setdefault("neon", {}).setdefault("roles", {}).setdefault("main", {})
+            neon_main["account_id"] = aid
+            changes.append(f"neon.roles.main.account_id = {aid}")
 
     if sol_allowed_plans is not None:
         plans = _parse_csv_list(sol_allowed_plans, lower=True)
@@ -1030,6 +1074,7 @@ def main() -> int:
     apply_onb.add_argument("--l3-free-effort")
     apply_onb.add_argument("--l3-default-choice", choices=("auto", "helium", "dsh", "terra"))
     apply_onb.add_argument("--neon-tier", choices=("20x", "5x", "standard"))
+    apply_onb.add_argument("--neon-account-id", help="Bind real Orca activeAccountId for neon.roles.main.account_id.")
     apply_onb.add_argument("--sol-allowed-plans", help="Comma-separated allowed GPT/Codex plans, e.g. pro or plus,pro.")
     apply_onb.add_argument("--exempt-bots", help="Comma-separated bot names exempt from L2/L3 split, e.g. Router,Hub.")
     apply_onb.add_argument(
@@ -1103,6 +1148,13 @@ def main() -> int:
         return 0
 
     if args.command == "apply-onboarding":
+        eff_neon_account_id = args.neon_account_id
+        if not eff_neon_account_id:
+            cur_aid = str((((config.get("neon") or {}).get("roles") or {}).get("main") or {}).get("account_id") or "").strip()
+            if not cur_aid or cur_aid == PLACEHOLDER_NEON_ACCOUNT_ID:
+                probed_aid, _ = _extract_active_neon_account(_run_orca_json_safe(["account", "list"]))
+                if probed_aid:
+                    eff_neon_account_id = probed_aid
         updated, changes = apply_onboarding_config(
             config,
             l1_agent=args.l1_agent,
@@ -1132,6 +1184,7 @@ def main() -> int:
             l3_free_effort=args.l3_free_effort,
             l3_default_choice=args.l3_default_choice,
             neon_tier=args.neon_tier,
+            neon_account_id=eff_neon_account_id,
             sol_allowed_plans=args.sol_allowed_plans,
             exempt_bots=args.exempt_bots,
             add_choices=args.add_choices,

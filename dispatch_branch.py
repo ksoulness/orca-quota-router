@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""v3 Layer 1 Router: dispatch analysis tasks to each Bot's single fixed Layer 2 Analysis chat.
+"""v4 Layer 1 Router: dispatch analysis tasks to each Bot's dual-base fixed Layer 2 Analysis chats.
 
-Layer 1 (main chat) owns quota preflight, in-place switching of the fixed Layer 2 chat
-(Neon 20x <-> GPT Pro Sol 6.2), and rollover size monitoring. Layer 2 only analyzes/plans
+Layer 1 (main chat) owns quota preflight, vendor-locked routing (`💎agy主控` / `🧭gpt主控`),
+idle-only effort smoothing, and rollover size monitoring. Layer 2 only analyzes/plans
 and dispatches Layer 3 `[工作者]` workers via `dispatch_execution.py`.
 """
 
@@ -35,9 +35,10 @@ COLLECTOR = ROOT / "collect_quota.py"
 
 # ---- 老大铁律（Win 事项 433）：凡会耗 Token 的增强功能默认绝不自动触发 ----------------
 # - `--effort xhigh` 仅限主人**显式手动点名**时使用，任何自动路径（含 conserve 省流档）都绝不自动选 xhigh；
-# - 省流 `conserve` 档**只在新建 `0.🧭主控` / 换卷 rebuild 定档时**把默认 `high` 自动降为 `medium`，
-#   已在热聊中的固定分析聊绝不因为 effort 差异中途横跳（防上下文断裂）。
+# - 省流/充裕档在新建/换卷定档时按 `budget_tier` 设定 `effort`，热聊仅在安全空闲白名单状态下
+#   同底座平滑调整（防打断运行中的会话）。
 EFFORT_CHOICES = ("low", "medium", "high", "xhigh")
+SAFE_IDLE_STATES = frozenset({"idle", "done", "completed", "ready", "stopped"})
 VENDOR_CHOICES = ("auto", "agy", "codex")
 VENDOR_BASE_TITLES = {
     "agy": "💎agy主控",
@@ -1129,8 +1130,8 @@ def analysis_prompt(
 1. 只做分析、规划、拆解方案与结果验收，**绝对不能自己动手执行具体 work**（改代码/跑长命令/改线上），以节省贵模型额度。
 2. 切模型、查额度、撞限救援与防膨胀换卷均由第一层主聊天负责，你无需自己切换模型。
 3. 分析规划完成后，由你直接拍板调用 `dispatch_execution.py`（底层 `orca orchestration worker-start`）派发挂在 Bot 下方的第三层 `[工作者]` 子聊天去落地，干完自动 2 分钟关闭归档：
-   - 默认走智能三主力路由：`python <QUOTA_ROUTER_DIR>\\dispatch_execution.py --choice auto --complexity low|medium|high [--task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review] --task "<任务>" --handoff "<方案>"`
-   - 三主力分工：`--complexity low` 优先走 `free` 免费池；`medium|high` 按任务类型在 `Helium`（前端/UI/文档）、`Terra`（后端/修bug/运维）、`DeepSeek`（批量杂活）间分流
+   - 默认走智能三主力路由：`python "{ROOT / 'dispatch_execution.py'}" --choice auto --complexity low|medium|high [--task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review] [--critical-chain] --task "<任务>" --handoff "<方案>" --owner-verbatim "<主人原话>"`
+   - 三主力分工：`--complexity low` 优先走 `free` 免费池（重要业务链加 `--critical-chain` 严禁落 `free`）；`medium|high` 按任务类型在 `Helium`（前端/UI/文档）、`Terra`（后端/修bug/运维）、`DeepSeek`（批量杂活）间分流；三主力均不可用时暂停回传 L1 请主人拍板，绝不静默降级 `free`
    - **唯一例外**：只有主人明确授权“用 Neon/Sol 自己做”时，才用 `--choice self-neon --owner-approved` 或 `--choice self-sol --owner-approved` 新建一个第三层 `[工作者]` 子聊天去执行，绝不在本固定分析聊天里直接动手！
 4. 双/三方会审或 `pjdsh`/`pjpi` 仅在主人明确点名时调用 `dispatch_review.py` / `dispatch_worker.py`（同样以 `[工作者]` 子聊天执行）。
 5. **完成后必须回传第一层主聊天（铁律，两道硬保险，违反即断链）**：
@@ -1298,6 +1299,29 @@ def main() -> int:
     elif use_vendor_registry:
         vendor_preset = "neon" if vendor == "agy" else "sol"
         vendor_provider = "gemini-neon" if vendor == "agy" else "gpt-sol"
+        if not _pool_available(snapshot, vendor, config):
+            print(
+                json.dumps(
+                    {
+                        "launched": False,
+                        "routed": False,
+                        "status": "quota_exhausted",
+                        "vendor": vendor,
+                        "provider": vendor_provider,
+                        "reason": f"vendor_{vendor}_quota_unavailable",
+                        "owner_decision_report": (snapshot.get("routing") or {}).get("owner_decision_report"),
+                        "message": f"锁定底座 {vendor}（{vendor_provider}）当前不满足双窗可用门控，已拦截派发。",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 0
+        vendor_entry = _extract_provider_entry(snapshot, vendor_provider, "weekly", config) or _extract_provider_entry(snapshot, vendor_provider, "5h", config)
+        actual_plan = str((vendor_entry or {}).get("plan") or "").strip().lower() or None
+        if vendor == "codex" and actual_plan is None:
+            allowed_plans = ((config.get("routing_policy") or {}).get("sol_allowed_plans")) or ["pro", "plus"]
+            actual_plan = str(allowed_plans[0]).strip().lower() if allowed_plans else "pro"
         vendor_resolved = resolve_preset(vendor_preset, config, snapshot=snapshot)
         route = {
             "status": "ok",
@@ -1305,7 +1329,7 @@ def main() -> int:
             "agent": vendor_resolved["agent"],
             "model": vendor_resolved["model"],
             "effort": vendor_resolved["effort"],
-            "plan": "pro" if vendor == "codex" else None,
+            "plan": actual_plan if vendor == "codex" else None,
             "reason": f"vendor_locked_{vendor}",
         }
         budget_tier = resolve_budget_tier(snapshot, route)
@@ -1316,6 +1340,22 @@ def main() -> int:
             effort_override=args.effort,
             is_new_chat=True,
         )
+        if detail is None:
+            print(
+                json.dumps(
+                    {
+                        "launched": False,
+                        "routed": False,
+                        "status": "plan_not_allowed",
+                        "vendor": vendor,
+                        "route": route,
+                        "message": f"锁定底座 {vendor}（plan={route.get('plan')}）不被当前策略允许。",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 0
     else:
         if args.force_account:
             main_account = config["neon"]["roles"]["main"]["account"]
@@ -1340,6 +1380,11 @@ def main() -> int:
                 task_kind_selected_vendor = selected_tk_vendor
                 vendor_preset = "neon" if selected_tk_vendor == "agy" else "sol"
                 vendor_provider = "gemini-neon" if selected_tk_vendor == "agy" else "gpt-sol"
+                vendor_entry = _extract_provider_entry(snapshot, vendor_provider, "weekly", config) or _extract_provider_entry(snapshot, vendor_provider, "5h", config)
+                actual_plan = str((vendor_entry or {}).get("plan") or "").strip().lower() or None
+                if selected_tk_vendor == "codex" and actual_plan is None:
+                    allowed_plans = ((config.get("routing_policy") or {}).get("sol_allowed_plans")) or ["pro", "plus"]
+                    actual_plan = str(allowed_plans[0]).strip().lower() if allowed_plans else "pro"
                 vendor_resolved = resolve_preset(vendor_preset, config, snapshot=snapshot)
                 route = {
                     "status": "ok",
@@ -1347,7 +1392,7 @@ def main() -> int:
                     "agent": vendor_resolved["agent"],
                     "model": vendor_resolved["model"],
                     "effort": vendor_resolved["effort"],
-                    "plan": "pro" if selected_tk_vendor == "codex" else None,
+                    "plan": actual_plan if selected_tk_vendor == "codex" else None,
                     "reason": task_kind_info["reason"],
                 }
 
@@ -1375,6 +1420,14 @@ def main() -> int:
     existing_session: str | None = None
     resolved_bot_id: str | None = None
     auto_matched_vendor: str | None = None
+    auto_inferred_vendor: str | None = None
+    if not force_claude and not use_vendor_registry:
+        route_provider = str(route.get("provider") or "").strip().lower()
+        route_agent = str(route.get("agent") or "").strip().lower()
+        if route_provider == "gemini-neon" or route_agent == "antigravity":
+            auto_inferred_vendor = "agy"
+        elif route_provider == "gpt-sol" or route_agent == "codex":
+            auto_inferred_vendor = "codex"
     if not args.new_chat:
         if args.session:
             existing_session = args.session.strip()
@@ -1385,21 +1438,14 @@ def main() -> int:
                 )
             elif not force_claude:
                 # --vendor auto: prefer registered vendor-locked analysis chat matching the routed family
-                route_provider = str(route.get("provider") or "").strip().lower()
-                route_agent = str(route.get("agent") or "").strip().lower()
-                inferred_vendor: str | None = None
-                if route_provider == "gemini-neon" or route_agent == "antigravity":
-                    inferred_vendor = "agy"
-                elif route_provider == "gpt-sol" or route_agent == "codex":
-                    inferred_vendor = "codex"
-                if inferred_vendor:
+                if auto_inferred_vendor:
                     v_sid, v_bot_id = resolve_existing_vendor_analysis_chat(
-                        args.bot, inferred_vendor, config
+                        args.bot, auto_inferred_vendor, config
                     )
                     if v_sid:
                         existing_session = v_sid
                         resolved_bot_id = v_bot_id
-                        auto_matched_vendor = inferred_vendor
+                        auto_matched_vendor = auto_inferred_vendor
                 if not existing_session:
                     existing_session, resolved_bot_id = resolve_existing_analysis_chat(
                         args.bot, config, args.config
@@ -1409,8 +1455,13 @@ def main() -> int:
                     args.bot, config, args.config
                 )
 
-    effective_vendor = vendor if use_vendor_registry else (task_kind_selected_vendor or auto_matched_vendor)
-    report_vendor_registry = bool(use_vendor_registry or auto_matched_vendor)
+    new_auto_vendor: str | None = (
+        auto_inferred_vendor
+        if (not use_vendor_registry and not force_claude and not existing_session and not task_kind_selected_vendor and auto_inferred_vendor in VENDOR_BASE_TITLES)
+        else None
+    )
+    effective_vendor = vendor if use_vendor_registry else (task_kind_selected_vendor or auto_matched_vendor or new_auto_vendor)
+    report_vendor_registry = bool(use_vendor_registry or auto_matched_vendor or new_auto_vendor)
     upgrade_hint = compute_upgrade_hint(
         snapshot,
         config,
@@ -1553,7 +1604,7 @@ def main() -> int:
         )
         if same_base_effort_diff and tier_norm in ("sprint", "abundant", "normal", "conserve"):
             session_state = get_session_state(existing_session)
-            if session_state and session_state != "working":
+            if session_state and session_state.strip().lower() in SAFE_IDLE_STATES:
                 upd = smooth_update_session_effort(existing_session, effort, cli_info=cli_info)
                 if upd.get("ok"):
                     effort_auto_adjusted = True
@@ -1675,8 +1726,8 @@ def main() -> int:
                 "worktree": real_worktree,
                 "updated_at": utc_now_iso(),
             }
-            if use_vendor_registry or task_kind_selected_vendor in ("agy", "codex"):
-                reg_vendor = vendor if use_vendor_registry else str(task_kind_selected_vendor)
+            if use_vendor_registry or task_kind_selected_vendor in ("agy", "codex") or new_auto_vendor in ("agy", "codex"):
+                reg_vendor = vendor if use_vendor_registry else str(task_kind_selected_vendor or new_auto_vendor)
                 record["vendor"] = reg_vendor
                 update_vendor_analysis_chat_record(
                     args.bot,

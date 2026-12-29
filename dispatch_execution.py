@@ -28,6 +28,8 @@ from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 
 OWNER_APPROVED_CHOICES = frozenset({"self-neon", "self-sol"})
+PROTECTED_MODEL_TOKENS = ("astra", "carbon", "opus", "fable", "gemini-4-neon", "gpt-6-2-sol", "gpt-6.2-sol", "gpt-5.4-pro")
+CRITICAL_TASK_KINDS = frozenset({"backend", "fix", "ops", "review"})
 MAIN_POOLS = ("helium", "terra", "dsh")
 PAID_MAIN_CHOICES = frozenset(MAIN_POOLS)
 COMPLEXITY_LEVELS = ("low", "medium", "high")
@@ -66,7 +68,7 @@ DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
 
 DEFAULT_FREECODE_CONFIG: dict[str, Any] = {
     "enabled": False,
-    "plugin_dir": os.environ.get("FREECODE_PLUGIN_DIR", ""),
+    "plugin_dir": "",
     "relay_config_path": r"%USERPROFILE%\.freecode\native\desktop\config\opencode\opencode.json",
     "process_name": "freecode.exe",
     "relay_probe_timeout_seconds": 1.5,
@@ -1042,6 +1044,7 @@ def resolve_auto_choice(
     config: dict[str, Any] | None = None,
     freecode_status: dict[str, Any] | None = None,
     concurrency: dict[str, int] | None = None,
+    critical_chain: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """``--choice auto``：按 task-kind 与实时额度智能分流（Helium / Terra / DeepSeek / free）。"""
     level = str(complexity or "medium").strip().lower()
@@ -1119,8 +1122,13 @@ def resolve_auto_choice(
         "hint": None,
     }
 
-    # P1: --complexity low 必须优先于 --task-kind，简单任务一律走 free 免费池
-    if level == "low":
+    # P1: --complexity low 走 free 免费池；但 --critical-chain 或禁用 free 池时严禁落入 free
+    exec_choices_cfg = ((config or {}).get("diy") or {}).get("layers", {}).get("execution", {}).get("choices", {})
+    free_cfg = exec_choices_cfg.get("free") if isinstance(exec_choices_cfg.get("free"), dict) else {}
+    free_enabled = free_cfg.get("enabled", True) is not False
+    is_critical = bool(critical_chain) or (kind in CRITICAL_TASK_KINDS)
+
+    if level == "low" and not is_critical and free_enabled:
         info["choice"] = "free"
         info["reason"] = "complexity_low_free"
         return "free", info
@@ -1151,17 +1159,25 @@ def resolve_auto_choice(
             info["choice"] = "terra"
             info["reason"] = f"freecode_wb2api_unavailable_fallback_terra:{fc_reason}"
             return "terra", info
-        info["choice"] = "free"
-        info["reason"] = f"all_primary_unavailable_fallback_free:{fc_reason}"
-        return "free", info
+        if not is_critical and level == "low" and free_enabled:
+            info["choice"] = "free"
+            info["reason"] = f"all_primary_unavailable_fallback_free:{fc_reason}"
+            return "free", info
+        info["choice"] = None
+        info["action"] = "pause_and_ask_owner"
+        info["reason"] = f"all_primary_unavailable_pause_and_ask_owner:{fc_reason}"
+        return "pause_and_ask_owner", info
 
     pools = {}
-    if helium_auto_ok:
+    helium_cfg = exec_choices_cfg.get("helium") if isinstance(exec_choices_cfg.get("helium"), dict) else {}
+    terra_cfg = exec_choices_cfg.get("terra") if isinstance(exec_choices_cfg.get("terra"), dict) else {}
+    dsh_cfg = exec_choices_cfg.get("dsh") if isinstance(exec_choices_cfg.get("dsh"), dict) else {}
+    if helium_auto_ok and helium_cfg.get("enabled", True) is not False:
         pools["helium"] = (neon_weekly, neon_5h)
-    if terra_auto_ok:
+    if terra_auto_ok and terra_cfg.get("enabled", True) is not False:
         pools["terra"] = (terra_state["gpt_weekly"], terra_state["gpt_5h"])
-    # Native Flash is available without the optional wb2api quota adapter.
-    if wb2api_status in (None, "disabled", "ok") and (wb2api_pct is None or wb2api_pct >= wb2api_min_pct):
+    # Native Flash is available without the optional wb2api quota adapter (unless disabled in config).
+    if dsh_cfg.get("enabled", True) is not False and wb2api_status in (None, "disabled", "ok") and (wb2api_pct is None or wb2api_pct >= wb2api_min_pct):
         pools["dsh"] = (wb2api_pct,)
 
     sprint_provider = decision.get("sprint_provider") or dynamic_budget.get("sprint_provider")
@@ -1171,15 +1187,33 @@ def resolve_auto_choice(
     if sprint_active and not simultaneous:
         sprint_pool = {"gemini-neon": "helium", "gpt-sol": "terra"}.get(sprint_provider)
 
-    choice, scores = "free", {}
-    if pools:
-        choice, scores = _score_execution_pools(
-            pools, concurrency=concurrency, soft_limits=policy_cfg.get("concurrency_soft_limits"),
-            sprint_pool=sprint_pool, preferred_pool=TASK_KIND_PREFERENCES.get(kind),
+    if not pools:
+        if not is_critical and level == "low" and free_enabled:
+            info.update(
+                choice="free",
+                reason="all_primary_unavailable_fallback_free",
+                concurrency=concurrency,
+                sprint_pool=sprint_pool,
+                pool_scores={},
+            )
+            return "free", info
+        info.update(
+            choice=None,
+            action="pause_and_ask_owner",
+            reason="all_primary_unavailable_pause_and_ask_owner",
+            concurrency=concurrency,
+            sprint_pool=sprint_pool,
+            pool_scores={},
         )
+        return "pause_and_ask_owner", info
+
+    choice, scores = _score_execution_pools(
+        pools, concurrency=concurrency, soft_limits=policy_cfg.get("concurrency_soft_limits"),
+        sprint_pool=sprint_pool, preferred_pool=TASK_KIND_PREFERENCES.get(kind),
+    )
     info.update(
         choice=choice,
-        reason="worker_pool_score" if pools else "all_primary_unavailable_fallback_free",
+        reason="worker_pool_score",
         concurrency=concurrency,
         sprint_pool=sprint_pool,
         pool_scores=scores,
@@ -1374,6 +1408,13 @@ def main() -> int:
         default="auto",
         help="Optional scoring preference: frontend/ui/docs for Helium, backend/fix/ops/review for Terra, bulk for DeepSeek.",
     )
+    parser.add_argument(
+        "--critical-chain",
+        "--critical",
+        dest="critical_chain",
+        action="store_true",
+        help="Mark task as a critical business chain; forbids falling back to `free` when main pools are unavailable.",
+    )
     parser.add_argument("--owner-approved", action="store_true", help="Required for self-neon / self-sol.")
     parser.add_argument(
         "--strict-choice",
@@ -1499,7 +1540,27 @@ def main() -> int:
             config=config,
             freecode_status=fc_status_override,
             concurrency=concurrency,
+            critical_chain=args.critical_chain,
         )
+        if choice == "pause_and_ask_owner":
+            print(
+                json.dumps(
+                    {
+                        "launched": False,
+                        "action": "pause_and_ask_owner",
+                        "status": "owner_decision_required",
+                        "complexity": args.complexity,
+                        "task_kind": args.task_kind,
+                        "critical_chain": bool(args.critical_chain),
+                        "auto_resolution": auto_info,
+                        "auto_routing": auto_info,
+                        "message": "三主力池（Helium / Terra / DeepSeek）当前均不可用，且本任务禁止静默兜底 free；请暂停并由第一层汇总建 Needs you 请主人拍板。",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 2
     elif choice == "freecode":
         fc_status = fc_status_override if fc_status_override is not None else probe_freecode_status(config)
         fc_model, fc_reason, fc_details = select_freecode_model(
@@ -1583,6 +1644,31 @@ def main() -> int:
         config_effort=selected.get("effort"),
         fallback_effort=defaults[2],
     )
+
+    # P0-5: CLI --model 覆盖后必须对最终生效的 (agent, model, effort) 重新校验受保护模型授权与双窗门控
+    model_lower = str(model or "").strip().lower()
+    if any(tok in model_lower for tok in PROTECTED_MODEL_TOKENS):
+        if not args.owner_approved:
+            raise SystemExit(
+                f"执行选项被拦截: 目标模型 `{model}` 属于受保护高阶模型（Astra/Carbon/Opus/Fable/Neon/Sol），"
+                "必须由主人明确授权并传 --owner-approved（禁止通过 --model 覆盖绕过审批）"
+            )
+        if snapshot is None:
+            snapshot = load_quota_snapshot_cached(args.config, config)
+        if "neon" in model_lower or "carbon" in model_lower:
+            override_ok, override_reason = execution_choice_allowed(
+                "self-neon", snapshot, owner_approved=True, config=config
+            )
+            if not override_ok:
+                raise SystemExit(f"执行选项不可用（最终模型校验）: {override_reason}")
+        elif "sol" in model_lower or "astra" in model_lower:
+            override_ok, override_reason = execution_choice_allowed(
+                "self-sol", snapshot, owner_approved=True, config=config
+            )
+            if not override_ok:
+                raise SystemExit(f"执行选项不可用（最终模型校验）: {override_reason}")
+    if choice == "free" and args.critical_chain:
+        raise SystemExit("执行选项被拦截: --critical-chain 重要业务链禁止使用 `free` 免费池")
     title = args.title or args.task.splitlines()[0][:100]
     spec = build_worker_spec(title, args.task, args.handoff, choice, args.owner_verbatim)
 

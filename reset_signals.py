@@ -200,6 +200,24 @@ def classify_reset_signal(signal: dict[str, Any], *, now: str | None = None) -> 
     if kind == "direct_reset" and certainty == "completed":
         return result("refresh_now", "direct_reset_completed_refresh_now", clears_sprints=True)
 
+    # 老大拍板升格冲刺（Item 727）：已确认直接重置经主人批准后，不再受 estimated/none 精度回退影响
+    if (
+        (signal.get("owner_approved_sprint") is True or bool(signal.get("owner_approved_at")))
+        and kind == "direct_reset"
+        and certainty != "completed"
+        and str(signal.get("status") or "active") not in ("closed", "ignored", "expired")
+    ):
+        reset_epoch = _iso_to_epoch(reset_at) if reset_at else None
+        if reset_epoch is not None and reset_epoch <= now_epoch:
+            return result("refresh_now", "owner_approved_reset_time_reached_refresh_now")
+        return result(
+            "sprint",
+            "owner_approved_direct_reset_sprint",
+            effective_reset_at=reset_at,
+            sprint_provider=provider,
+            needs_owner_push=False,
+        )
+
     # 规则 3 / 4：已确认预告的直接重置
     if kind == "direct_reset" and certainty == "confirmed_scheduled":
         if precision == "exact":
@@ -415,22 +433,27 @@ def approve_sprint(
             "reason": f"cannot_approve_action:{rec.get('action')}",
         }
     provider = rec.get("provider")
-    parsed_reset = _parse_time_arg(reset_at) if reset_at else rec.get("reset_at")
+    parsed_reset = _parse_time_arg(reset_at) if reset_at else _norm_iso(rec.get("reset_at"))
+    if not parsed_reset:
+        # 未传精确 reset_at 且原信号无时间时，赋予默认 24h 安全冲刺窗口，确保下游 _sprint_signals 可激活且会自动过期
+        base_epoch = _iso_to_epoch(now_iso) or datetime.now(timezone.utc).timestamp()
+        parsed_reset = datetime.fromtimestamp(base_epoch + 24 * 3600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     rec["action"] = "sprint"
     rec["status"] = "active"
     rec["reason"] = "owner_approved_direct_reset_sprint"
     rec["needs_owner_push"] = False
     rec["notify_acked"] = True
     rec["notify_acked_at"] = rec.get("notify_acked_at") or now_iso
+    rec["owner_approved_sprint"] = True
     rec["owner_approved_at"] = now_iso
-    if parsed_reset:
-        rec["reset_at"] = parsed_reset
+    rec["reset_at"] = parsed_reset
     rec["updated_at"] = now_iso
     cls = dict(rec.get("classification") or {})
     cls["action"] = "sprint"
     cls["reason"] = "owner_approved_direct_reset_sprint"
     cls["sprint_provider"] = provider
     cls["effective_reset_at"] = parsed_reset
+    cls["reset_at"] = parsed_reset
     cls["needs_owner_push"] = False
     rec["classification"] = cls
     store["updated_at"] = now_iso
@@ -440,6 +463,7 @@ def approve_sprint(
         "provider": provider,
         "action": "sprint",
         "status": "active",
+        "owner_approved_sprint": True,
         "sprint_provider": provider,
         "effective_reset_at": parsed_reset,
         "owner_approved_at": now_iso,

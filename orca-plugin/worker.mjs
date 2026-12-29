@@ -23,7 +23,6 @@ function resolveOrcaBinDir() {
   const candidates = [
     join(dirname(process.execPath), 'resources', 'bin'),
     join(dirname(process.execPath), '..', 'bin'),
-    'D:\\Agent-Trials\\Orca\\resources\\bin',
     process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Orca', 'resources', 'bin') : ''
   ].filter(Boolean)
   for (const dir of candidates) {
@@ -253,11 +252,18 @@ export function summarizeStatusBar(state) {
     qf.gpt_pro_weekly_min_remaining_percent ?? rp.sol_weekly_min_remaining_percent ?? state?.quota?.threshold_percent ?? 10
   )
 
-  const allProSol = entries.filter(
-    (e) => e && e.provider === 'gpt-sol' && String(e.plan || '').toLowerCase() === 'pro' && e.status === 'ok'
-  )
-  const activeProSol = allProSol.filter((e) => e.active !== false)
-  const solEntries = activeProSol.length > 0 ? activeProSol : allProSol
+  const rawAllowedPlans = Array.isArray(rp.sol_allowed_plans)
+    ? rp.sol_allowed_plans.map((p) => String(p || '').trim().toLowerCase()).filter(Boolean)
+    : ['pro', 'plus']
+  const plusDisabled = rp.plus_disabled === true
+  const allowedPlans = new Set(rawAllowedPlans.filter((p) => !(plusDisabled && p === 'plus')))
+  const allAllowedSol = entries.filter((e) => {
+    if (!e || e.provider !== 'gpt-sol' || e.status !== 'ok') return false
+    const plan = String(e.plan || '').trim().toLowerCase()
+    return allowedPlans.size === 0 || (plan && allowedPlans.has(plan))
+  })
+  const activeProSol = allAllowedSol.filter((e) => e.active !== false)
+  const solEntries = activeProSol.length > 0 ? activeProSol : allAllowedSol
   const solWeekly = solEntries.find((e) => e.window === 'weekly') || solEntries[0] || null
   const sol5h = solEntries.find((e) => e.window === '5h') || null
 
@@ -297,8 +303,11 @@ export function summarizeStatusBar(state) {
   }
 
   const wRem = Math.round(Number(solWeekly.remaining_percent))
-  const h5Part = sol5h && sol5h.remaining_percent != null ? ` · 5h ${Math.round(Number(sol5h.remaining_percent))}%` : ''
-  const unavailable = wRem < gptThreshold
+  const effectiveFloor = Number(solRow.dynamic_floor ?? gptThreshold)
+  const h5HardFloor = Number(rp.short_window_min_remaining_percent ?? 2)
+  const h5Rem = sol5h && sol5h.remaining_percent != null ? Number(sol5h.remaining_percent) : null
+  const h5Part = h5Rem != null ? ` · 5h ${Math.round(h5Rem)}%` : ''
+  const unavailable = wRem < effectiveFloor || (h5Rem != null && h5Rem <= h5HardFloor)
   const baseText = unavailable ? `GPT 周${wRem}% · 不可用` : `GPT 周${wRem}%${h5Part}`
   const text = sprintActive ? `冲刺${sprintProvider} · ${baseText}` : baseText
   const tone = unavailable ? 'danger' : (sprintActive ? 'warning' : wRem < 30 ? 'warning' : 'success')
@@ -307,7 +316,7 @@ export function summarizeStatusBar(state) {
   const gemStr = gemWeekly && gemWeekly.remaining_percent != null ? ` | Gemini 周${Math.round(Number(gemWeekly.remaining_percent))}%` : ''
   const timeStr = genTime ? ` | 更新 ${genTime}` : ''
   const sprintStr = sprintActive ? ` | ⚡冲刺 ${sprintProvider}${db?.sprint_reset_at ? ` 重置 ${formatShortTime(db.sprint_reset_at)}` : ''}` : ''
-  const tooltip = `Magpie GPT 周余量 ${wRem}%${h5Part}${resetStr ? `（重置 ${resetStr}）` : ''}${unavailable ? ` < 阈值 ${gptThreshold}%` : ''}${budgetPart}${sprintStr}${gemStr}${timeStr} · 点击打开面板`
+  const tooltip = `GPT 周余量 ${wRem}%${h5Part}${resetStr ? `（重置 ${resetStr}）` : ''}${unavailable ? ` < 动态底线 ${effectiveFloor}%` : ''}${budgetPart}${sprintStr}${gemStr}${timeStr} · 点击打开面板`
 
   return { text: text.slice(0, 64), tone, tooltip: tooltip.slice(0, 256) }
 }
