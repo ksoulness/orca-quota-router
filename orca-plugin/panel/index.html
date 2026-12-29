@@ -257,7 +257,7 @@
       .node.primary { border-color: rgba(62, 207, 142, 0.5); box-shadow: inset 0 0 0 1px rgba(62, 207, 142, 0.12); }
       .node.sprint { border-color: rgba(240, 180, 90, 0.55); box-shadow: inset 0 0 0 1px rgba(240, 180, 90, 0.12); }
       .node.down { opacity: 0.55; }
-      .node.ghost { margin-top: 6px; padding: 4px 8px; background: transparent; border-style: dashed; }
+      .node.free { border-color: rgba(92, 200, 224, 0.4); background: linear-gradient(180deg, rgba(92, 200, 224, 0.06), var(--surface-2) 75%); }
       .node-name {
         display: flex;
         align-items: center;
@@ -283,7 +283,6 @@
       .node-dot.warn { background: var(--amber); }
       .node-dot.down { background: var(--red); }
       .node-dot.idle { background: var(--faint); }
-      .ghost-row { display: flex; align-items: center; gap: 6px; color: var(--muted); font: 10px/1.35 var(--mono); }
       .link { display: flex; justify-content: center; height: 16px; }
       .link::before {
         content: "";
@@ -304,6 +303,7 @@
       }
       .exempt-label { margin-right: 2px; color: var(--muted); font: 600 9.5px/1.2 var(--mono); letter-spacing: 0.06em; }
       .exempt-row .muted { font: 10px/1.3 var(--mono); }
+      .arch-hint { margin-top: 7px; color: var(--faint); font: 9.5px/1.4 var(--mono); overflow-wrap: anywhere; }
 
       /* ---------- Health ---------- */
       .health {
@@ -438,6 +438,16 @@
         return { antigravity: 'AGY', agy: 'AGY', codex: 'Codex', dsh: 'DSH', claude: 'Claude' }[key] || (a || '—')
       }
 
+      function baseLabel(a) {
+        const key = String(a || '').trim().toLowerCase()
+        return { antigravity: 'AGY', agy: 'AGY', codex: 'Codex', dsh: 'DSH', claude: 'Claude Code' }[key] || (a || '—')
+      }
+
+      function isAgyAgent(a) {
+        const key = String(a || '').trim().toLowerCase()
+        return key === 'antigravity' || key === 'agy'
+      }
+
       // 额度来源：Magpie 网关池 / Orca 绑定账号（orca account list）/ AGY（agy usage）
       function sourceKind(src) {
         const s = String(src || '').toLowerCase()
@@ -527,6 +537,10 @@
           : gptThreshold
         const shortMin = Number(rp.short_window_min_remaining_percent ?? 2)
         const gptSource = resolveGptSource(cfg, allEntries)
+        // 新用户自适应：未配置 GPT/Codex 底座时不放空白占位卡（配置尚未读到时仍保底显示）
+        const gptConfigured = Object.keys(cfg).length === 0
+          || Boolean(cfg.sol)
+          || Boolean(cfg?.diy?.layers?.analysis?.choices?.sol)
         const allowedPlans = solAllowedPlans(cfg)
         const cards = []
         const hidden5h = []
@@ -649,6 +663,7 @@
 
         // 兜底：本轮没有任何 GPT 周条目时常驻一张「GPT · 周」，有上次读数就给上次值
         if (!gpt.some((e) => e.window === 'weekly')) {
+          if (gptConfigured) {
           const srcName = gptSource === 'magpie' ? 'magpie.quota' : 'orca.codex.quota'
           const srcRow = (Array.isArray(quota?.sources) ? quota.sources : []).find((s) => s && s.name === srcName) || null
           const failed = Boolean(srcRow && srcRow.ok === false)
@@ -673,6 +688,7 @@
             unavailable: true,
             meta
           })
+          }
         }
 
         // wb2api 积分（DeepSeek 主力池）：仅配置启用时显示
@@ -853,28 +869,32 @@
         const gptEntry = entries.find((e) => e.provider === 'gpt-sol' && e.active) || entries.find((e) => e.provider === 'gpt-sol')
         const gptTier = detectPlanTier('gpt-sol', gptEntry, cfg)
         const withUpgrade = (base, upgrade, tier) => (tier === 'standard' ? base : `${base} / ${prettyModel(upgrade)}`)
-        const l2 = [
-          {
+        const l2Defs = []
+        if (analysis.neon) {
+          l2Defs.push({
             key: 'agy',
             title: '💎agy主控',
             provider: 'gemini-neon',
-            base: 'AGY',
-            models: withUpgrade(prettyModel(analysis.neon?.model || 'gemini-4-neon'), prem.gemini_upgrade_model || 'carbon', geminiTier),
-            effort: analysis.neon?.effort || '',
+            base: agentLabel(analysis.neon.agent),
+            models: withUpgrade(prettyModel(analysis.neon.model), prem.gemini_upgrade_model || 'carbon', geminiTier),
+            effort: analysis.neon.effort || '',
             bots: agyBots,
             tier: geminiTier
-          },
-          {
+          })
+        }
+        if (analysis.sol) {
+          l2Defs.push({
             key: 'codex',
             title: '🧭gpt主控',
             provider: 'gpt-sol',
-            base: `Codex · ${sourceLabel(gptSource)}`,
-            models: withUpgrade(prettyModel(analysis.sol?.model || 'gpt-6-2-sol'), prem.gpt_direct_reset_upgrade_model || 'astra', gptTier),
-            effort: analysis.sol?.effort || '',
+            base: `${agentLabel(analysis.sol.agent)} · ${sourceLabel(gptSource)}`,
+            models: withUpgrade(prettyModel(analysis.sol.model), prem.gpt_direct_reset_upgrade_model || 'astra', gptTier),
+            effort: analysis.sol.effort || '',
             bots: codexBots,
             tier: gptTier
-          }
-        ].map((n) => ({
+          })
+        }
+        const l2 = l2Defs.map((n) => ({
           ...n,
           primary: dec.status === 'ok' && dec.provider === n.provider,
           sprint: Boolean((db.sprint_active && db.sprint_provider === n.provider) || db[n.provider]?.budget_tier === 'sprint'),
@@ -922,15 +942,47 @@
         if (choices.dsh) {
           pools.push({ key: 'dsh', name: 'DeepSeek', sub: wbPct !== null ? `wb2api ${wbPct.toFixed(0)}%` : agentLabel(choices.dsh.agent), state: dshState, preferred: false })
         }
-        const free = choices.free ? { key: 'free', name: 'free', sub: '简单活 / 兜底' } : null
+        const free = choices.free
+          ? { key: 'free', name: 'Free', sub: '简单任务 / 兜底', state: 'ok', effort: choices.free.effort || 'low', preferred: false }
+          : null
         const notes = [`策略 ${strategyLabel}`, `≤${Math.max(pools.length, 1)} 轨并行`]
         if (er.redirect_dsh_to_helium === true) notes.push('拦截 dsh→Helium')
 
         const exempt = Array.isArray(cfg.three_layer_exempt_bots) ? cfg.three_layer_exempt_bots : []
+
+        // L2 手动专属：按本机实际启用底座动态拼装（Claude Code 底座 / AGY 底座 Opus），未启用则隐藏
+        const manual = []
+        const cl = analysis.claude
+        if (cl && cl.enabled === true) {
+          const models = Array.isArray(cl.display_models) && cl.display_models.length > 0
+            ? cl.display_models.map((m) => String(m))
+            : [prettyModel(cl.model)]
+          manual.push({ base: `${baseLabel(cl.agent)} 底座`, models })
+        }
+        const agyInUse = [l1.agent, analysis.neon?.agent, ...Object.values(choices).map((c) => c?.agent)].some(isAgyAgent)
+        if (agyInUse) {
+          const reviewers = Object.values(layers.reviews || {}).flatMap((r) => (Array.isArray(r?.reviewers) ? r.reviewers : []))
+          const pool = [
+            ...Object.values(analysis),
+            ...Object.values(choices),
+            ...Object.values(layers.special_workers?.choices || {}),
+            ...reviewers
+          ]
+          const agyOpus = Array.from(new Set(
+            pool
+              .filter((x) => x && isAgyAgent(x.agent) && /^claude-/i.test(String(x.model || '')))
+              .map((x) => prettyModel(x.model))
+          ))
+          if (agyOpus.length > 0) manual.push({ base: `${baseLabel('antigravity')} 底座`, models: agyOpus })
+        }
+        const manualLine = manual.length > 0
+          ? `+ 手动专属：${manual.map((m) => `${m.base} (${m.models.join(' / ')})`).join(' · ')}`
+          : ''
         return {
           l1,
           l2,
-          claude,
+          manual,
+          manualLine,
           l3: { strategy, strategyLabel, pools, free, note: notes.join(' · ') },
           managedBots: Math.max(agyBots, codexBots),
           exempt
@@ -1032,7 +1084,7 @@
       }
 
       function nodeHtml(n, extraChips = []) {
-        const cls = ['node', n.primary ? 'primary' : '', n.sprint ? 'sprint' : '', n.state === 'down' ? 'down' : '']
+        const cls = ['node', n.extraCls || '', n.primary ? 'primary' : '', n.sprint ? 'sprint' : '', n.state === 'down' ? 'down' : '']
           .filter(Boolean)
           .join(' ')
         const chips = [
@@ -1060,10 +1112,9 @@
           { ...n, sub: n.base, sub2: `${n.models}${n.effort ? ` · ${n.effort}` : ''}`, subTitle: `${n.base} · ${n.models}${n.effort ? ` · ${n.effort}` : ''}` },
           [{ text: `${n.bots} Bot`, cls: '' }]
         )).join('')
-        const l3Nodes = a.l3.pools.map((p) => nodeHtml(p)).join('')
-        const freeRow = a.l3.free
-          ? `<div class="node ghost"><div class="ghost-row"><span class="node-dot idle"></span><span>${escText(a.l3.free.name)} · ${escText(a.l3.free.sub)}</span></div></div>`
-          : ''
+        const l3Cards = a.l3.pools.map((p) => nodeHtml(p))
+        if (a.l3.free) l3Cards.push(nodeHtml({ ...a.l3.free, extraCls: 'free' }, [{ text: a.l3.free.effort, cls: 'cyan' }]))
+        const l3Grid = l3Cards.length === 3 ? 'n3' : 'n2'
         $('archMap').innerHTML = `
           <div class="layer">
             <div class="layer-tag"><b>L1 Leader</b><span class="muted">切模型 / 换卷唯一控制权</span></div>
@@ -1072,20 +1123,20 @@
           <div class="link" aria-hidden="true"></div>
           <div class="layer">
             <div class="layer-tag"><b>L2 Analyze</b><span class="muted">双底座 · 只分析不干活</span></div>
-            <div class="nodes n2">${l2Nodes}</div>
-            <div class="layer-note">${a.claude ? `+ Claude ${escText(a.claude.label)}` : ''}</div>
+            <div class="nodes ${a.l2.length === 2 ? 'n2' : ''}">${l2Nodes || '<div class="empty">未配置第二层</div>'}</div>
+            <div class="layer-note">${escText(a.manualLine)}</div>
           </div>
           <div class="link" aria-hidden="true"></div>
           <div class="layer">
-            <div class="layer-tag"><b>L3 Worker</b><span class="muted">三主力并行池</span></div>
-            <div class="nodes n3">${l3Nodes || '<div class="empty">未配置第三层</div>'}</div>
-            ${freeRow}
+            <div class="layer-tag"><b>L3 Worker</b><span class="muted">三主力 + Free 简单任务</span></div>
+            <div class="nodes ${l3Grid}">${l3Cards.join('') || '<div class="empty">未配置第三层</div>'}</div>
             <div class="layer-note">${escText(a.l3.note)}</div>
           </div>
           <div id="archExempt" class="exempt-row">
             <span class="exempt-label">三层豁免 Bot</span>
             ${a.exempt.length ? a.exempt.map((b) => chipHtml({ text: b, cls: 'cyan' })).join('') : '<span class="muted">无</span>'}
           </div>
+          <div class="arch-hint">新增/调整底座与模型：直接告诉 Router（或运行 configure_router.py onboarding-plan）</div>
         `
         $('archMeta').textContent = `${a.managedBots} Bot 纳管`
       }

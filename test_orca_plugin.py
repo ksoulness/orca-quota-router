@@ -240,7 +240,7 @@ class OrcaPluginTests(unittest.TestCase):
 
     def test_v4_architecture_map_and_health_rows(self):
         html = PANEL_HTML.read_text(encoding="utf-8")
-        for token in ("L1 Leader", "L2 Analyze", "L3 Worker", "💎agy主控", "🧭gpt主控", "三主力并行池",
+        for token in ("L1 Leader", "L2 Analyze", "L3 Worker", "💎agy主控", "🧭gpt主控", "三主力 + Free 简单任务",
                       'id="archExempt"', "三层豁免 Bot", "a.exempt.map("):
             self.assertIn(token, html, f"missing architecture token: {token}")
         entries = [
@@ -274,7 +274,10 @@ class OrcaPluginTests(unittest.TestCase):
         self.assertEqual(agy["models"], "Neon / Carbon")
         self.assertEqual(codex["models"], "Sol 6.2 / Astra")
         self.assertEqual([p["name"] for p in a["l3"]["pools"]], ["Helium", "Terra", "DeepSeek"])
-        self.assertEqual(a["l3"]["free"]["name"], "free")
+        free = a["l3"]["free"]
+        self.assertEqual((free["name"], free["sub"], free["state"], free["effort"]), ("Free", "简单任务 / 兜底", "ok", "low"))
+        self.assertNotIn("node ghost", html, "Free must render as a visible active L3 card, not a dim ghost row")
+        self.assertIn("extraCls: 'free'", html)
         self.assertIn("auto · 智能分流", a["l3"]["note"])
         self.assertEqual(a["exempt"], ["Router", "Hub"])
         row1 = [c["text"] for c in data["h"]["row1"]]
@@ -284,6 +287,69 @@ class OrcaPluginTests(unittest.TestCase):
         self.assertEqual(row2, ["13 Bot", "GPT 11", "Gemini 24", "Flash 2", "Free 2"])
         self.assertEqual(data["head"]["title"], "当前在用: GPT (周 98%)")
         self.assertTrue(any(x["cls"] == "sprint" for x in data["alerts"]), "active sprint shows the amber strip")
+
+    def test_l2_manual_bases_and_adaptive_partial_install(self):
+        html = PANEL_HTML.read_text(encoding="utf-8")
+        self.assertIn("新增/调整底座与模型：直接告诉 Router", html)
+        self.assertIn("configure_router.py onboarding-plan", html)
+        self.assertNotIn("Opus 5.5'", html, "AGY Opus must come from config, never hardcoded")
+        self.assertNotIn("'Fable'", html, "Claude Code models must come from config, never hardcoded")
+
+        full = json.loads(json.dumps(BASE_CONFIG))
+        full["diy"]["layers"]["analysis"]["choices"]["claude"] = {
+            "agent": "claude", "model": "claude-opus-5-6", "enabled": True, "display_models": ["Opus 5.6", "Fable"],
+        }
+        full["diy"]["layers"]["reviews"] = {"trilateral": {"reviewers": [
+            {"name": "Opus", "agent": "antigravity", "model": "claude-opus-5-5"},
+            {"name": "Astra", "agent": "codex", "model": "nas/group/gpt-6-3-astra"},
+        ]}}
+        no_claude = json.loads(json.dumps(full))
+        no_claude["diy"]["layers"]["analysis"]["choices"]["claude"]["enabled"] = False
+        plain_claude = json.loads(json.dumps(full))
+        del plain_claude["diy"]["layers"]["analysis"]["choices"]["claude"]["display_models"]
+
+        codex_only = json.loads(json.dumps(full))
+        layers = codex_only["diy"]["layers"]
+        layers["router"] = {"default_choice": "sol", "agent": "codex", "model": "nas/group/gpt-6-2-sol", "choices": {}}
+        layers["analysis"]["choices"] = {"sol": {"agent": "codex", "model": "nas/group/gpt-6-2-sol"}}
+        layers["execution"]["choices"] = {
+            "terra": {"agent": "codex", "model": "nas/group/gpt-6-1-terra"},
+            "free": {"agent": "dsh", "model": "nas/group/free", "effort": "low"},
+        }
+
+        gemini_only = json.loads(json.dumps(BASE_CONFIG))
+        del gemini_only["sol"]
+        del gemini_only["diy"]["layers"]["analysis"]["choices"]["sol"]
+        del gemini_only["diy"]["layers"]["execution"]["choices"]["terra"]
+
+        entries = [_entry("gemini-neon", "weekly", 92, tier="20x", source="agy usage --json")]
+        body = (
+            "const arch = (c) => qr.buildArchitecture({ config: c, quota: null });\n"
+            "console.log(JSON.stringify({\n"
+            f"  full: arch({json.dumps(full)}).manualLine,\n"
+            f"  noClaude: arch({json.dumps(no_claude)}).manualLine,\n"
+            f"  plainClaude: arch({json.dumps(plain_claude)}).manualLine,\n"
+            f"  codexOnly: arch({json.dumps(codex_only)}),\n"
+            f"  geminiOnly: arch({json.dumps(gemini_only)}),\n"
+            f"  geminiOnlyCards: qr.planQuotaCards({json.dumps(_state(entries, gemini_only))}).cards.map((c) => c.key),\n"
+            "}));"
+        )
+        data = _run_panel_logic(body)
+        self.assertEqual(data["full"], "+ 手动专属：Claude Code 底座 (Opus 5.6 / Fable) · AGY 底座 (Opus 5.5)")
+        self.assertEqual(data["noClaude"], "+ 手动专属：AGY 底座 (Opus 5.5)")
+        self.assertEqual(data["plainClaude"], "+ 手动专属：Claude Code 底座 (Opus 5.6) · AGY 底座 (Opus 5.5)")
+
+        codex = data["codexOnly"]
+        self.assertEqual(codex["manualLine"], "", "no AGY / Claude Code base installed -> no manual line")
+        self.assertEqual([n["key"] for n in codex["l2"]], ["codex"])
+        self.assertEqual(codex["l1"]["label"], "Codex · Sol 6.2")
+        self.assertEqual([p["name"] for p in codex["l3"]["pools"]], ["Terra"])
+        self.assertEqual(codex["l3"]["free"]["name"], "Free")
+
+        gem = data["geminiOnly"]
+        self.assertEqual([n["key"] for n in gem["l2"]], ["agy"])
+        self.assertEqual([p["name"] for p in gem["l3"]["pools"]], ["Helium", "DeepSeek"])
+        self.assertNotIn("gpt-sol:fallback", data["geminiOnlyCards"], "no GPT base -> no blank GPT placeholder")
 
     def test_worker_keeps_manual_claude_controls(self):
         worker_js = WORKER_MJS.read_text(encoding="utf-8")
