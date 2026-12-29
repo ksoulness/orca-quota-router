@@ -1054,19 +1054,25 @@ def nudge_bot_rollover(
     *,
     session_id: str | None = None,
     title: str | None = None,
+    vendor: str | None = None,
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Wake a Bot's Layer 1 Home Chat with the exact v3 rollover SOP instruction.
+    """Wake a Bot's Layer 1 Home Chat with the exact v4 rollover SOP instruction.
 
     ``layer`` is one of ``home`` / ``analysis`` / ``branch``. A ``branch`` nudge is emitted for
     an ordinary long branch chat over its hard line (``--session`` identifies which chat).
+    When ``layer == "analysis"`` and ``vendor`` is ``agy``/``codex``, the nudge carries
+    ``--vendor <vendor>`` and pure base title (``💎agy主控`` / ``🧭gpt主控``).
     """
     today = datetime.now().strftime("%Y-%m-%d")
+    norm_vendor = str(vendor or "").strip().lower() if vendor else ""
+    if norm_vendor not in ("agy", "codex"):
+        norm_vendor = ""
     if layer == "home":
         subject = f"上下文水位提醒：{bot_name} 第一层主聊天建议换卷"
         body = (
             f"Router / 控制台监测到你（{bot_name}）的第一层主聊天（Home Chat）上下文已接近或达到换卷线。\n\n"
-            "请按 v3 第一层主聊天换卷 SOP 执行：\n"
+            "请按 v4 第一层主聊天换卷 SOP 执行：\n"
             f"1. 将近期未完事项、待跟踪 Item 与关键结论落盘写入 `memory/handover-{today}.md`（长期稳定事实进 `MEMORY.md`）；\n"
             f"2. **务必把交接文件路径（`memory/handover-{today}.md`）与核心未完事项置顶写入 `MEMORY.md`**，"
             "这样 `orca bot new-chat` 开出新卷后第一轮即可自动看到并读回旧卷上下文；\n"
@@ -1092,15 +1098,37 @@ def nudge_bot_rollover(
             + _NUDGE_CLOSING
         )
     else:
-        subject = f"上下文水位提醒：{bot_name} 第二层固定分析聊建议总结换卷"
+        if norm_vendor:
+            base_name = VENDOR_BASE_TITLES.get(norm_vendor, norm_vendor)
+            subject = f"上下文水位提醒：{bot_name} {base_name}（{norm_vendor}）建议总结换卷"
+            rebuild_cmd = (
+                f"`python {HERE}\\rollover_analysis.py rebuild --bot \"{bot_name}\""
+                f" --vendor {norm_vendor} --summary-file <摘要文件>`"
+            )
+            rebuild_note = (
+                f"4. 该命令会自动新建纯名 `{base_name}`（绝不拼模型后缀）、把旧聊改名为 `归档·分析与规划（MM-DD）`、"
+                f"归档摘要到 `memory/` 并原子更新 `config.json` 中 `analysis_chats_by_vendor.{bot_name}.{norm_vendor}`；"
+                "旧聊改名归档并自动关闭标签页（保留历史记录）。"
+            )
+            target_desc = f"双底座主控 `{base_name}`（底座 `{norm_vendor}`，session `{session_id or ''}`）"
+        else:
+            subject = f"上下文水位提醒：{bot_name} 第二层固定分析聊建议总结换卷"
+            rebuild_cmd = (
+                f"`python {HERE}\\rollover_analysis.py rebuild --bot \"{bot_name}\" --summary-file <摘要文件>`"
+            )
+            rebuild_note = (
+                "4. 该命令会自动新建固定第二层分析聊（若已注册 `analysis_chats_by_vendor` 则保留纯名 `💎agy主控` / `🧭gpt主控`）、"
+                "把旧聊改名为 `归档·分析与规划（MM-DD）`、归档摘要到 `memory/` 并原子更新 `config.json`；"
+                "旧聊改名归档并自动关闭标签页（保留历史记录）。"
+            )
+            target_desc = "固定第二层分析聊"
         body = (
-            f"Router / 控制台监测到你（{bot_name}）的固定第二层分析聊上下文已接近或达到换卷线。\n\n"
-            "请按 v3 第二层分析聊换卷 SOP 由你（第一层主聊天）主导执行：\n"
-            "1. 确认当前固定第二层分析聊不在工作态（`state == done`）；\n"
+            f"Router / 控制台监测到你（{bot_name}）的{target_desc}上下文已接近或达到换卷线。\n\n"
+            "请按 v4 第二层分析聊换卷 SOP 由你（第一层主聊天）主导执行：\n"
+            "1. 确认当前第二层主控不在工作态（`state == done`）；\n"
             "2. 用 `orca agent read`（或发一句收尾总结指令）提炼 <=500 字的核心记忆摘要（架构共识、已定方案、未完事项、待验收工作者）；\n"
-            f"3. 将摘要写入临时文件并执行：\n"
-            f"   `python {HERE}\\rollover_analysis.py rebuild --bot \"{bot_name}\" --summary-file <摘要文件>`\n"
-            "4. 该命令会自动新建 `0.🧭主控：分析与规划，Neon/Sol`、把旧聊改名为 `归档·分析与规划（MM-DD）`、归档摘要到 `memory/` 并原子更新 `config.json`；旧聊改名归档并自动关闭标签页（保留历史记录）。"
+            f"3. 将摘要写入临时文件并执行：\n   {rebuild_cmd}\n"
+            f"{rebuild_note}"
             + _NUDGE_CLOSING
         )
 
@@ -1218,12 +1246,39 @@ def run_auto_rollover(
 
     for row in levels.get("bots", []):
         bot_name = row["bot"]
+        # P0-1: 独立遍历双底座主控（agy / codex），按 session_id 去重，避免 💎agy主控 永不自动换卷
+        by_vendor = row.get("analysis_by_vendor") if isinstance(row.get("analysis_by_vendor"), dict) else {}
+        vendor_analysis_sids: set[str] = set()
+        for v_name in sorted(by_vendor.keys()):
+            v_info = by_vendor.get(v_name) or {}
+            v_sid = str(v_info.get("session_id") or "").strip()
+            if not v_sid:
+                continue
+            vendor_analysis_sids.add(v_sid)
+            if v_info.get("level") != "rollover":
+                continue
+            dedupe_key = f"{bot_name}:analysis:{v_name}:{v_sid}"
+            if _in_cooldown(last_map.get(dedupe_key), cooldown_hours, ref_ts):
+                skipped_cooldown.append({"bot": bot_name, "layer": "analysis", "vendor": v_name, "session_id": v_sid})
+                continue
+            if require_idle and not is_session_idle(v_sid):
+                skipped_busy.append({"bot": bot_name, "layer": "analysis", "vendor": v_name, "session_id": v_sid})
+                continue
+            if dry_run:
+                triggered.append({"bot": bot_name, "layer": "analysis", "vendor": v_name, "session_id": v_sid, "dry_run": True})
+            else:
+                res = nudge_bot_rollover(bot_name, "analysis", session_id=v_sid, vendor=v_name, config=config)
+                last_map[dedupe_key] = utc_now_iso()
+                triggered.append({"bot": bot_name, "layer": "analysis", "vendor": v_name, "session_id": v_sid, "result": res})
+
         for layer, key in (("analysis", "analysis"), ("home", "home")):
             info = row.get(key, {})
             if info.get("level") != "rollover":
                 continue
             sid = info.get("session_id")
             if not sid:
+                continue
+            if layer == "analysis" and str(sid).strip() in vendor_analysis_sids:
                 continue
             dedupe_key = f"{bot_name}:{layer}:{sid}"
             if _in_cooldown(last_map.get(dedupe_key), cooldown_hours, ref_ts):
@@ -1483,7 +1538,7 @@ def rollover_prompt(bot: str, old_session: str | None, summary: str, route: dict
 
 第二层硬规则：
 1. 只做分析、规划、拆方案与验收，绝对不自己动手 work（省贵模型额度）。
-2. 具体执行统一由你拍板调用 `dispatch_execution.py` 派发第三层 `[工作者]` 子聊天（默认 `dsh`，主人明确授权才用 `--choice self-neon|self-sol --owner-approved`）。
+2. 具体执行统一由你拍板调用 `dispatch_execution.py` 派发第三层 `[工作者]` 子聊天（默认 `--choice auto`，三主力 Helium / Terra / DeepSeek，`free` 仅用于 `--complexity low` 与双枯竭兜底；主人明确授权才用 `--choice self-neon|self-sol --owner-approved`）。
 3. 请先简短回复“第二层分析聊天换卷就绪”，并列出你已承接的关键上下文要点（不超过 5 条），等待第一层派发下一步任务。
 """
 
@@ -1508,6 +1563,7 @@ def main() -> int:
     p_nudge = sub.add_parser("nudge", help="Send a handoff waking a Bot's Layer 1 Home Chat to roll over.")
     p_nudge.add_argument("--bot", required=True)
     p_nudge.add_argument("--layer", choices=("home", "analysis", "branch"), required=True)
+    p_nudge.add_argument("--vendor", choices=("agy", "codex"), help="layer=analysis 时可选：指定双底座主控 vendor（agy/codex），使 nudge 正文携带 --vendor")
     p_nudge.add_argument("--session", help="layer=branch 时必填：要提醒换卷的支线聊天 session id")
 
     p_auto = sub.add_parser("auto", help="Run 0-token watermark check and auto-trigger rollover only for idle over-limit chats.")
@@ -1553,7 +1609,7 @@ def main() -> int:
     if args.command == "nudge":
         print(
             json.dumps(
-                nudge_bot_rollover(args.bot, args.layer, session_id=args.session, config=config),
+                nudge_bot_rollover(args.bot, args.layer, session_id=args.session, vendor=args.vendor, config=config),
                 ensure_ascii=False,
                 indent=2,
             )
@@ -1609,8 +1665,18 @@ def main() -> int:
 
     vendor = str(getattr(args, "vendor", "auto") or "auto").strip().lower()
     use_vendor = vendor in ("agy", "codex")
+    vendor_records = _bot_vendor_analysis_records(config, args.bot)
+    if not use_vendor and vendor_records:
+        # P0-1 防悬空指针：Bot 已注册双底座主控且未显式传 --vendor 时，按 legacy session_id 反查对应 vendor
+        old_legacy_sid = str(existing.get("session_id") or "").strip()
+        if old_legacy_sid:
+            for v_key, v_rec in vendor_records.items():
+                if str(v_rec.get("session_id") or "").strip() == old_legacy_sid and v_key in ("agy", "codex"):
+                    vendor = v_key
+                    use_vendor = True
+                    break
     if use_vendor:
-        existing = _bot_vendor_analysis_records(config, args.bot).get(vendor) or {}
+        existing = vendor_records.get(vendor) or {}
 
     snapshot = run_collector(args.config)
     if use_vendor:
@@ -1722,6 +1788,10 @@ def main() -> int:
         if use_vendor:
             new_rec["vendor"] = vendor
             update_vendor_analysis_chat_record(args.bot, vendor, new_rec, args.config)
+            # 若 legacy analysis_chats[bot] 也指向旧会话，同步更新防悬空死指针
+            legacy_rec = analysis_chats.get(args.bot)
+            if isinstance(legacy_rec, dict) and old_session and str(legacy_rec.get("session_id") or "").strip() == str(old_session).strip():
+                update_analysis_chat_record(args.bot, {k: v for k, v in new_rec.items() if k != "vendor"}, args.config)
         else:
             update_analysis_chat_record(args.bot, new_rec, args.config)
         # 新 0.🧭主控 已创建且 config.json 已落盘，再关闭旧聊标签页（完整保留历史记录）。

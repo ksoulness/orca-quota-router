@@ -396,6 +396,56 @@ def ack_notify(store: dict[str, Any], event_id: str, *, now: str | None = None) 
     return {"ok": True, "event_id": event_id, "notify_acked": True, "notify_acked_at": now_iso}
 
 
+def approve_sprint(
+    store: dict[str, Any],
+    event_id: str,
+    *,
+    reset_at: str | None = None,
+    now: str | None = None,
+) -> dict[str, Any]:
+    """将已确认但未给精确时刻的 notify_owner 直接重置信号升格为活跃 sprint（落实 Item 727）。"""
+    now_iso = _norm_iso(now) or utc_now_iso()
+    rec = (store.get("signals") or {}).get(event_id)
+    if not isinstance(rec, dict):
+        return {"ok": False, "event_id": event_id, "reason": "event_not_found"}
+    if rec.get("action") not in ("notify_owner", "sprint"):
+        return {
+            "ok": False,
+            "event_id": event_id,
+            "reason": f"cannot_approve_action:{rec.get('action')}",
+        }
+    provider = rec.get("provider")
+    parsed_reset = _parse_time_arg(reset_at) if reset_at else rec.get("reset_at")
+    rec["action"] = "sprint"
+    rec["status"] = "active"
+    rec["reason"] = "owner_approved_direct_reset_sprint"
+    rec["needs_owner_push"] = False
+    rec["notify_acked"] = True
+    rec["notify_acked_at"] = rec.get("notify_acked_at") or now_iso
+    rec["owner_approved_at"] = now_iso
+    if parsed_reset:
+        rec["reset_at"] = parsed_reset
+    rec["updated_at"] = now_iso
+    cls = dict(rec.get("classification") or {})
+    cls["action"] = "sprint"
+    cls["reason"] = "owner_approved_direct_reset_sprint"
+    cls["sprint_provider"] = provider
+    cls["effective_reset_at"] = parsed_reset
+    cls["needs_owner_push"] = False
+    rec["classification"] = cls
+    store["updated_at"] = now_iso
+    return {
+        "ok": True,
+        "event_id": event_id,
+        "provider": provider,
+        "action": "sprint",
+        "status": "active",
+        "sprint_provider": provider,
+        "effective_reset_at": parsed_reset,
+        "owner_approved_at": now_iso,
+    }
+
+
 def prune_store(
     store: dict[str, Any],
     *,
@@ -998,6 +1048,10 @@ def main(argv: list[str] | None = None) -> int:
     p_ack = sub.add_parser("ack-notify", help="标记某个 notify_owner 信号已推送（防止重复推）")
     p_ack.add_argument("--event-id", required=True)
 
+    p_app = sub.add_parser("approve-sprint", help="老大拍板将活跃 notify_owner 直接重置信号升格为 sprint")
+    p_app.add_argument("--event-id", required=True)
+    p_app.add_argument("--reset-at", default=None, help="可选：补录预计重置时间（ISO 或 YYYY-MM-DD HH:MM 北京时间）")
+
     args = ap.parse_args(argv)
     store = load_store(args.store)
     now = args.now
@@ -1053,6 +1107,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "ack-notify":
         result = ack_notify(store, args.event_id, now=now)
+        save_store(store, args.store)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get("ok") else 1
+
+    if args.command == "approve-sprint":
+        result = approve_sprint(store, args.event_id, reset_at=args.reset_at, now=now)
         save_store(store, args.store)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get("ok") else 1

@@ -1,6 +1,6 @@
 # Orca Quota Router (v3.1)
 
-> **多 Bot 三层额度路由 · 5h/周双窗口门控 + 二维动态底线 · 原地跨 Agent 切换 · 30m 0-Token 自动巡查救援 · Muse 重置信号冲刺 · Orca 实时控制台插件**
+> **多 Bot 三层额度路由 · 5h/周双窗口门控 + 二维动态底线 · 原地跨 Agent 切换 · 15m 0-Token 自动巡查救援 · Muse 重置信号冲刺 · Orca 实时控制台插件**
 
 一套面向本地 **Orca 多 Bot 协作集群** 的生产级额度治理与成本优化体系，包含四个完整组件：
 
@@ -9,7 +9,7 @@
 3. **双角色技能包（`skills/`）**：
    - `quota-router`：注入全部三层业务 Bot，自带**顶置第一层工具硬禁令**与 `handoff` 防吞单规则。
    - `quota-router-supervisor`：Router 监督 Bot 专用技能。
-4. **Router 监督 Bot 完整模板（`bot-templates/router/`）**：`SOUL.md`、`MEMORY.example.md`、挂在独立子聊天的 30m 0-Token `--precheck` 自动巡查模板（`patrol-prompt.txt` + `patrol-automation.example.json`）。
+4. **Router 监督 Bot 完整模板（`templates/` & `bot-templates/router/`）**：`templates/patrol-automation-prompt.md`（**v4 最新脱敏版每 15m `*/15 * * * *` 0-Token 巡查自动化 Prompt 模板**，含 `{{QUOTA_ROUTER_DIR}}` / `{{SIDECAR_CLI_PATH}}` 占位符、双底座锁定、`worker_stalled` 刹车续跑、`approve-sprint` 与 4 行精简战报铁律），以及 `bot-templates/router/` 下的 `SOUL.md`、`MEMORY.example.md`。
 
 ---
 
@@ -57,11 +57,11 @@ flowchart TD
     L1 -->|"故障排查 / 数据分析 / 策略规划<br/>dispatch_branch.py"| L2["第二层：每 Bot 固定 1 条<br/>0.🧭主控：分析与规划，Neon / Sol<br/>常规保续航 · 三档套餐矩阵(20x/5x/standard)升顶配"]
     L2 -->|"拍板派发执行<br/>dispatch_execution.py"| L3
 
-    Router["Router 监督 Bot<br/>（豁免三层 · 独立巡查子聊 1.🛡️）"] -->|"每 30m 0-Token --precheck<br/>auto_patrol_rescue.py"| Patrol{"检出异常?"}
+    Router["Router 监督 Bot<br/>（豁免三层 · 独立巡查子聊 1.🛡️）"] -->|"每 15m 0-Token --precheck<br/>auto_patrol_rescue.py"| Patrol{"检出异常?"}
     Patrol -->|"全绿 exit 1"| Skip["0 Token 跳过"]
     Patrol -->|"明确规则内<br/>(Neon↔Sol / 过期失败队列 / 精确重置冲刺)"| AutoFix["原地切换 / 清理队列 / 冲刺切 Sol"]
     Patrol -->|"规则外 / 无替代模型 / ENOENT / runsIn=new / 换卷停摆 / 自动化子聊超线"| NeedsYou["单独建 Needs you 事项请主人拍板"]
-    Muse["Muse 重置通知<br/>Hub → codex-gemini-reset-forward"] -.->|"30m 巡查 0-Token 收件箱兜底<br/>sync_from_orca_inbox() → muse_reset_status"| Router
+    Muse["Muse 重置通知<br/>Hub → codex-gemini-reset-forward"] -.->|"15m 巡查 0-Token 收件箱兜底<br/>sync_from_orca_inbox() → muse_reset_status"| Router
 
     Plugin["Orca 插件（trusted-worker v0.4.0）<br/>右下角 ⚡ Magpie GPT 实时额度 + 侧边栏控制台"] -.->|"0-Token 读写 / 15m 静默刷新"| Router
 ```
@@ -94,6 +94,8 @@ orca-quota-router/
 │   ├── UPSTREAM-RESET-MONITOR.md          # 上游重置监控（Muse / 外部 Agent）配置与接入指南（消息模板 / 时间三档 / 状态升级 / 两种接入方式）
 │   ├── WIN-LOCAL-FREECODE-GROUP.md        # 可选扩展（默认关闭）：Windows 本机 FreeCode 桌面 relay 桥接入说明
 │   └── win-freecode-bridge/               # 可选扩展：本机回环桥与开机启动脚本示例（默认端口 18080）
+├── templates/
+│   └── patrol-automation-prompt.md        # v4 脱敏版每 15m（*/15 * * * *）0-Token 巡查自动化 Prompt 模板
 ├── bot-templates/router/
 │   ├── SOUL.md                            # Router Bot SOUL 模板
 │   ├── MEMORY.example.md                  # Router Bot 记忆模板

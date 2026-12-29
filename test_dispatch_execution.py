@@ -726,10 +726,10 @@ class FreecodeFirstRoutingTests(unittest.TestCase):
         snap = _make_snapshot(neon_weekly=80.0, neon_5h=90.0, wb2api_pct=20.0)
         cfg = self._cfg()
         st = self._fc_status()
+        # P1: --complexity low 永远优先走 free 免费池
         c_l, i_l = dispatch_execution.resolve_auto_choice(snap, complexity="low", config=cfg, freecode_status=st)
-        self.assertEqual(c_l, "freecode")
-        self.assertEqual(i_l["selected_model"], "freecode/deepseek-flash-1214")
-        self.assertEqual(i_l["recommended_effort"], "low")
+        self.assertEqual(c_l, "free")
+        self.assertEqual(i_l["reason"], "complexity_low_free")
         c_m, i_m = dispatch_execution.resolve_auto_choice(snap, complexity="medium", config=cfg, freecode_status=st)
         self.assertEqual(c_m, "freecode")
         self.assertEqual(i_m["selected_model"], "freecode/deepseek-flash-1214")
@@ -797,8 +797,9 @@ class FreecodeFirstRoutingTests(unittest.TestCase):
         self.assertEqual(i3["freecode"]["shared_daily_remaining_percent"], 5.0)
         self.assertEqual(i3["freecode"]["shared_daily_source"], "status_url:direct")
 
-        # 5) shared_daily exhausted, wb2api low, helium exhausted -> free
+        # 5) shared_daily exhausted, wb2api low, helium exhausted, terra exhausted -> free
         snap_none = _make_snapshot(provider="none", neon_weekly=2.0, neon_5h=1.0, neon_tier="exhausted", wb2api_pct=5.0)
+        snap_none["routing"]["dynamic_budget"]["gpt-sol"] = {"remaining_percent": 1.0, "dynamic_floor": 10.0, "budget_tier": "exhausted"}
         c4, i4 = dispatch_execution.resolve_auto_choice(
             snap_none,
             complexity="medium",
@@ -991,6 +992,8 @@ class V4TerraAndTaskKindTests(unittest.TestCase):
 
     def test_standard_tier_5h_protection_for_helium_and_terra(self):
         cfg = self._cfg()
+        cfg.setdefault("routing_policy", {})["sol_allowed_plans"] = ["pro", "plus"]
+        cfg["routing_policy"]["plus_disabled"] = False
         # standard tier (consumer + plus): both below 20% 5h -> fall back to dsh
         snap_both_low = {
             "entries": [
@@ -1046,6 +1049,34 @@ class V4TerraAndTaskKindTests(unittest.TestCase):
         }
         self.assertEqual(dispatch_execution.resolve_auto_choice(snap_20x, task_kind="frontend", config=cfg)[0], "helium")
         self.assertEqual(dispatch_execution.resolve_auto_choice(snap_20x, task_kind="backend", config=cfg)[0], "terra")
+        # P1: --complexity low 必须优先于 --task-kind
+        c_low_fe, i_low_fe = dispatch_execution.resolve_auto_choice(snap_20x, complexity="low", task_kind="frontend", config=cfg)
+        self.assertEqual(c_low_fe, "free")
+        self.assertEqual(i_low_fe["reason"], "complexity_low_free")
+        # P1: --task-kind review 明确路由到 terra
+        c_rev, i_rev = dispatch_execution.resolve_auto_choice(snap_20x, complexity="medium", task_kind="review", config=cfg)
+        self.assertEqual(c_rev, "terra")
+        self.assertEqual(i_rev["reason"], "task_kind_review_prefer_terra")
+
+    def test_sol_allowed_plans_filters_tier_and_eligibility(self):
+        cfg = self._cfg()
+        cfg.setdefault("routing_policy", {})["sol_allowed_plans"] = ["pro"]
+        snap = {
+            "entries": [
+                {"provider": "gpt-sol", "plan": "plus", "window": "weekly", "status": "ok", "remaining_percent": 90.0},
+                {"provider": "gpt-sol", "plan": "plus", "window": "5h", "status": "ok", "remaining_percent": 1.0},
+                {"provider": "gpt-sol", "plan": "pro", "window": "weekly", "status": "ok", "remaining_percent": 50.0},
+                {"provider": "gpt-sol", "plan": "pro", "window": "5h", "status": "ok", "remaining_percent": 80.0},
+            ],
+            "routing": {
+                "threshold_percent": 10.0,
+                "decision": {"status": "ok", "provider": "gpt-sol", "plan": "pro"},
+                "dynamic_budget": {"gpt-sol": {"remaining_percent": 50.0, "dynamic_floor": 10.0, "budget_tier": "abundant"}},
+            },
+        }
+        self.assertEqual(dispatch_execution._extract_pool_tier("gpt-sol", snap, cfg), "20x")
+        self.assertEqual(dispatch_execution._extract_sol_remaining(snap, cfg), (50.0, 80.0))
+        self.assertTrue(dispatch_execution._gpt_pro_quota_eligible(snap, cfg))
 
 
 if __name__ == "__main__":

@@ -231,10 +231,7 @@ def _probe_relay_tcp(host: str | None, port: int | None, timeout_seconds: float 
 
 def _read_freecode_quota_via_plugin(plugin_dir: str | Path) -> dict[str, Any]:
     """Read client-safe quota preview via dsh-freecode-connect lib/quota.js readFreecodeQuota()."""
-    raw_dir = str(plugin_dir or "").strip()
-    if not raw_dir:
-        return {"ok": False, "code": "quota_plugin_missing"}
-    quota_js = Path(raw_dir) / "lib" / "quota.js"
+    quota_js = Path(plugin_dir) / "lib" / "quota.js"
     if not quota_js.is_file():
         return {"ok": False, "code": "quota_plugin_missing"}
     quota_uri = quota_js.resolve().as_uri()
@@ -550,6 +547,7 @@ def _extract_pool_tier(
     config: dict[str, Any] | None = None,
 ) -> str:
     from auto_patrol_rescue import infer_plan_tier
+    from quota_router import sol_plan_allowed
 
     entries = (snapshot or {}).get("entries")
     weekly_entry = None
@@ -561,6 +559,9 @@ def _extract_pool_tier(
             if str(entry.get("provider") or "").strip().lower() != provider:
                 continue
             if str(entry.get("status") or "").strip().lower() != "ok":
+                continue
+            # P0-4: GPT 套餐档位只从 sol_allowed_plans 允许的可用账号推断，不误读被禁用账号
+            if provider == "gpt-sol" and not sol_plan_allowed(entry.get("plan"), config):
                 continue
             win = str(entry.get("window") or "").strip().lower()
             if win == "weekly" and weekly_entry is None:
@@ -600,8 +601,13 @@ def _evaluate_5h_soft_gate(
     return h5_remaining >= floor, floor
 
 
-def _extract_sol_remaining(snapshot: dict[str, Any] | None) -> tuple[float | None, float | None]:
-    """Return (weekly_remaining_percent, h5_remaining_percent) for GPT/Codex Sol."""
+def _extract_sol_remaining(
+    snapshot: dict[str, Any] | None,
+    config: dict[str, Any] | None = None,
+) -> tuple[float | None, float | None]:
+    """Return (weekly_remaining_percent, h5_remaining_percent) for GPT/Codex Sol (filtered by sol_allowed_plans)."""
+    from quota_router import sol_plan_allowed
+
     if not isinstance(snapshot, dict):
         return None, None
     routing = snapshot.get("routing") or {}
@@ -620,14 +626,16 @@ def _extract_sol_remaining(snapshot: dict[str, Any] | None) -> tuple[float | Non
     if isinstance(entries, list):
         pro_weekly: float | None = None
         pro_h5: float | None = None
-        any_weekly: float | None = None
-        any_h5: float | None = None
+        allowed_weekly: float | None = None
+        allowed_h5: float | None = None
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
             if str(entry.get("provider") or "").strip().lower() != "gpt-sol":
                 continue
             if str(entry.get("status") or "").strip().lower() != "ok":
+                continue
+            if not sol_plan_allowed(entry.get("plan"), config):
                 continue
             win = str(entry.get("window") or "").strip().lower()
             pct = _to_float(entry.get("remaining_percent"))
@@ -637,17 +645,17 @@ def _extract_sol_remaining(snapshot: dict[str, Any] | None) -> tuple[float | Non
             if win == "weekly":
                 if is_pro and pro_weekly is None:
                     pro_weekly = pct
-                elif any_weekly is None:
-                    any_weekly = pct
+                elif allowed_weekly is None:
+                    allowed_weekly = pct
             elif win == "5h":
                 if is_pro and pro_h5 is None:
                     pro_h5 = pct
-                elif any_h5 is None:
-                    any_h5 = pct
+                elif allowed_h5 is None:
+                    allowed_h5 = pct
         if weekly is None:
-            weekly = pro_weekly if pro_weekly is not None else any_weekly
+            weekly = pro_weekly if pro_weekly is not None else allowed_weekly
         if h5 is None:
-            h5 = pro_h5 if pro_h5 is not None else any_h5
+            h5 = pro_h5 if pro_h5 is not None else allowed_h5
 
     if str(decision.get("provider") or "").strip().lower() == "gpt-sol":
         if weekly is None:
@@ -666,8 +674,8 @@ def _evaluate_terra_routing(
     policy_cfg: dict[str, Any],
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    terra_ok, _ = execution_choice_allowed("terra", snapshot)
-    gpt_weekly, gpt_5h = _extract_sol_remaining(snapshot)
+    terra_ok, _ = execution_choice_allowed("terra", snapshot, config=config)
+    gpt_weekly, gpt_5h = _extract_sol_remaining(snapshot, config=config)
     gpt_plan_tier = _extract_pool_tier("gpt-sol", snapshot, config)
     gpt_5h_ok, gpt_5h_floor = _evaluate_5h_soft_gate("gpt-sol", gpt_5h, gpt_plan_tier, policy_cfg)
     return {
@@ -815,8 +823,13 @@ def _short_window_ok(short_win: Any, short_floor: float = 2.0) -> bool:
     return pct > short_floor
 
 
-def _gpt_pro_quota_eligible(snapshot: dict[str, Any] | None) -> bool:
-    """Return True when GPT Pro pool is eligible for Layer 3 `terra` execution."""
+def _gpt_pro_quota_eligible(
+    snapshot: dict[str, Any] | None,
+    config: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when an allowed GPT pool (per sol_allowed_plans) is eligible for Layer 3 `terra`."""
+    from quota_router import sol_plan_allowed
+
     if not isinstance(snapshot, dict):
         return False
     routing = snapshot.get("routing") or {}
@@ -825,7 +838,7 @@ def _gpt_pro_quota_eligible(snapshot: dict[str, Any] | None) -> bool:
     raw_thr = _to_float(routing.get("threshold_percent"))
     default_floor = raw_thr if raw_thr is not None else 10.0
 
-    # Check entries for any GPT Pro 5h window reported exhausted
+    # Check entries for any allowed GPT 5h window reported exhausted
     entries = snapshot.get("entries")
     pro_5h_ok = True
     if isinstance(entries, list):
@@ -834,7 +847,7 @@ def _gpt_pro_quota_eligible(snapshot: dict[str, Any] | None) -> bool:
                 continue
             if entry.get("provider") != "gpt-sol":
                 continue
-            if str(entry.get("plan") or "").strip().lower() != "pro":
+            if not sol_plan_allowed(entry.get("plan"), config):
                 continue
             if str(entry.get("window") or "").strip().lower() == "5h":
                 if not _short_window_ok(entry):
@@ -864,7 +877,7 @@ def _gpt_pro_quota_eligible(snapshot: dict[str, Any] | None) -> bool:
         for cand in sol_candidates:
             if not isinstance(cand, dict):
                 continue
-            if str(cand.get("plan") or "").strip().lower() != "pro":
+            if not sol_plan_allowed(cand.get("plan"), config):
                 continue
             if not _short_window_ok(cand.get("short_window")):
                 continue
@@ -881,7 +894,7 @@ def _gpt_pro_quota_eligible(snapshot: dict[str, Any] | None) -> bool:
 
     if (
         decision.get("provider") == "gpt-sol"
-        and str(decision.get("plan") or "").strip().lower() == "pro"
+        and sol_plan_allowed(decision.get("plan"), config)
         and decision.get("status") == "ok"
         and pro_5h_ok
         and _short_window_ok(decision.get("short_window"))
@@ -979,6 +992,12 @@ def resolve_auto_choice(
         "hint": None,
     }
 
+    # P1: --complexity low 必须优先于 --task-kind，简单任务一律走 free 免费池
+    if level == "low":
+        info["choice"] = "free"
+        info["reason"] = "complexity_low_free"
+        return "free", info
+
     if kind in ("frontend", "ui", "docs"):
         if helium_auto_ok:
             choice, reason = "helium", f"task_kind_{kind}_prefer_helium"
@@ -990,7 +1009,7 @@ def resolve_auto_choice(
         info["reason"] = reason
         return choice, info
 
-    if kind in ("backend", "fix", "ops"):
+    if kind in ("backend", "fix", "ops", "review"):
         if terra_auto_ok:
             choice, reason = "terra", f"task_kind_{kind}_prefer_terra"
         elif helium_auto_ok:
@@ -1024,17 +1043,19 @@ def resolve_auto_choice(
             info["reason"] = f"freecode_unavailable_fallback_wb2api:{fc_reason}"
             info["recommended_effort"] = "high" if level == "high" else "low"
             return "dsh", info
-        if helium_ok:
+        if helium_auto_ok:
             info["choice"] = "helium"
             info["reason"] = f"freecode_wb2api_unavailable_fallback_helium:{fc_reason}"
             return "helium", info
+        if terra_auto_ok:
+            info["choice"] = "terra"
+            info["reason"] = f"freecode_wb2api_unavailable_fallback_terra:{fc_reason}"
+            return "terra", info
         info["choice"] = "free"
         info["reason"] = f"all_primary_unavailable_fallback_free:{fc_reason}"
         return "free", info
 
-    if level == "low":
-        choice, reason = "free", "complexity_low_free"
-    elif level == "high":
+    if level == "high":
         if before_reset_window:
             choice, reason = "helium", "before_reset_prefer_helium"
         elif regular_abundant:
@@ -1070,6 +1091,7 @@ def execution_choice_allowed(
     snapshot: dict[str, Any] | None,
     *,
     owner_approved: bool = False,
+    config: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
     if choice in OWNER_APPROVED_CHOICES and not owner_approved:
         return False, f"{choice}_requires_explicit_owner_approval"
@@ -1110,7 +1132,7 @@ def execution_choice_allowed(
                 return True, "helium_shares_neon_eligible_agy_quota"
         return False, "helium_requires_neon_eligible_agy_quota"
     if choice == "terra":
-        if _gpt_pro_quota_eligible(snapshot):
+        if _gpt_pro_quota_eligible(snapshot, config=config):
             return True, "terra_uses_eligible_gpt_pro_quota"
         return False, "terra_requires_eligible_gpt_quota"
     if choice == "self-neon":

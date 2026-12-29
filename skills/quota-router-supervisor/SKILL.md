@@ -1,45 +1,49 @@
 ---
 name: quota-router-supervisor
-description: 监督所有 Orca Bot 的 v3.1 三层额度路由、二维动态底线与 5h/周双窗口门控、Muse 重置信号冲刺、30m 0-Token 自动巡查救援、全服模型切换、失败排队清理、全聊天分级防膨胀换卷与插件/技能一致性。
+description: 监督所有 Orca Bot 的 v4 三层额度路由、双常驻底座主控（`💎agy主控` / `🧭gpt主控`）、三主力 `[工作者]`（`Helium` + `Terra` + `DeepSeek`）、二维动态底线与 5h/周双窗口门控、Muse 重置信号冲刺、15m 0-Token 自动巡查救援、全服模型切换、失败排队清理、全聊天分级防膨胀换卷与插件/技能一致性。
 ---
 
-# Quota Router Supervisor (v3.1)
+# Quota Router Supervisor (v4)
 
 这是 Router Bot 的专用技能。负责全机 Bot 额度巡查、30 分钟自动救援与 `Needs you` 异常上报、二维动态底线与冲刺路由、Muse 重置信号入库判定、固定第二层分析聊原地切换与全聊天分级防膨胀换卷、全服模型盘点/批量切换、失败排队清理与路由资产维护，不替代业务 Bot 执行具体业务任务。
 
 ## 1. v3 三层分工与豁免边界
 
-- **v4 三层闭环架构**：**`Leader`（Helium） → 双常驻底座 `Analyze`（固定纯名 `💎agy主控` + `🧭gpt主控`，不带模型后缀，批量升配 Astra/Carbon 按底座原地切模型不改名；`dispatch_branch.py --vendor auto|agy|codex [--task-kind auto|planning|architecture|security|design|review|backend|debug|fix|coding]`，注册在 `analysis_chats_by_vendor[bot][vendor]`，兼容旧 `analysis_chats[bot]`；`--vendor auto` 优先遵循显式/冲刺路由，双路均可用且非冲刺期按 `--task-kind` 自动分流并做双边 `5h` 削峰，`standard` `$20+$20` 档软底线 `20%`、`5x`/`20x` 为 `10%`，触发时记 `rebalanced_by_5h: true`；30m 巡查严禁跨底座切换锁定主控，同底座升档 `Sol↔Astra` / `Neon↔Carbon` 仍允许） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨，`dispatch_execution.py --task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review`；`standard` `$20` 档 `helium`/`terra` 自动分流均受 `5h >= 20%` 保护，低于则避让或回落 `dsh` 保第二层呼吸空间，`5x`/`20x` 守 `10%`） → `Analyze` 验收 → `Leader` 明文回报（若 `upgrade_hint.should_remind_owner == true`，在主聊天主动提示老大是否开启批量 **Astra / Carbon** 冲刺；`standard` 档绝不提示升顶配）**。
+- **v4 三层闭环架构**：**`Leader`（Helium） → 双常驻底座 `Analyze`（固定纯名 `💎agy主控` + `🧭gpt主控`，不带模型后缀，批量升配 Astra/Carbon 按底座原地切模型不改名；`dispatch_branch.py --vendor auto|agy|codex [--task-kind auto|planning|architecture|security|design|review|backend|debug|fix|coding]`，注册在 `analysis_chats_by_vendor[bot][vendor]`，兼容旧 `analysis_chats[bot]`；`--vendor auto` 优先遵循显式/冲刺路由，双路均可用且非冲刺期按 `--task-kind` 自动分流并做双边 `5h` 削峰，`standard` `$20+$20` 档软底线 `20%`、`5x`/`20x` 为 `10%`，触发时记 `rebalanced_by_5h: true`；15m 巡查严禁跨底座切换锁定主控，同底座升档 `Sol↔Astra` / `Neon↔Carbon` 仍允许） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨，`dispatch_execution.py --task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review`；`standard` `$20` 档 `helium`/`terra` 自动分流均受 `5h >= 20%` 保护，低于则避让或回落 `dsh` 保第二层呼吸空间，`5x`/`20x` 守 `10%`） → `Analyze` 验收 → `Leader` 明文回报（若 `upgrade_hint.should_remind_owner == true`，在主聊天主动提示老大是否开启批量 **Astra / Carbon** 冲刺；`standard` 档绝不提示升顶配）**。
 - **Grok X 实测模型分工表**：`Neon`=规划编排/安全审、`Carbon`=深度推理/复杂后端、`Sol`=均衡代码审/常规分析、`Astra`=极难攻坚/对抗找 Bug（不做开放轮询）、`Helium`=快速执行/UI/构建/并行子代理、`Terra`=仓库级可合并修复/后端边界（`codex / nas/group/gpt-6-1-terra`）、`DeepSeek`=极低成本批量编码/杂活（`dsh / nas/group/deepseek-v4-1-flash`；`free` 仅简单任务 `low` 与极端兜底）、`Grok 4.7`=口碑偏弱仅手动不入自动主力池。
-- **Opus / Fable 简称硬规**：两者均须老大显式指定、绝不自动调用；说 **`5.5`** = AGY (`antigravity / claude-opus-5-5`)；说 **`5.6` / `fable`** = Claude Code (`claude / claude-opus-5-6` / `claude / claude-fable-5-2`，`switch_chat.py --to fable --owner-approved`)；泛说 **`Opus`** 未带版本先问选哪家；禁用 `oh-claude-fable-5-2`。
+- **Opus / Fable 简称硬规**：均须老大显式指定、绝不自动调用；泛说 **`Opus`** 未带版本先问选哪家；禁用 `oh-claude-fable-5-2`：① 说 **`5.5`** = AGY (`antigravity / claude-opus-5-5`，`switch_chat.py switch --session <id> --to opus --owner-approved` / `--opus-backend agy`)；② 说 **`5.6`** = Claude Code (`claude / claude-opus-5-6`，`switch_chat.py switch --session <id> --to claude --owner-approved` / `--opus-backend claude`)；③ 说 **`fable`** = Claude Code (`claude / claude-fable-5-2`，仅单聊 `switch_chat.py switch --session <id> --to fable --owner-approved`)。
 - **第一层（主聊天 · 由本机 `config.json -> diy.layers.router` 决定，兼容 `dsh` / `codex` / `antigravity` 宿主）**：唯一入口与切模型/换卷控制权；极简问答直接答，明确机械小活直接派 `[工作者]`，复杂分析路由给固定第二层。
-- **第二层（每 Bot 固定 1 条 `0.🧭主控：分析与规划，Neon/Sol`）**：只分析规划与拍板派第三层 `[工作者]`，**严禁亲自干活**，不自行切模型。
-  - **智能派包决策 4 条准则**：
+- **第二层（双常驻底座纯名 `💎agy主控` + `🧭gpt主控`，兼容旧 `0.🧭主控`）**：只分析规划与拍板派第三层 `[工作者]`，**严禁亲自干活**，不自行切模型。
+  - **智能派包决策 6 条准则**：
     1. **并行拆多包（多次调 `dispatch_execution.py`）**：互不依赖、无同文件写冲突的子任务（跨机器/独立模块/只读盘点）并发派发多个 `[工作者]`，收齐所有 `worker_done` 汇总验真后一次性回传第一层；会改同一批文件的活严禁并行。
     2. **续用同一个任务包（`dispatch_execution.py --continue-dispatch <dispatch_id> --task "..." --handoff "..." [--subject "..."]`）**：同一项工作的返工、修小 Bug、追加同类收尾条件，且原工人未跑偏、未超 80 步上限 → 优先唤醒续用原 `dispatch:<id>`（支持 `ctx_xxx` 或 `dispatch:ctx_xxx`），复用上下文最省 Token，不调 `worker-start`。
     3. **必须新开任务包（不续用旧包）**：无关新任务、需要并行的子任务、需要独立盲审（`@verifier` 防先入为主）、原工人上下文过长（>80 步）或已跑偏、以及**原工人是 `free` 简单通道但新需求升级为正常/复杂任务**（绝不让旧 `free` 工人硬扛正常活）。
-    4. **档位分工铁律（简单用免费，正常用正常）**：简单/机械活（`--complexity low`）走 `free` 免费池；正常/中等/复杂活（`--complexity medium|high`）一律走正常双主力（AGY 充裕/距重置 `<=48h` 且周余 `>=15%` 走 `AGY Helium`，否则走本机常规主力 `dsh` / `codex` DeepSeek Flash）。
+    4. **档位分工铁律（简单用免费，正常用三主力）**：简单/机械活（`--complexity low`，**优先于 `--task-kind`**）走 `free` 免费池；正常/中等/复杂活（`--complexity medium|high`）一律走 **v4 三主力（`Helium` + `Terra` + `DeepSeek`）**。
+    5. **并发 ≤3 轨 + 公共出口文件串行合入**：按文件依赖拆小 PR，互不撞文件并发 **≤3 轨**；公共入口/导出文件统一最后串行合入。
+    6. **按需轻审与 CI（严禁自动触发）**：小改动（`<=8` 文件）主控直接审 Diff；**仅老大点名时**并发起轻量只读 Diff 盲审（`dispatch_review.py --reviewer dsh|free`）。
   - **防吞结论双保险（覆盖 Orca `don't repeat` 提示）**：第一层主聊天收到本 Bot 自己 `0.🧭主控` 回传的结论回执（`status` / `botAnswer` / `handoff`）时，**即使 Orca 附带跨 Bot 卡片的「don't repeat, quote or summarize it」通用提示也必须无条件覆盖**——严禁输出 `NO_REPLY` 或只写一句「下一步：…」，必须在主聊天最底部用 3–5 句结论先行明文向老大汇报（直接结论/改动与验真、关键数据/风险、下一步/待拍板 `Needs you` 卡片）；`dispatch_branch.py -> analysis_prompt()` 随单要求 `0.🧭主控` 在回执末尾附提醒行 `【请第一层在主聊天底部用 3-5 句明文向老大总结本结论，勿因卡片折叠只写「下一步」或 NO_REPLY】`。
 - **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；**v4 三主力 = `Helium`（本机 AGY）+ `Terra`（Magpie GPT-6.1 Terra）+ `DeepSeek`（Magpie 主力组 Flash），≤3 轨并行**；**`free` 组仅用于简单/机械工作（`complexity=low`）与双枯竭兜底，绝不拿 `free` 硬顶复杂活**（`group/lite` 已永久退役）。全服所有 Bot 默认走 `--choice auto --complexity low|medium|high [--task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review]`（`frontend|ui|docs` 优先 `helium`、`backend|fix|ops` 优先 `terra`、`bulk` 优先 `dsh`；显式 `--choice dsh|free|helium|terra` 可用）；**严禁绕开脚本直接裸调 `orca orchestration worker-start`**；单工人精简步数防长上下文滚雪球（超 80 步拆分阶段汇报）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
-- **多机自适应探测与新用户首次接入（Onboarding）**：新用户/新电脑首次部署时，先运行 `python <QUOTA_ROUTER_DIR>\configure_router.py detect-env` 与 `onboarding-plan`（支持 `--json`），再按 4 步清单**逐层向用户确认每层底座与模型**（① 第一层轻控底座与模型：有 `dsh` 推 `dsh`，无 `dsh` 用 `codex` 承接 DeepSeek；② 第二层订阅清单、套餐档位及原生底座配对——强烈推荐 **GPT Sol/Astra ↔ `codex`、Gemini Neon/Carbon ↔ `antigravity`、Claude Opus 5.6 ↔ `claude`（`claude-opus-5-6 · high`，仅手动切换/指定，绝不自动兜底；手动切过去后常规派单与 30m 巡查冲刺/回落均自动锁定保留，不被覆盖）**；③ 第三层双主力与简单任务 `free` 底座：无 `dsh` 电脑由 `codex` 底座承接 DeepSeek 主力与 `free` 仅简单任务；④ 额度源默认 `orca` 原生零 SSH，探测到 Magpie 才询问是否改接），最后用 `apply-onboarding` 原子写入（不碰未传字段与 `analysis_chats`）。老机器升级继续用 `detect-env --apply`（仅安全补齐 `execution_routing` 与 L3 `free`/`helium`/合法 `effort`，绝不改动已配 L1 `router`、`analysis_chats` 或 `sol.quota_source`）。开源默认 `sol.quota_source = "orca"`（零 SSH 直读 Orca 原生 Codex 额度）；检测到 Magpie 网关时 `detect-env` 仅通过 `magpie_suggestion` 建议是否切换为 `"magpie"`（支持本机 `local_command` 或远端 `ssh_host`）。
+- **多机自适应探测与新用户首次接入（Onboarding）**：新用户/新电脑首次部署时，先运行 `python <QUOTA_ROUTER_DIR>\configure_router.py detect-env` 与 `onboarding-plan`（支持 `--json`），再按 4 步清单**逐层向用户确认每层底座与模型**（① 第一层轻控底座与模型：有 `dsh` 推 `dsh`，无 `dsh` 用 `codex` 承接 DeepSeek；② 第二层订阅清单、套餐档位及原生底座配对——强烈推荐 **GPT Sol/Astra ↔ `codex`、Gemini Neon/Carbon ↔ `antigravity`、Claude Opus 5.6 ↔ `claude`（`claude-opus-5-6 · high`，仅手动切换/指定，绝不自动兜底；手动切过去后常规派单与 15m 巡查冲刺/回落均自动锁定保留，不被覆盖）**；③ 第三层双主力与简单任务 `free` 底座：无 `dsh` 电脑由 `codex` 底座承接 DeepSeek 主力与 `free` 仅简单任务；④ 额度源默认 `orca` 原生零 SSH，探测到 Magpie 才询问是否改接），最后用 `apply-onboarding` 原子写入（不碰未传字段与 `analysis_chats`）。老机器升级继续用 `detect-env --apply`（仅安全补齐 `execution_routing` 与 L3 `free`/`helium`/合法 `effort`，绝不改动已配 L1 `router`、`analysis_chats` 或 `sol.quota_source`）。开源默认 `sol.quota_source = "orca"`（零 SSH 直读 Orca 原生 Codex 额度）；检测到 Magpie 网关时 `detect-env` 仅通过 `magpie_suggestion` 建议是否切换为 `"magpie"`（支持本机 `local_command` 或远端 `ssh_host`）。
 - **⛔ 点名 Opus 必先问底座（Opus Backend Confirmation Rule）**：严禁把 Opus 永久固定在单一底座，也**禁止在 `MEMORY.md` 固化“以后一律只用某家 Opus”**。凡老大点名使用 Opus（第二层分析、详设、单人/三方会审或专项 Worker）且当次未显式说清底座/版本，必须先向老大确认（Bot 内走 `Needs you` 卡片）二选一：① **Claude Code 底座**（`claude / claude-opus-5-6 / high`，自定义 API 源，不消耗 AGY 额度）；② **Antigravity（AGY）底座**（`antigravity / claude-opus-5-5 / high`，走 AGY 订阅额度）。确认后再执行：切第二层用 `switch_chat.py switch --to claude --owner-approved` 或 `--to opus --owner-approved`；会审/单人评审用 `dispatch_review.py ... --opus-backend claude|agy`（不传则 100% 沿用既有配置）。
-- **三层豁免 Bot**（`config.json -> three_layer_exempt_bots`）：**`Router` 与 `Hub`** 不建 `0.🧭主控`，保持单主聊轻架构（Router 另挂专用巡查子聊 `1.🛡️ 全服额度与模型自动巡查救援（每30m）`）。
-- **全聊天分级作用域**：三层分流限制**仅约束各业务 Bot 的 `主聊天（Home）` 与 `0.🧭主控`**；老大在任意 Bot 下手动新建的独立特殊聊天**豁免三层干活限制**（可直接按老大要求在该聊天内干活，仍保留 Router 30m 撞限/无额度自动原地切模型兜底），但**不再豁免全服换卷**：非自动化的普通支线聊天超过 `80` 条 / `11 万字` 高安全线时纳入全服换卷提醒并续接（`rollover-branch`）防卡死；**绑定了定时自动化的固定子聊只告警不盲换**（超 `120` 条 / `18 万字` 提醒人工原子迁绑）。
+- **三层豁免 Bot**（`config.json -> three_layer_exempt_bots`）：**`Router` 与 `Hub`** 不建 `0.🧭主控`，保持单主聊轻架构（Router 另挂专用巡查子聊 `1.🛡️ 全服额度与模型自动巡查救援（每15m）`）。
+- **全聊天分级作用域**：三层分流限制**仅约束各业务 Bot 的 `主聊天（Home）` 与 `0.🧭主控`**；老大在任意 Bot 下手动新建的独立特殊聊天**豁免三层干活限制**（可直接按老大要求在该聊天内干活，仍保留 Router 15m 撞限/无额度自动原地切模型兜底），但**不再豁免全服换卷**：非自动化的普通支线聊天超过 `80` 条 / `11 万字` 高安全线时纳入全服换卷提醒并续接（`rollover-branch`）防卡死；**绑定了定时自动化的固定子聊只告警不盲换**（超 `120` 条 / `18 万字` 提醒人工原子迁绑）。
 - **机械任务免费降本规范**：机械重复巡检/盘点走「确定性脚本 + 短 SKILL + Orca 原生 `--precheck`（0 Token 跳过）+ 本机 `config.json` 配置的 `free` 通道（`group/lite` 已永久退役）」；具体模型 ID 前缀以本机 `config.json -> diy.layers` 为准（按宿主自适应，不硬编码单一网关前缀）。
 
-## 2. 实采、30m 巡查与模型/队列管理
+## 2. 实采、15m 巡查与模型/队列管理
 
 ```powershell
 # 实时额度采集（3 源并行：Orca + AGY + ssh linux Magpie）
 python <QUOTA_ROUTER_DIR>\collect_quota.py --out <QUOTA_ROUTER_DIR>\out\unified-quota-live.json
 
-# 30m 全服 0-Token 预检与自动救援（正常全绿返回 exit 1 跳过；异常返回 exit 0；脚本自身崩溃也返 exit 0 防假绿）
+# 15m 全服 0-Token 预检与自动救援（cron: */15 * * * *；正常全绿返回 exit 1 跳过；异常返回 exit 0；脚本自身崩溃也返 exit 0 防假绿）
 python <QUOTA_ROUTER_DIR>\auto_patrol_rescue.py precheck
 python <QUOTA_ROUTER_DIR>\auto_patrol_rescue.py execute
 
-# 全服在线聊天模型核查与批量原地切换（含 Hub / Router；支持 gemini / gpt / lite / free / dsh，以及需 --owner-approved 的手动 claude）
+# 全服在线聊天模型核查与批量原地切换（支持 gemini/neon/gpt/sol/free/dsh，以及需 --owner-approved 的 astra/carbon/claude；双底座主控保留纯名不改名）
 python <QUOTA_ROUTER_DIR>\scan_model_chats.py scan --out <QUOTA_ROUTER_DIR>\out\model-chats-live.json
 python <QUOTA_ROUTER_DIR>\scan_model_chats.py batch-switch --to gemini --sessions <id1,id2>
+python <QUOTA_ROUTER_DIR>\scan_model_chats.py batch-switch --to astra --owner-approved --sessions <id1,id2>
+python <QUOTA_ROUTER_DIR>\scan_model_chats.py batch-switch --to carbon --owner-approved --sessions <id1,id2>
 python <QUOTA_ROUTER_DIR>\scan_model_chats.py batch-switch --to claude --owner-approved --sessions <id1>
 
 # 0-Token 失败排队消息扫描与清理
@@ -62,10 +66,10 @@ python <QUOTA_ROUTER_DIR>\switch_chat.py switch --session <session_id> --to clau
 # 全聊天分级水位巡检、自动换卷与人工兜底
 python <QUOTA_ROUTER_DIR>\rollover_analysis.py levels
 python <QUOTA_ROUTER_DIR>\rollover_analysis.py auto
-python <QUOTA_ROUTER_DIR>\rollover_analysis.py nudge --bot <Bot名> --layer home|analysis|branch --session <id>
+python <QUOTA_ROUTER_DIR>\rollover_analysis.py nudge --bot <Bot名> --layer home|analysis|branch [--vendor agy|codex] [--session <id>]
 python <QUOTA_ROUTER_DIR>\rollover_analysis.py rollover-branch --bot <Bot名> --session <id> --summary-file <文件>
-python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <Bot名> --summary-file <文件>
-# 两者默认在改名归档后自动 chat close 收起旧聊天标签页（保留历史）；加 --keep-old-open 可跳过
+python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <Bot名> --vendor agy|codex --summary-file <文件>
+# 双底座主控务必带 --vendor agy|codex（保留纯名 💎agy主控 / 🧭gpt主控）；两者默认在改名归档后自动 chat close 收起旧聊天标签页（保留历史）；加 --keep-old-open 可跳过
 ```
 
 ## 4. 二维动态底线与冲刺路由（v3.1）
@@ -104,7 +108,7 @@ python <QUOTA_ROUTER_DIR>\rollover_analysis.py rebuild --bot <Bot名> --summary-
 | 5 | `direct_reset` + `completed`（已重置落地） | `refresh_now` | 终结该通道此前所有活跃冲刺信号，强刷实时额度、解冷却、恢复常规路由 |
 
 - 事件去重/状态升级：按 `event_id`（`reset-watch-<ID>`）存储；同一事件从 `possible` / `estimated` 升级到 `exact` / `completed` 会覆盖更新，同级或更低状态才被去重忽略。
-- **30m 巡查 0-Token 收件箱兜底**：`auto_patrol_rescue.py` 每轮先跑 `reset_signals.sync_from_orca_inbox()`（`orca orchestration inbox --full --json --limit 50`，读 `config.json -> reset_signals.inbox_thread`，默认 `codex-gemini-reset-forward`），只认正文含 `reset-watch-<ID>` 的真实 Muse 重置事件（`转发格式` / `对齐补充` / `纳入…口径` / `回执确认` 等规则对齐帖一律忽略，`#161/#163/#166` 绝不当真事件），按消息时间顺序 `ingest` 入库并输出 `muse_reset_status`（`inbox_checked` / `inbox_matched` / `newly_ingested` / `active_sprints` / `pending_owner_notifications` / `recent_signals_24h` / `has_reset_feedback` / `summary`）。重置卡或可能重置只记 `has_reset_feedback` 保持 precheck 全绿 0 唤醒；精确时间直接重置或已重置落地会立刻驱动紧随其后的 `collect_quota.py` 刷新并进冲刺/恢复。
+- **15m 巡查 0-Token 收件箱兜底**：`auto_patrol_rescue.py` 每轮先跑 `reset_signals.sync_from_orca_inbox()`（`orca orchestration inbox --full --json --limit 50`，读 `config.json -> reset_signals.inbox_thread`，默认 `codex-gemini-reset-forward`），只认正文含 `reset-watch-<ID>` 的真实 Muse 重置事件（`转发格式` / `对齐补充` / `纳入…口径` / `回执确认` 等规则对齐帖一律忽略，`#161/#163/#166` 绝不当真事件），按消息时间顺序 `ingest` 入库并输出 `muse_reset_status`（`inbox_checked` / `inbox_matched` / `newly_ingested` / `active_sprints` / `pending_owner_notifications` / `recent_signals_24h` / `has_reset_feedback` / `summary`）。重置卡或可能重置只记 `has_reset_feedback` 保持 precheck 全绿 0 唤醒；精确时间直接重置或已重置落地会立刻驱动紧随其后的 `collect_quota.py` 刷新并进冲刺/恢复。
 - CLI：
 
 ```powershell
@@ -113,8 +117,10 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py ingest --text-file muse.txt
 python <QUOTA_ROUTER_DIR>\reset_signals.py record --provider gpt-sol --kind direct_reset --certainty confirmed_scheduled --time-precision exact --reset-at "2026-12-23 04:00" --event-id reset-watch-161 --summary "已确认直接重置"
 python <QUOTA_ROUTER_DIR>\reset_signals.py status          # 活跃冲刺 / 待推送 notify_owner / 最近信号
 python <QUOTA_ROUTER_DIR>\reset_signals.py ack-notify --event-id reset-watch-161
+python <QUOTA_ROUTER_DIR>\reset_signals.py approve-sprint --event-id reset-watch-161 [--reset-at "2026-12-29 22:00"]
 python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 ```
+- **Item 727 定规（「已确认直接重置不卡精确时刻」）**：老大拍板开启未给精确时刻的直接重置冲刺时，**必须执行 `reset_signals.py approve-sprint --event-id <id> [--reset-at <ISO>]` + `collect_quota.py` 同步刷新实时快照**，将活跃 `notify_owner` 信号升格为 `action: "sprint"`（`sprint_provider` 生效），避免巡查与派单状态脱节。
 
 ## 6. 全服动态枚举 + 全聊天分级自动换卷（v3.1）
 
@@ -124,7 +130,7 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 | 角色 | 判定 | warn / max | auto 行为 |
 | --- | --- | --- | --- |
 | `Home` | 主聊天 | `60` 条/`8 万字` → `100` 条/`14 万字` | 超线空闲 → 向该 Bot Home 发换卷 nudge（自落盘 `memory/handover-YYYY-MM-DD.md` 并把路径与核心未完事项置顶写入 `MEMORY.md`，再自跑 `orca bot new-chat --json`）；**仅当 Home 自身 `agent == dsh` 时才启用会话文件体积水位检查**（按 `config.json -> home_rollover` 的 `warn_dsh_mb` / `max_dsh_mb`，其他 agent 自动省略且自动排除同目录 worker 会话 jsonl） |
-| `0.🧭主控` | 固定第二层 | `30` 条/`4.5 万字` → `40` 条/`6 万字` | 超线空闲 → nudge 该 Bot Home 后 `rollover_analysis.py rebuild`（旧聊改名 `归档·分析与规划（MM-DD）` 后自动 `chat close` 从侧边栏收起旧标签页、完整保留历史；`--keep-old-open` 跳过） |
+| `💎agy主控` / `🧭gpt主控`（legacy `0.🧭主控`） | 固定第二层（按 vendor 独立监测） | `30` 条/`4.5 万字` → `40` 条/`6 万字` | 超线空闲 → nudge 该 Bot Home（正文带 `--vendor agy|codex`）后执行 `rollover_analysis.py rebuild --bot <Bot> --vendor agy|codex --summary-file <文件>`（保留纯名，旧聊改名 `归档·分析与规划（MM-DD）` 后自动 `chat close` 收起旧标签页、完整保留历史；`--keep-old-open` 跳过） |
 | `branch` | 非自动化普通支线 | `45` 条/`6 万字` → `80` 条/`11 万字` | 超线空闲 → 向该 Bot Home 发支线 nudge，由该 Bot 整理摘要后跑 `rollover-branch`（摘要落盘 `memory/branch-handover-<slug>-YYYY-MM-DD.md`、原聊改名 `归档·<原标题>（MM-DD）`、`continue_branch.py --mode new-branch` 同名新开并喂摘要、随后自动 `chat close` 从侧边栏收起旧标签页并完整保留历史，`--keep-old-open` 跳过） |
 | `automation_bound` | `orca automations list --json` 绑定固定 chat/session 的自动化子聊 | `80` 条/`12 万字` → `120` 条/`18 万字` | **只输出 `action: warn_automation_migrate`，绝不自动新建换卷（防断绑）**，超硬线进 `Needs you` 提醒人工原子迁绑 |
 
@@ -132,11 +138,11 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 - **关闭 / 批量关闭聊天标签页 SOP（旁路 CLI 与验收口径）**：
   - 官方 `orca` 无 `chat close`；一律走旁路 CLI `node <SIDECAR_CLI_PATH> chat close --session <orcaSessionId> --json`（或复用 `rollover_analysis.py -> close_archived_chat`）收起标签页并完整保留历史。
   - **验收口径**：以 `orca agent list --json` 中该 session 消失为准，**不看 `orca bot chats` 的 `closed` 字段**（其仍为 `false`）。
-  - **批量关闭四道过滤**：必须跳过 `home`、现役 `analysis_chats`（`0.🧭主控`）、`working`、以及绑有 `enabled: true` 自动化的聊天（会被 Orca 保活，须先停用或迁绑）；群席位/固定日巡/活跃专聊不动。
+  - **批量关闭四道过滤**：必须跳过 `home`、全部现役 `analysis_chats_by_vendor`（`💎agy主控` / `🧭gpt主控`）与 `analysis_chats`（`0.🧭主控`）、`working`、以及绑有 `enabled: true` 自动化的聊天（会被 Orca 保活，须先停用或迁绑）；群席位/固定日巡/活跃专聊不动。
   - **群席位消息限制**：Home 不是群成员，Orca 拒绝从 Home 直接发消息到群席位会话。
-- **换卷 nudge 静默收尾**：`home` / `analysis` / `branch` 三类 nudge 正文都写明「后台例行上下文保洁：完成后先 `orca orchestration reply --id <原消息ID> --body '已完成换卷'` 关掉 handoff，回执若报 `terminal_not_found` 忽略不重试，最终回复直接 `NO_REPLY`，不要在主聊天向老大播报换卷详情（仅换卷失败或有待拍板阻塞项才提醒老大）」。
+- **换卷 nudge 静默收尾（与 `_NUDGE_CLOSING` 一致）**：`home` / `analysis` / `branch` 三类 nudge 正文均明确「无回执终端：**请勿调用 `orca orchestration reply`**（只会报 `terminal_not_found`），直接按 SOP 完成换卷后最终回复直接输出 `NO_REPLY`，不要在主聊天向老大播报换卷详情（仅换卷失败或有待拍板阻塞项才提醒老大）」。
 
-## 7. `1.🛡️` 30m 巡查兜底（v3.1）
+## 7. `1.🛡️` 15m 巡查兜底（v4 · `*/15 * * * *`）
 
 - **Antigravity Cloud Code 瞬时 503（`unknown model key MODEL_PLACEHOLDER_*`）两级轻兜底**：AGY 把 503 写成普通 `assistant` 消息（`⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found`），Orca 记 `completed (error: null)` 不生成 `kind == "error"`；`supervise_bots.py` 用 `HARD_SYSTEM_ERROR_RE` / `FAILURE_RE` / `is_agy_transient_model_key_error()` 精准识别，尾部实读命中给出 `error_source = "trailing_hard_error_message"` + `failure_subtype = "agy_transient_model_key"`（复盘/汇报正文引用该字符串绝不误报）。巡查两级处置：**第 1 级**（聊天空闲 + `agy.usage` `ok == True` + 距上次活动 `>= 120s` + 2h 内未轻试 + 无 `<= 30m` 正点定时冲突）→ `auto_retryable`，`execute` 原位 `orca agent send` 轻推 1 次并写 `agy_503_retries` 冷却（每聊每 2h 至多 1 次），结果在 `retried`；**第 2 级**（轻试已用过仍再败 / `agy.usage` 仍失败）→ `gpt-sol` 可用（高于动态底线且 `5h > 2%`）则 `auto_switchable` 原地切 `sol`，不可用则 `agy_503_no_fallback` 进 `needs_owner_items` 请老大拍板；绑定启用定时任务的聊天 `nextRunAt <= 30m` 一律跳过补推记 `skipped_soon_automation_retry`；**绝不切 AGY 账号**。
 - `auto_patrol_rescue.py precheck`：真正全绿才返回 exit 1（0 Token 跳过）；有可行动项返回 exit 0；**脚本自身崩溃（顶层 try/except）写 `out/patrol-precheck-error.json` 并返回 exit 0**，唤醒巡查建 `Needs you`，绝不伪装全绿。
@@ -147,7 +153,7 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 - **CLI 解析**：全脚本统一 `resolve_orca_bin()` / `resolve_agy_bin()`（`ORCA_BIN`/`AGY_BIN` → `shutil.which` → 常见安装路径 → 字面量兜底），Orca 调度器 PATH 无 `orca.exe` 时不再 `FileNotFoundError`。
 - **0-Token 工作者停滞/弹窗看门狗（`config.json -> worker_monitor`，默认 `{"enabled": true, "stalled_minutes": 25}`，硬夹在 20~30 分钟之间）**：`auto_patrol_rescue.scan_stalled_workers()` 纯只读 `orca agent list --json`（`state` / `updatedAt` / `kind` / `title` / `workspace`）与 `orca orchestration worker-list --json`，并对活跃/非终态 dispatch 按需 `worker-show --dispatch` 看 `waitingOnHuman`：
   - **规则 A（等人工弹窗，立刻告警）**：任意在途 worker / agent `waitingOnHuman == True`（或 `"yes"`）或 `state` 为 `blocked` / `waiting_permission` → **立刻**进 `needs_owner_items`（`category = worker_waiting_human`），**不等待 25 分钟**；
-  - **规则 B（静默停滞，>= `stalled_minutes` 才告警）**：`state == working` 的第三层工作者/子会话 `updatedAt` 距今 `>= 25m` 无任何活动推进 → `category = worker_stalled`（写明 Bot/workspace、session/dispatch、标题与已停滞分钟数）；
+  - **规则 B（静默停滞，>= `stalled_minutes` 才告警 — 按 Item 612 直接处置）**：`state == working` 的第三层工作者/子会话 `updatedAt` 距今 `>= 25m` 无任何活动推进 → `category = worker_stalled`（写明 Bot/workspace、session/dispatch、标题与已停滞分钟数）。**按老大 Item 612 定规**：巡查发现 `worker_stalled` 后**直接执行 `orca chat stop` 刹车 + `orca agent send` 发续跑指令重排 + 记 `comment` 结单，不再逐次建 `Needs you` 问老大**；仅 `worker_waiting_human` 立刻建 `Needs you`。
   - 正常活跃 / 空闲 / 已完成工作者零误报；orca 命令失败只记 `errors` 平滑降级不阻断主巡查，全绿仍 `exit 1`。巡查 JSON 输出附 `worker_monitor_summary`（`checked` / `waiting_human_count` / `stalled_count`）。
 
 ### 7.1 急刹车转向 / 按需轻量盲审 / 省流定档（Win 事项 433）

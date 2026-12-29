@@ -45,8 +45,6 @@ def classify_family(agent: str | None, model: str | None) -> str:
     if m:
         if "group/lite" in m or m == "lite" or m.endswith("/lite"):
             return "lite"
-        if "freecode-ds-fb" in m:
-            return "dsh"
         if "group/free" in m or m == "free" or m.endswith("/free"):
             return "free"
         if "deepseek" in m:
@@ -262,6 +260,14 @@ def batch_switch_chats(
     elif preset in ("gpt", "sol"):
         preset = "sol"
         target_family = "gpt"
+    elif preset == "astra":
+        if not owner_approved:
+            raise ValueError("批量切换到 `astra` 属于顶配升档操作，必须传 --owner-approved")
+        target_family = "gpt"
+    elif preset == "carbon":
+        if not owner_approved:
+            raise ValueError("批量切换到 `carbon` 属于顶配升档操作，必须传 --owner-approved")
+        target_family = "gemini"
     elif preset == "claude":
         if not owner_approved:
             raise ValueError("切换到 `claude` 属于手动专属操作，必须传 --owner-approved")
@@ -269,7 +275,7 @@ def batch_switch_chats(
     elif preset in ("lite", "free", "dsh"):
         target_family = preset
     else:
-        raise ValueError(f"仅支持切换到 gemini(neon)、gpt(sol)、claude、lite、free 或 dsh，收到: {target_preset}")
+        raise ValueError(f"仅支持切换到 gemini(neon)、gpt(sol)、astra、carbon、claude、lite、free 或 dsh，收到: {target_preset}")
 
     config = load_config(config_path)
     resolved = switch_chat.resolve_preset(preset, config, owner_approved=owner_approved)
@@ -399,11 +405,11 @@ def main() -> int:
     p_scan.add_argument("--out", default="", help="Optional path to save JSON snapshot.")
 
     p_sw = sub.add_parser("batch-switch", help="Batch-switch selected or family-matched chats.")
-    p_sw.add_argument("--to", required=True, choices=("gemini", "neon", "gpt", "sol", "claude", "lite", "free", "dsh"))
+    p_sw.add_argument("--to", required=True, choices=("gemini", "neon", "gpt", "sol", "astra", "carbon", "claude", "lite", "free", "dsh"))
     p_sw.add_argument("--sessions", default="", help="Comma-separated session IDs.")
     p_sw.add_argument("--from-family", choices=("gpt", "gemini", "claude", "dsh", "lite", "free"), default="")
     p_sw.add_argument("--include-busy", action="store_true")
-    p_sw.add_argument("--owner-approved", action="store_true", help="Required when switching manually to claude.")
+    p_sw.add_argument("--owner-approved", action="store_true", help="Required when switching to astra, carbon, or claude.")
 
     args = parser.parse_args()
 

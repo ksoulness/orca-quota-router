@@ -917,6 +917,8 @@ def classify_patrol(
 
     by_sid = {c["session_id"]: c for c in (model_chats.get("chats") or [])}
     exempt_switch_sids = {str(x) for x in ((config.get("chat_switch") or {}).get("exempt_sessions") or [])}
+    # P0-2: 提前构建底座锁定映射，任何 auto_switchable 入队前均须校验 preset_allowed_for_vendor()
+    vendor_locked_map = build_vendor_locked_analysis_map(config)
     auto_switchable: list[dict[str, Any]] = []
     auto_retryable: list[dict[str, Any]] = []
     skipped_soon_automation_retry: list[dict[str, Any]] = []
@@ -924,6 +926,28 @@ def classify_patrol(
     auto_resend_queue: list[dict[str, Any]] = []
     needs_owner_items: list[dict[str, Any]] = []
     seen_sids: set[str] = set()
+
+    def _enqueue_switch(item: dict[str, Any]) -> bool:
+        s_id = str(item.get("session_id") or "").strip()
+        locked_v = vendor_locked_map.get(s_id, (None, None))[1]
+        to_p = item.get("to_preset")
+        if locked_v and not preset_allowed_for_vendor(to_p, locked_v):
+            needs_owner_items.append({
+                "category": "vendor_locked_cross_switch_blocked",
+                "bot": item.get("bot"),
+                "session_id": s_id,
+                "title": item.get("title"),
+                "model": item.get("from_model"),
+                "locked_vendor": locked_v,
+                "blocked_to_preset": to_p,
+                "reason": (
+                    f"底座锁定主控（vendor={locked_v}）严禁跨底座自动切至 {to_p}：{item.get('reason') or ''}。"
+                    "请老大确认是否保留在原底座或人工处理。"
+                ),
+            })
+            return False
+        auto_switchable.append(item)
+        return True
 
     # 0. 周余量突增（>= surge_reset_delta_percent）-> 手动用了重置卡/发生重置，立刻解掉对应 provider 的救援冷却
     quota_surges = _owner_payload(quota.get("quota_surges"))
@@ -1033,8 +1057,8 @@ def classify_patrol(
                 continue
 
             if gpt_sol_available(quota, config):
-                # 第 2 级：原地轻试已用过仍再败（或 agy.usage 仍失败），GPT Pro 可用 -> 原地切 sol 兜底。
-                auto_switchable.append({
+                # 第 2 级：原地轻试已用过仍再败（或 agy.usage 仍失败），GPT Pro 可用 -> 原地切 sol 兜底（受底座锁保护）。
+                _enqueue_switch({
                     "bot": bot,
                     "session_id": sid,
                     "title": title,
@@ -1117,7 +1141,7 @@ def classify_patrol(
                     **issue_extra,
                 })
                 continue
-            auto_switchable.append({
+            _enqueue_switch({
                 "bot": bot,
                 "session_id": sid,
                 "title": title,
@@ -1193,7 +1217,6 @@ def classify_patrol(
         else f"GPT Pro 周余量已低于阈值（{gpt_weekly.get('remaining_percent') if gpt_weekly else 'N/A'}%）"
     )
 
-    vendor_locked_map = build_vendor_locked_analysis_map(config)
     for c in model_chats.get("chats") or []:
         sid = c["session_id"]
         if sid in exempt_switch_sids:
@@ -1261,7 +1284,7 @@ def classify_patrol(
     prem_eval = evaluate_premium_upgrade(quota, config, model_chats, state, now=ref)
     for p_item in prem_eval.get("auto_switchable") or []:
         if p_item["session_id"] not in seen_sids:
-            auto_switchable.append(p_item)
+            _enqueue_switch(p_item)
             seen_sids.add(p_item["session_id"])
     needs_owner_items.extend(prem_eval.get("needs_owner_items") or [])
     premium_notified_keys = list(prem_eval.get("notified_keys") or [])
@@ -1306,6 +1329,14 @@ def classify_patrol(
         if auto_restore:
             want_family = PRESET_FAMILY.get(target_preset)
             for sid, info in list(sprint_switched.items()):
+                # 老大手动拍板的冲刺（无精确信号）：窗口内不自动回落，到点后才回落
+                _until = info.get("manual_sprint_until") if isinstance(info, dict) else None
+                if _until:
+                    try:
+                        if datetime.fromisoformat(str(_until).replace("Z", "+00:00")) > ref:
+                            continue
+                    except Exception:
+                        pass
                 chat = by_sid.get(sid)
                 if chat is None or is_manual_claude_chat(chat):
                     continue
@@ -1513,12 +1544,19 @@ def _scan_runs_in_new_automations(quota: dict[str, Any], config: dict[str, Any])
     gpt_w = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "weekly" and sol_plan_allowed(e.get("plan"), config)), None)
     gpt_5h = next((e for e in entries if e.get("provider") == "gpt-sol" and e.get("window") == "5h" and sol_plan_allowed(e.get("plan"), config) and e.get("status") == "ok"), None)
 
+    # 周底线与路由决策同口径：优先用 dynamic_budget 动态底线（冲刺期 1%），缺省才回落静态阈值。
+    _db = (quota.get("routing") or {}).get("dynamic_budget") or {}
+    _neon_dyn = _db.get("gemini-neon") if isinstance(_db.get("gemini-neon"), dict) else {}
+    _gpt_dyn = _db.get("gpt-sol") if isinstance(_db.get("gpt-sol"), dict) else {}
+    neon_floor = float(_neon_dyn["dynamic_floor"]) if _neon_dyn.get("dynamic_floor") is not None else neon_min
+    gpt_floor = float(_gpt_dyn["dynamic_floor"]) if _gpt_dyn.get("dynamic_floor") is not None else gpt_min
+
     neon_bad = (
-        (neon_w is not None and neon_w.get("remaining_percent") is not None and float(neon_w["remaining_percent"]) <= neon_min)
+        (neon_w is not None and neon_w.get("remaining_percent") is not None and float(neon_w["remaining_percent"]) <= neon_floor)
         or (neon_5h is not None and neon_5h.get("remaining_percent") is not None and float(neon_5h["remaining_percent"]) <= h5_min)
     )
     gpt_bad = (
-        (gpt_w is not None and gpt_w.get("remaining_percent") is not None and float(gpt_w["remaining_percent"]) < gpt_min)
+        (gpt_w is not None and gpt_w.get("remaining_percent") is not None and float(gpt_w["remaining_percent"]) < gpt_floor)
         or (gpt_5h is not None and gpt_5h.get("remaining_percent") is not None and float(gpt_5h["remaining_percent"]) <= h5_min)
     )
     if not (neon_bad or gpt_bad):
@@ -2008,8 +2046,25 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
     for sid in findings.get("cleared_cooldown_sessions") or []:
         (state.get("rescued") or {}).pop(sid, None)
 
+    vendor_locked_map = build_vendor_locked_analysis_map(config)
     for item in findings.get("auto_switchable") or []:
         sid = item["session_id"]
+        preset = item["to_preset"]
+        locked_vendor = vendor_locked_map.get(sid, (None, None))[1]
+        if locked_vendor and not preset_allowed_for_vendor(preset, locked_vendor):
+            skipped.append({**item, "skip_reason": "vendor_locked_cross_switch_blocked", "locked_vendor": locked_vendor})
+            extra_owner_items.append({
+                "category": "vendor_locked_cross_switch_blocked",
+                "bot": item.get("bot"),
+                "session_id": sid,
+                "title": item.get("title"),
+                "locked_vendor": locked_vendor,
+                "blocked_to_preset": preset,
+                "reason": (
+                    f"执行前底座锁二次拦截：主控（vendor={locked_vendor}）严禁跨底座切换至 {preset}。"
+                ),
+            })
+            continue
         if item.get("busy"):
             skipped.append({**item, "skip_reason": "busy_running"})
             extra_owner_items.append({
@@ -2020,7 +2075,6 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                 "reason": f"该聊天正在运行中但命中切换条件（{item['reason']}），未强停，请确认是否停止并切换。",
             })
             continue
-        preset = item["to_preset"]
         try:
             owner_approved = bool(item.get("owner_approved") is True)
             resolved = (

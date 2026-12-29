@@ -663,7 +663,7 @@ class DispatchBranchAntiSwallowTests(unittest.TestCase):
     def test_quota_router_skill_contains_anti_swallow_hard_rule(self):
         skill_path = os.path.join(self.root, "skills", "quota-router", "SKILL.md")
         skill_text = open(skill_path, encoding="utf-8").read()
-        self.assertIn("Always Report Layer 2 (`0.🧭主控`) Conclusions Plainly at the Bottom of Home Chat", skill_text)
+        self.assertIn("Always Report Layer 2 (`💎agy主控` / `🧭gpt主控` / legacy `0.🧭主控`) Conclusions Plainly at the Bottom of Home Chat", skill_text)
         self.assertIn("don't repeat, quote or summarize it", skill_text)
         self.assertIn("NO_REPLY", skill_text)
         self.assertIn("下一步", skill_text)

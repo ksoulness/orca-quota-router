@@ -1989,6 +1989,67 @@ class DualBaseVendorLockPatrolTests(unittest.TestCase):
         self.assertIn("sid-codex", by_sid, "🧭gpt主控 同底座升级 Sol->Astra 仍正常允许")
         self.assertEqual(by_sid["sid-codex"]["to_preset"], "astra")
 
+    def test_classify_patrol_blocks_agy_503_cross_vendor_switch(self):
+        cfg = {
+            "analysis_chats_by_vendor": {
+                "Demo": {"agy": {"session_id": "sid-agy", "title": "💎agy主控"}}
+            },
+            "premium_upgrade_policy": {"mode": "off"},
+        }
+        quota = {
+            "agy": {"usage": {"status": "failed"}},
+            "entries": [
+                {"provider": "gpt-sol", "plan": "pro", "window": "weekly", "status": "ok", "remaining_percent": 60.0},
+            ],
+            "routing": {
+                "threshold_percent": 10.0,
+                "decision": {"status": "ok", "provider": "gpt-sol", "plan": "pro"},
+                "dynamic_budget": {
+                    "gemini-neon": {"remaining_percent": 50.0, "dynamic_floor": 10.0, "budget_tier": "abundant"},
+                    "gpt-sol": {"remaining_percent": 60.0, "dynamic_floor": 10.0, "budget_tier": "abundant"},
+                },
+            },
+        }
+        supervise = {
+            "issues": [
+                {
+                    "kind": "model_or_quota_failure",
+                    "bot": "Demo",
+                    "chat_id": "sid-agy",
+                    "title": "💎agy主控",
+                    "failure_subtype": "agy_transient_model_key",
+                    "snippet": "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+                }
+            ]
+        }
+        model_chats = {
+            "chats": [
+                {
+                    "bot": "Demo",
+                    "session_id": "sid-agy",
+                    "title": "💎agy主控",
+                    "agent": "antigravity",
+                    "model": "gemini-neon",
+                    "model_short": "neon",
+                    "family": "gemini",
+                    "busy": False,
+                }
+            ]
+        }
+        res = auto_patrol_rescue.classify_patrol(
+            quota=quota,
+            model_chats=model_chats,
+            failed_queues={"chats": []},
+            supervise=supervise,
+            config=cfg,
+            state={},
+            automations=[],
+            now=datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(res["auto_switchable"], [])
+        cats = [i["category"] for i in res["needs_owner_items"]]
+        self.assertIn("vendor_locked_cross_switch_blocked", cats)
+
 
 if __name__ == "__main__":
     unittest.main()

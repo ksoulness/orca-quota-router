@@ -392,7 +392,8 @@ class InstallOrcaIntegrationTests(unittest.TestCase):
         self.assertNotIn("2.0MB", js_policy)
         self.assertNotIn("3.5MB", js_policy)
         self.assertNotIn("nas/group/", js_policy)
-        self.assertIn("重置前 `<=48h` 且周余 `>=15%`", js_policy)
+        self.assertIn("v4 三主力", js_policy)
+        self.assertIn("💎agy主控", js_policy)
 
 
 if __name__ == "__main__":

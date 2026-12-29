@@ -1045,6 +1045,40 @@ class DualBaseVendorRolloverTests(unittest.TestCase):
         self.assertEqual(m_vendor.call_args[0][2]["session_id"], "new-codex")
         self.assertEqual(m_vendor.call_args[0][2]["title"], "🧭gpt主控")
 
+    def test_auto_rollover_handles_vendor_analysis_chats_independently(self):
+        import tempfile
+        from pathlib import Path
+
+        cfg = {"auto_rollover": {"enabled": True, "cooldown_hours": 6.0, "require_idle": True}}
+        fake_levels = {
+            "summary": {"bots": 1},
+            "bots": [
+                {
+                    "bot": "Demo",
+                    "home": {"session_id": "home-1", "level": "ok"},
+                    "analysis": {"session_id": "sid-codex", "level": "ok"},
+                    "analysis_by_vendor": {
+                        "agy": {"session_id": "sid-agy", "title": "💎agy主控", "vendor": "agy", "level": "rollover"},
+                        "codex": {"session_id": "sid-codex", "title": "🧭gpt主控", "vendor": "codex", "level": "ok"},
+                    },
+                    "branches": [],
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "auto-rollover-state.json"
+            with (
+                mock.patch.object(rollover_analysis, "collect_context_levels", return_value=fake_levels),
+                mock.patch.object(rollover_analysis, "is_session_idle", return_value=True),
+                mock.patch.object(rollover_analysis, "nudge_bot_rollover", return_value={"ok": True}) as m_nudge,
+            ):
+                out = rollover_analysis.run_auto_rollover(cfg, dry_run=False, state_path=state_path)
+            self.assertEqual(len(out["triggered"]), 1)
+            self.assertEqual(out["triggered"][0]["vendor"], "agy")
+            self.assertEqual(out["triggered"][0]["session_id"], "sid-agy")
+            m_nudge.assert_called_once()
+            self.assertEqual(m_nudge.call_args.kwargs.get("vendor"), "agy")
+
 
 if __name__ == "__main__":
     unittest.main()

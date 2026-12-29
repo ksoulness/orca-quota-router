@@ -545,6 +545,32 @@ class MuseResetStatusTests(unittest.TestCase):
         self.assertIn("待你拍板", status["summary"])
         self.assertIn("reset-watch-165", status["summary"])
 
+    def test_approve_sprint_elevates_notify_owner(self):
+        store = rs.empty_store()
+        rs.record_signal(
+            store,
+            {
+                "event_id": "reset-watch-727",
+                "provider": "gpt-sol",
+                "kind": "direct_reset",
+                "certainty": "confirmed_scheduled",
+                "time_precision": "none",
+                "summary": "已确认直接重置但无精确时间",
+            },
+            now=NOW,
+        )
+        res = rs.approve_sprint(store, "reset-watch-727", reset_at="2026-12-29 22:00", now=NOW)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["action"], "sprint")
+        self.assertEqual(res["sprint_provider"], "gpt-sol")
+        rec = store["signals"]["reset-watch-727"]
+        self.assertEqual(rec["action"], "sprint")
+        self.assertEqual(rec["status"], "active")
+        self.assertFalse(rec["needs_owner_push"])
+        self.assertTrue(rec["notify_acked"])
+        self.assertEqual(rec["classification"]["sprint_provider"], "gpt-sol")
+        self.assertIsNotNone(rec["classification"]["effective_reset_at"])
+
 
 if __name__ == "__main__":
     unittest.main()

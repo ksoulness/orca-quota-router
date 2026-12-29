@@ -178,6 +178,12 @@ class ScanModelChatsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "from-family"):
                 scan_model_chats.batch_switch_chats("claude", from_family="gpt", owner_approved=True)
 
+    def test_batch_switch_astra_and_carbon_require_owner_approved(self):
+        for preset in ("astra", "carbon"):
+            with self.subTest(preset=preset):
+                with self.assertRaisesRegex(ValueError, "owner-approved"):
+                    scan_model_chats.batch_switch_chats(preset, session_ids=["sid-1"], owner_approved=False)
+
 
 if __name__ == "__main__":
     unittest.main()
