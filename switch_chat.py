@@ -22,7 +22,7 @@ COLLECTOR = HERE / "collect_quota.py"
 DEFAULT_SIDECAR = Path(os.environ.get("ORCA_SIDECAR_CLI", "__unconfigured_sidecar_cli__"))
 DEFAULT_ANALYSIS_BASE_TITLE = "0.🧭主控：分析与规划"
 
-OWNER_ONLY_PRESETS = frozenset({"claude", "carbon", "astra", "opus", "pjdsh", "pjpi"})
+OWNER_ONLY_PRESETS = frozenset({"claude", "carbon", "astra", "opus", "fable", "pjdsh", "pjpi"})
 
 
 def analysis_model_suffix(agent: str | None, model: str | None) -> str:
@@ -311,7 +311,7 @@ def resolve_preset(
             choice = exec_choices.get("lite", {})
         defaults = {
             "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "low"),
-            "free": ("dsh", "nas/group/free", "default"),
+            "free": ("dsh", "nas/group/free", "low"),
             "helium": ("antigravity", "gemini-helium", "medium"),
         }[effective_name]
         agent = choice.get("agent", defaults[0])
@@ -328,6 +328,17 @@ def resolve_preset(
         if deprecated_alias:
             out["deprecated_alias"] = deprecated_alias
         return out
+
+    if name == "fable":
+        return {
+            "ok": True,
+            "preset": "fable",
+            "agent": "claude",
+            "model": "claude-fable-5-2",
+            "effort": normalize_effort_for_agent("claude", "high", "high"),
+            "manual_only": True,
+            "reason": "owner_approved_fable",
+        }
 
     if name in ("carbon", "astra", "opus"):
         reviewers = (
@@ -591,7 +602,7 @@ def main() -> int:
     p_switch.add_argument("--session", required=True)
     p_switch.add_argument(
         "--to",
-        choices=("auto", "neon", "sol", "claude", "dsh", "lite", "free", "helium", "carbon", "astra", "opus", "pjdsh", "pjpi"),
+        choices=("auto", "neon", "sol", "claude", "dsh", "lite", "free", "helium", "carbon", "astra", "opus", "fable", "pjdsh", "pjpi"),
     )
     p_switch.add_argument("--agent")
     p_switch.add_argument("--model")

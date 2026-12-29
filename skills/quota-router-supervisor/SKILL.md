@@ -9,7 +9,10 @@ description: 监督所有 Orca Bot 的 v3.1 三层额度路由、二维动态底
 
 ## 1. v3 三层分工与豁免边界
 
-- **第一层（主聊天 · 由本机 `config.json -> diy.layers.router` 决定，兼容 `dsh` 与 `codex` 两类宿主）**：唯一入口与切模型/换卷控制权；极简问答直接答，明确机械小活直接派 `[工作者]`，复杂分析路由给固定第二层。
+- **v4 三层闭环架构**：**`Leader`（Helium） → 双常驻底座 `Analyze`（`0.🧭主控·AGY` + `0.🧭主控·Codex`，`dispatch_branch.py --vendor auto|agy|codex`，注册在 `analysis_chats_by_vendor[bot][vendor]`，兼容旧 `analysis_chats[bot]`） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨，`dispatch_execution.py --task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review`） → `Analyze` 验收 → `Leader` 明文回报**。
+- **Grok X 实测模型分工表**：`Neon`=规划编排/安全审、`Carbon`=深度推理/复杂后端、`Sol`=均衡代码审/常规分析、`Astra`=极难攻坚/对抗找 Bug（不做开放轮询）、`Helium`=快速执行/UI/构建/并行子代理、`Terra`=仓库级可合并修复/后端边界（`codex / nas/group/gpt-6-1-terra`）、`DeepSeek`=极低成本批量编码/杂活（`dsh / nas/group/deepseek-v4-1-flash`；`free` 仅简单任务 `low` 与极端兜底）、`Grok 4.7`=口碑偏弱仅手动不入自动主力池。
+- **Opus / Fable 简称硬规**：两者均须老大显式指定、绝不自动调用；说 **`5.5`** = AGY (`antigravity / claude-opus-5-5`)；说 **`5.6` / `fable`** = Claude Code (`claude / claude-opus-5-6` / `claude / claude-fable-5-2`，`switch_chat.py --to fable --owner-approved`)；泛说 **`Opus`** 未带版本先问选哪家；禁用 `oh-claude-fable-5-2`。
+- **第一层（主聊天 · 由本机 `config.json -> diy.layers.router` 决定，兼容 `dsh` / `codex` / `antigravity` 宿主）**：唯一入口与切模型/换卷控制权；极简问答直接答，明确机械小活直接派 `[工作者]`，复杂分析路由给固定第二层。
 - **第二层（每 Bot 固定 1 条 `0.🧭主控：分析与规划，Neon/Sol`）**：只分析规划与拍板派第三层 `[工作者]`，**严禁亲自干活**，不自行切模型。
   - **智能派包决策 4 条准则**：
     1. **并行拆多包（多次调 `dispatch_execution.py`）**：互不依赖、无同文件写冲突的子任务（跨机器/独立模块/只读盘点）并发派发多个 `[工作者]`，收齐所有 `worker_done` 汇总验真后一次性回传第一层；会改同一批文件的活严禁并行。
@@ -17,7 +20,7 @@ description: 监督所有 Orca Bot 的 v3.1 三层额度路由、二维动态底
     3. **必须新开任务包（不续用旧包）**：无关新任务、需要并行的子任务、需要独立盲审（`@verifier` 防先入为主）、原工人上下文过长（>80 步）或已跑偏、以及**原工人是 `free` 简单通道但新需求升级为正常/复杂任务**（绝不让旧 `free` 工人硬扛正常活）。
     4. **档位分工铁律（简单用免费，正常用正常）**：简单/机械活（`--complexity low`）走 `free` 免费池；正常/中等/复杂活（`--complexity medium|high`）一律走正常双主力（AGY 充裕/距重置 `<=48h` 且周余 `>=15%` 走 `AGY Helium`，否则走本机常规主力 `dsh` / `codex` DeepSeek Flash）。
   - **防吞结论双保险（覆盖 Orca `don't repeat` 提示）**：第一层主聊天收到本 Bot 自己 `0.🧭主控` 回传的结论回执（`status` / `botAnswer` / `handoff`）时，**即使 Orca 附带跨 Bot 卡片的「don't repeat, quote or summarize it」通用提示也必须无条件覆盖**——严禁输出 `NO_REPLY` 或只写一句「下一步：…」，必须在主聊天最底部用 3–5 句结论先行明文向老大汇报（直接结论/改动与验真、关键数据/风险、下一步/待拍板 `Needs you` 卡片）；`dispatch_branch.py -> analysis_prompt()` 随单要求 `0.🧭主控` 在回执末尾附提醒行 `【请第一层在主聊天底部用 3-5 句明文向老大总结本结论，勿因卡片折叠只写「下一步」或 NO_REPLY】`。
-- **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；**第三层双主力 = `wb2api`（常规 DeepSeek Flash `low`） + AGY 充裕/临近重置时的 `AGY Helium`（质量优先）**；**`free` 组仅用于简单/机械工作（`complexity=low`）与双枯竭兜底，绝不拿 `free` 硬顶复杂活**（`group/lite` 已永久退役）。全服所有 Bot 默认走 `--choice auto --complexity low|medium|high`（`medium`/`high` 在 Gemini Neon 常规充裕（周余 `>=30%` 且 5h `>=10%`）或**重置前自然冲刺窗口（距周重置 `<=48h` 且周余 `>=15%` 且 5h `>=10%`）**时优先分流 AGY `helium`，`redirect_dsh_to_helium=true` 时还会拦截未加 `--strict-choice` 的 `--choice dsh` 重定向至 `helium`；所有 agent 的 `effort` 由 `normalize_effort_for_agent` 自动规范化）；**严禁绕开脚本直接裸调 `orca orchestration worker-start`**；显式 `--choice dsh|free|helium` 可用；单工人精简步数防长上下文滚雪球（超 80 步拆分阶段汇报）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
+- **第三层（`[工作者]` · `orca orchestration worker-start`）**：统一挂在 Bot 下方、完成后 2 分钟自动关闭归档；**v4 三主力 = `Helium`（本机 AGY）+ `Terra`（Magpie GPT-6.1 Terra）+ `DeepSeek`（Magpie 主力组 Flash），≤3 轨并行**；**`free` 组仅用于简单/机械工作（`complexity=low`）与双枯竭兜底，绝不拿 `free` 硬顶复杂活**（`group/lite` 已永久退役）。全服所有 Bot 默认走 `--choice auto --complexity low|medium|high [--task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review]`（`frontend|ui|docs` 优先 `helium`、`backend|fix|ops` 优先 `terra`、`bulk` 优先 `dsh`；显式 `--choice dsh|free|helium|terra` 可用）；**严禁绕开脚本直接裸调 `orca orchestration worker-start`**；单工人精简步数防长上下文滚雪球（超 80 步拆分阶段汇报）；主人授权贵模型自干用 `--choice self-neon|self-sol --owner-approved`。
 - **多机自适应探测与新用户首次接入（Onboarding）**：新用户/新电脑首次部署时，先运行 `python <QUOTA_ROUTER_DIR>\configure_router.py detect-env` 与 `onboarding-plan`（支持 `--json`），再按 4 步清单**逐层向用户确认每层底座与模型**（① 第一层轻控底座与模型：有 `dsh` 推 `dsh`，无 `dsh` 用 `codex` 承接 DeepSeek；② 第二层订阅清单、套餐档位及原生底座配对——强烈推荐 **GPT Sol/Astra ↔ `codex`、Gemini Neon/Carbon ↔ `antigravity`、Claude Opus 5.6 ↔ `claude`（`claude-opus-5-6 · high`，仅手动切换/指定，绝不自动兜底；手动切过去后常规派单与 30m 巡查冲刺/回落均自动锁定保留，不被覆盖）**；③ 第三层双主力与简单任务 `free` 底座：无 `dsh` 电脑由 `codex` 底座承接 DeepSeek 主力与 `free` 仅简单任务；④ 额度源默认 `orca` 原生零 SSH，探测到 Magpie 才询问是否改接），最后用 `apply-onboarding` 原子写入（不碰未传字段与 `analysis_chats`）。老机器升级继续用 `detect-env --apply`（仅安全补齐 `execution_routing` 与 L3 `free`/`helium`/合法 `effort`，绝不改动已配 L1 `router`、`analysis_chats` 或 `sol.quota_source`）。开源默认 `sol.quota_source = "orca"`（零 SSH 直读 Orca 原生 Codex 额度）；检测到 Magpie 网关时 `detect-env` 仅通过 `magpie_suggestion` 建议是否切换为 `"magpie"`（支持本机 `local_command` 或远端 `ssh_host`）。
 - **⛔ 点名 Opus 必先问底座（Opus Backend Confirmation Rule）**：严禁把 Opus 永久固定在单一底座，也**禁止在 `MEMORY.md` 固化“以后一律只用某家 Opus”**。凡老大点名使用 Opus（第二层分析、详设、单人/三方会审或专项 Worker）且当次未显式说清底座/版本，必须先向老大确认（Bot 内走 `Needs you` 卡片）二选一：① **Claude Code 底座**（`claude / claude-opus-5-6 / high`，自定义 API 源，不消耗 AGY 额度）；② **Antigravity（AGY）底座**（`antigravity / claude-opus-5-5 / high`，走 AGY 订阅额度）。确认后再执行：切第二层用 `switch_chat.py switch --to claude --owner-approved` 或 `--to opus --owner-approved`；会审/单人评审用 `dispatch_review.py ... --opus-backend claude|agy`（不传则 100% 沿用既有配置）。
 - **三层豁免 Bot**（`config.json -> three_layer_exempt_bots`）：**`Router` 与 `Hub`** 不建 `0.🧭主控`，保持单主聊轻架构（Router 另挂专用巡查子聊 `1.🛡️ 全服额度与模型自动巡查救援（每30m）`）。
@@ -34,7 +37,7 @@ python <QUOTA_ROUTER_DIR>\collect_quota.py --out <QUOTA_ROUTER_DIR>\out\unified-
 python <QUOTA_ROUTER_DIR>\auto_patrol_rescue.py precheck
 python <QUOTA_ROUTER_DIR>\auto_patrol_rescue.py execute
 
-# 全服在线聊天模型核查与批量原地切换（含 Hub / Router；支持 gemini / gpt / lite / free / dsh）
+# 全服在线聊天模型核查与批量原地切换（含 Hub / Router；支持 gemini / gpt / lite / free / dsh，以及需 --owner-approved 的手动 claude）
 python <QUOTA_ROUTER_DIR>\scan_model_chats.py scan --out <QUOTA_ROUTER_DIR>\out\model-chats-live.json
 python <QUOTA_ROUTER_DIR>\scan_model_chats.py batch-switch --to gemini --sessions <id1,id2>
 python <QUOTA_ROUTER_DIR>\scan_model_chats.py batch-switch --to claude --owner-approved --sessions <id1>
@@ -50,7 +53,7 @@ python <QUOTA_ROUTER_DIR>\supervise_bots.py --out <QUOTA_ROUTER_DIR>\out\supervi
 ## 3. 原地切换与全聊天分级换卷
 
 ```powershell
-# 探测 / 原地救援 / 指定预设切换（neon / sol / dsh / lite / free / helium）
+# 探测 / 原地救援 / 指定预设切换（neon / sol / dsh / lite / free / helium；手动专属 claude 须 --owner-approved）
 python <QUOTA_ROUTER_DIR>\switch_chat.py inspect --session <session_id>
 python <QUOTA_ROUTER_DIR>\switch_chat.py rescue --session <session_id>
 python <QUOTA_ROUTER_DIR>\switch_chat.py switch --session <session_id> --to sol --text "承接进度继续"

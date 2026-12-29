@@ -15,7 +15,14 @@
 3. **撞限后上下文断裂**：额度耗尽时手工新开聊天会丢上下文；若不切换，定时任务会在队列里不断堆积红色失败卡片。
 4. **越权惯性**：如果 `SOUL.md` 上半段写了「一步闭环免问直做」、底部才写三层路由，轻量模型（如 Flash）会在主聊天里直接跑 `pwsh`/查库/改配置。
 
-### v3.1 三层分工
+### v4 三层分工（Leader → 双底座 Analyze → Terra 三主力 Worker）
+
+闭环链路：**`Leader`（Helium） → 双常驻底座 `Analyze`（`0.🧭主控·AGY` + `0.🧭主控·Codex`） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨） → `Analyze` 验收 → `Leader` 明文回报**。
+
+- **双底座 `Analyze`**：`dispatch_branch.py --vendor auto|agy|codex`。默认 `auto` 100% 兼容 `analysis_chats[bot]`；显式 `--vendor agy|codex` 时读写独立注册表 `analysis_chats_by_vendor[bot][vendor]`，不破坏既有单聊会话，并保留同族顶配防误降级与手动 `claude` 锁保护。
+- **三主力 `Worker`**：`dispatch_execution.py --task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review`。`frontend|ui|docs` 优先 `helium`（回退 `terra`→`dsh`）；`backend|fix|ops` 优先 `terra`（回退 `helium`→`dsh`）；`bulk` 优先 `dsh`；`free` 仍仅限简单任务 `low` 与兜底。
+- **Grok X 实测分工表**：`Neon`=规划编排/安全审、`Carbon`=深度推理/复杂后端、`Sol`=均衡代码审/常规分析、`Astra`=极难攻坚/对抗找 Bug（不做开放轮询）、`Helium`=快速执行/UI/构建/并行子代理、`Terra`=仓库级可合并修复/后端边界、`DeepSeek`=极低成本批量编码/杂活、`Grok 4.7`=口碑偏弱仅手动不入自动主力池。
+- **Opus / Fable 简称硬规**：两者均须显式指定、绝不自动调用；说 **`5.5`** = AGY (`antigravity / claude-opus-5-5`)；说 **`5.6` / `fable`** = Claude Code (`claude / claude-opus-5-6` / `claude / claude-fable-5-2`，`switch_chat.py --to fable --owner-approved`)；泛说 **`Opus`** 未带版本先问选哪家；禁用 `oh-claude-fable-5-2`。
 
 | 层级 | 运行位置与默认模型 | 唯一职责 | 绝对禁区 |
 | :--- | :--- | :--- | :--- |

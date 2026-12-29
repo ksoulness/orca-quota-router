@@ -77,7 +77,7 @@ All owner messages enter the main chat first. Triage by task weight:
 One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; always use `switch_chat.py` instead of clicking the Orca composer or launching a brand-new chat (the chat keeps its own context).
 
 - `python <QUOTA_ROUTER_DIR>\switch_chat.py inspect --session <id>` — 回读该聊天实时的 `agent / model / effort`。
-- `python <QUOTA_ROUTER_DIR>\switch_chat.py switch --session <id> --to dsh|neon|sol|claude|lite|free|helium|carbon|astra|opus|pjdsh|pjpi [--owner-approved]` — 原地切到指定档位（也可用 `--agent/--model/--effort` 精确指定）；跨 Agent 目标与受保护/手动专属模型（含 `claude`）必须带 `--owner-approved`；`claude` 仅手动切换/指定，不参与自动兜底，原聊天上下文原地承接；**点名 Opus 且当次未指定底座时，必须先问老大选 Claude Code（`--to claude` · `claude-opus-5-6 / high`）还是 AGY（`--to opus` · `claude-opus-5-5 / high`），禁止擅自固定或默认。**
+- `python <QUOTA_ROUTER_DIR>\switch_chat.py switch --session <id> --to dsh|neon|sol|claude|lite|free|helium|carbon|astra|opus|fable|pjdsh|pjpi [--owner-approved]` — 原地切到指定档位（也可用 `--agent/--model/--effort` 精确指定）；跨 Agent 目标与受保护/手动专属模型（含 `claude` / `fable`）必须带 `--owner-approved`；`claude` / `fable` 仅手动切换/指定，不参与自动兜底，原聊天上下文原地承接；**点名 Opus 且当次未指定底座时，必须先问老大选 `5.6` Claude Code（`--to claude` · `claude-opus-5-6 / high`）还是 `5.5` AGY（`--to opus` · `claude-opus-5-5 / high`），禁止擅自固定或默认。**
 - `python <QUOTA_ROUTER_DIR>\switch_chat.py rescue --session <id>` — 采集实时额度并对撞限聊天做原地救援切换。
 - `python <QUOTA_ROUTER_DIR>\switch_chat.py status` — 检查旁路 CLI（Sidecar CLI）是否就绪。
 
@@ -109,8 +109,21 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
   - Keep the report concise and conclusion-first; list any options needing the owner's decision so Layer 1 can answer the owner and raise the right-sidebar `Needs you` item.
   - **Anti-swallow reminder (required)**: when replying to Layer 1, append one short reminder line at the end (or start) of the body — `【请第一层在主聊天底部用 3-5 句明文向老大总结本结论，勿因卡片折叠只写「下一步」或 NO_REPLY】` — so Layer 1 still reports plainly to the owner even with long context or Orca's `don't repeat` hint.
 - Once planning is ready, **Layer 2 directly dispatches Layer 3 `[工作者]` child workers** (`dispatch_execution.py`, auto-closing 2m after completion):
-  - Default execution: `--choice auto --complexity low|medium|high` (`low` → free `free` pool, `group/lite` retired; auto-route to AGY `helium` when Neon weekly `>= 30%` & 5h `>= 10%` to save wb2api credits, fallback to `dsh` with `effort=low`/`high`; explicit `--choice dsh|free|helium` still supported).
+  - Default execution: `--choice auto --complexity low|medium|high [--task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review]` (`low` → free `free` pool; `frontend|ui|docs` → `helium`→`terra`→`dsh`; `backend|fix|ops` → `terra`→`helium`→`dsh`; `bulk` → `dsh`; `auto` → `helium` when abundant or `<=48h` before reset, else `terra` if GPT Pro eligible, else `dsh`).
   - **Only exception**: when the owner explicitly approves "let Neon/Sol execute it itself", STILL do not work inside Layer 2 — spawn a Layer 3 `[工作者]` with `--choice self-neon --owner-approved` or `--choice self-sol --owner-approved`.
+- **v4 Closed-Loop Architecture**: **`Leader`（Helium） → 双常驻底座 `Analyze`（`0.🧭主控·AGY` + `0.🧭主控·Codex`，`dispatch_branch.py --vendor auto|agy|codex`） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨，`dispatch_execution.py --task-kind ...`） → `Analyze` 验收 → `Leader` 明文回报**。
+- **Grok X Real-World Model Division & Opus Shorthand Rule**:
+  | Model | Channel | Strength / Role |
+  | --- | --- | --- |
+  | `Neon` | AGY (`antigravity`) | 规划编排 / 安全审 / 主力分析 |
+  | `Carbon` | AGY (`antigravity`) | 深度推理 / 复杂后端（显式/升档） |
+  | `Sol` | Magpie (`codex`) | 均衡代码审 / 常规分析 |
+  | `Astra` | Magpie (`codex`) | 极难攻坚 / 对抗找 Bug（不做开放轮询） |
+  | `Helium` | AGY (`antigravity`) | 快速执行 / UI / 前端 / 文档 / 并行子代理 |
+  | `Terra` | Magpie (`codex`) | 仓库级可合并修复 / 后端边界 / 运维（`--choice terra`） |
+  | `DeepSeek` | Magpie (`dsh`) | 极低成本批量编码 / 杂活（`--task-kind bulk`）；`free` 仅简单任务 `low` 与兜底 |
+  | `Grok 4.7` | 手动按需 | 口碑偏弱，不入自动主力池，仅显式手动调用 |
+  - **Opus / Fable 简称硬规**：两者均须老大显式指定、绝不自动调用；说 **`5.5`** = AGY (`antigravity / claude-opus-5-5`)；说 **`5.6` / `fable`** = Claude Code (`claude / claude-opus-5-6` / `claude / claude-fable-5-2`，`switch_chat.py --to fable --owner-approved`)；泛说 **`Opus`** 未带版本先问选哪家；禁用 `oh-claude-fable-5-2`。
 - **Smart Dispatch Decision Rules for `0.🧭主控` (6 Rules)**:
   1. **Parallel Multi-Pack (`dispatch_execution.py` called multiple times)**: When subtasks are independent with NO conflicting edits to the same files (cross-host / independent modules / read-only audits), launch multiple `[工作者]` workers concurrently, wait for ALL `worker_done` receipts, verify and aggregate, then report back **once** to Layer 1. **NEVER parallelize work that edits the same set of files.**
   2. **Continue Same Dispatch (`dispatch_execution.py --continue-dispatch <dispatch_id> --task "..." --handoff "..." [--subject "..."]`)**: For rework, small bug fixes, or follow-up closing criteria of the SAME work where the original worker has not drifted and is under the **80-step** limit, prefer waking and reusing `dispatch:<id>` to preserve context and save tokens (normalizes `ctx_xxx` or `dispatch:ctx_xxx`; sends via `orca orchestration send`, never spawns a new worker).

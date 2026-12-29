@@ -161,6 +161,12 @@
             "effort": "medium",
             "display": "agy-GeminiHelium"
           },
+          "terra": {
+            "agent": "codex",
+            "model": "nas/group/gpt-6-1-terra",
+            "effort": "medium",
+            "display": "codex-terra6.1（Magpie GPT 主力）"
+          },
           "self-neon": {
             "agent": "antigravity",
             "model": "gemini-4-neon",
@@ -371,6 +377,7 @@
     "note": "0-Token 工作者停滞/弹窗看门狗（Win 事项 433 方案 1）：waitingOnHuman == yes（或 blocked/waiting_permission）立刻告警；state == working 且 >= stalled_minutes 无活动推进才告警（硬夹在 20~30 分钟之间）。纯只读 orca agent list / worker-list / worker-show，绝不消耗 Token。"
   },
   "analysis_chats": {},
+  "analysis_chats_by_vendor": {},
   "freecode": {
     "enabled": false,
     "plugin_dir": "<DSH_PROFILE_DIR>/node_modules/dsh-freecode-connect",

@@ -28,19 +28,21 @@ from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 OWNER_APPROVED_CHOICES = frozenset({"self-neon", "self-sol"})
 COMPLEXITY_LEVELS = ("low", "medium", "high")
-EXECUTION_CHOICES = ("freecode", "dsh", "free", "lite", "helium", "auto", "self-neon", "self-sol")
+TASK_KINDS = ("auto", "frontend", "ui", "docs", "backend", "fix", "ops", "bulk", "review")
+EXECUTION_CHOICES = ("freecode", "dsh", "free", "lite", "helium", "terra", "auto", "self-neon", "self-sol")
 EXECUTION_DEFAULTS = {
     "freecode": ("dsh", "freecode/deepseek-flash-1214", "low"),
     "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "low"),
-    "free": ("dsh", "nas/group/free", "default"),
-    "lite": ("dsh", "nas/group/free", "default"),  # retired alias -> free
+    "free": ("dsh", "nas/group/free", "low"),
+    "lite": ("dsh", "nas/group/free", "low"),  # retired alias -> free
     "helium": ("antigravity", "gemini-helium", "medium"),
+    "terra": ("codex", "nas/group/gpt-6-1-terra", "medium"),
     "self-neon": ("antigravity", "gemini-4-neon", "high"),
     "self-sol": ("codex", "nas/group/gpt-6-2-sol", "medium"),
 }
 
 DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
-    "prefer_freecode_first": False,
+    "prefer_freecode_first": True,
     "freecode_fallback_chain": ["freecode", "wb2api", "helium", "free"],
     "wb2api_min_remaining_percent": 10.0,
     "prefer_helium_for_medium": True,
@@ -229,7 +231,7 @@ def _read_freecode_quota_via_plugin(plugin_dir: str | Path) -> dict[str, Any]:
     """Read client-safe quota preview via dsh-freecode-connect lib/quota.js readFreecodeQuota()."""
     raw_dir = str(plugin_dir or "").strip()
     if not raw_dir:
-        return {"ok": False, "code": "quota_plugin_unconfigured"}
+        return {"ok": False, "code": "quota_plugin_missing"}
     quota_js = Path(raw_dir) / "lib" / "quota.js"
     if not quota_js.is_file():
         return {"ok": False, "code": "quota_plugin_missing"}
@@ -655,17 +657,114 @@ def _extract_neon_remaining(snapshot: dict[str, Any] | None) -> tuple[float | No
     return weekly, h5
 
 
+def _short_window_ok(short_win: Any, short_floor: float = 2.0) -> bool:
+    if short_win is None:
+        return True
+    if not isinstance(short_win, dict):
+        return True
+    st = str(short_win.get("status") or "").strip().lower()
+    if st in ("not_reported", "unknown", "unavailable", ""):
+        pct = _to_float(short_win.get("remaining_percent"))
+        return pct is None or pct > short_floor
+    if st in ("exhausted", "depleted", "over_limit", "blocked"):
+        return False
+    pct = _to_float(short_win.get("remaining_percent"))
+    if pct is None:
+        return True
+    return pct > short_floor
+
+
+def _gpt_pro_quota_eligible(snapshot: dict[str, Any] | None) -> bool:
+    """Return True when GPT Pro pool is eligible for Layer 3 `terra` execution."""
+    if not isinstance(snapshot, dict):
+        return False
+    routing = snapshot.get("routing") or {}
+    decision = routing.get("decision") or {}
+    dynamic_budget = routing.get("dynamic_budget") or {}
+    raw_thr = _to_float(routing.get("threshold_percent"))
+    default_floor = raw_thr if raw_thr is not None else 10.0
+
+    # Check entries for any GPT Pro 5h window reported exhausted
+    entries = snapshot.get("entries")
+    pro_5h_ok = True
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("provider") != "gpt-sol":
+                continue
+            if str(entry.get("plan") or "").strip().lower() != "pro":
+                continue
+            if str(entry.get("window") or "").strip().lower() == "5h":
+                if not _short_window_ok(entry):
+                    pro_5h_ok = False
+                    break
+
+    gpt_db = dynamic_budget.get("gpt-sol") if isinstance(dynamic_budget, dict) else None
+    if isinstance(gpt_db, dict):
+        tier = str(gpt_db.get("budget_tier") or "").strip().lower()
+        if tier == "exhausted":
+            return False
+        if not pro_5h_ok:
+            return False
+        if gpt_db.get("short_window_exhausted") is True:
+            return False
+        if "short_window" in gpt_db and not _short_window_ok(gpt_db.get("short_window")):
+            return False
+        rem = _to_float(gpt_db.get("remaining_percent"))
+        floor = _to_float(gpt_db.get("dynamic_floor"))
+        if floor is None:
+            floor = default_floor
+        if rem is not None:
+            return rem > floor
+
+    sol_candidates = routing.get("sol_candidates")
+    if isinstance(sol_candidates, list):
+        for cand in sol_candidates:
+            if not isinstance(cand, dict):
+                continue
+            if str(cand.get("plan") or "").strip().lower() != "pro":
+                continue
+            if not _short_window_ok(cand.get("short_window")):
+                continue
+            if cand.get("eligible") is True:
+                return True
+            if cand.get("status") not in (None, "ok"):
+                continue
+            rem = _to_float(cand.get("remaining_percent"))
+            floor = _to_float(cand.get("dynamic_floor"))
+            if floor is None:
+                floor = default_floor
+            if rem is not None and rem > floor and pro_5h_ok:
+                return True
+
+    if (
+        decision.get("provider") == "gpt-sol"
+        and str(decision.get("plan") or "").strip().lower() == "pro"
+        and decision.get("status") == "ok"
+        and pro_5h_ok
+        and _short_window_ok(decision.get("short_window"))
+    ):
+        return True
+
+    return False
+
+
 def resolve_auto_choice(
     snapshot: dict[str, Any] | None,
     *,
     complexity: str = "medium",
+    task_kind: str = "auto",
     config: dict[str, Any] | None = None,
     freecode_status: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """``--choice auto``：freecode 启用时按 freecode -> wb2api(dsh) -> helium -> free 路由；未启用时保持现役逻辑。"""
+    """``--choice auto``：按 task-kind 与实时额度智能分流（Helium / Terra / DeepSeek / free）。"""
     level = str(complexity or "medium").strip().lower()
     if level not in COMPLEXITY_LEVELS:
         level = "medium"
+    kind = str(task_kind or "auto").strip().lower()
+    if kind not in TASK_KINDS:
+        kind = "auto"
 
     policy_cfg = _get_execution_routing_policy(config)
     fc_cfg = _get_freecode_config(config)
@@ -691,6 +790,7 @@ def resolve_auto_choice(
 
     helium_state = _evaluate_helium_routing(snapshot, policy_cfg)
     helium_ok = helium_state["helium_ok"]
+    terra_ok, _ = execution_choice_allowed("terra", snapshot)
     regular_abundant = helium_state["regular_abundant"]
     before_reset_window = helium_state["before_reset_window"]
     helium_abundant = helium_state["prefer_helium"]
@@ -703,6 +803,7 @@ def resolve_auto_choice(
 
     info: dict[str, Any] = {
         "complexity": level,
+        "task_kind": kind,
         "provider": provider,
         "provider_budget_tier": provider_tier,
         "budget_tiers": tiers,
@@ -714,6 +815,7 @@ def resolve_auto_choice(
         "wb2api_status": wb2api_status,
         "wb2api_remaining_percent": wb2api_pct,
         "helium_available": helium_ok,
+        "terra_available": terra_ok,
         "helium_abundant": helium_abundant,
         "freecode_first": freecode_first,
         "freecode": None,
@@ -722,6 +824,33 @@ def resolve_auto_choice(
         "recommended_effort": None,
         "hint": None,
     }
+
+    if kind in ("frontend", "ui", "docs"):
+        if helium_ok:
+            choice, reason = "helium", f"task_kind_{kind}_prefer_helium"
+        elif terra_ok:
+            choice, reason = "terra", f"task_kind_{kind}_fallback_terra"
+        else:
+            choice, reason = "dsh", f"task_kind_{kind}_fallback_dsh"
+        info["choice"] = choice
+        info["reason"] = reason
+        return choice, info
+
+    if kind in ("backend", "fix", "ops"):
+        if terra_ok:
+            choice, reason = "terra", f"task_kind_{kind}_prefer_terra"
+        elif helium_ok:
+            choice, reason = "helium", f"task_kind_{kind}_fallback_helium"
+        else:
+            choice, reason = "dsh", f"task_kind_{kind}_fallback_dsh"
+        info["choice"] = choice
+        info["reason"] = reason
+        return choice, info
+
+    if kind == "bulk":
+        info["choice"] = "dsh"
+        info["reason"] = "task_kind_bulk_prefer_dsh"
+        return "dsh", info
 
     if freecode_first:
         fc_status = freecode_status if freecode_status is not None else probe_freecode_status(config)
@@ -756,6 +885,8 @@ def resolve_auto_choice(
             choice, reason = "helium", "before_reset_prefer_helium"
         elif regular_abundant:
             choice, reason = "helium", "complexity_high_prefer_helium"
+        elif not helium_ok and terra_ok:
+            choice, reason = "terra", "complexity_high_helium_unavailable_terra"
         else:
             choice, reason = "dsh", "complexity_high_default_dsh"
             info["recommended_effort"] = "high"
@@ -770,6 +901,8 @@ def resolve_auto_choice(
             choice, reason = "helium", "before_reset_prefer_helium"
         elif regular_abundant and (prefer_helium_for_medium or wb2api_low):
             choice, reason = "helium", "wb2api_save_prefer_helium"
+        elif not helium_ok and terra_ok:
+            choice, reason = "terra", "complexity_medium_helium_unavailable_terra"
         else:
             choice, reason = "dsh", "complexity_medium_default_dsh"
 
@@ -822,6 +955,10 @@ def execution_choice_allowed(
             if weekly is not None and weekly > floor and (h5 is None or h5 > short_floor):
                 return True, "helium_shares_neon_eligible_agy_quota"
         return False, "helium_requires_neon_eligible_agy_quota"
+    if choice == "terra":
+        if _gpt_pro_quota_eligible(snapshot):
+            return True, "terra_uses_eligible_gpt_pro_quota"
+        return False, "terra_requires_eligible_gpt_quota"
     if choice == "self-neon":
         return True, "owner_approved_self_neon_worker"
     if choice == "self-sol":
@@ -943,7 +1080,13 @@ def main() -> int:
         "--complexity",
         choices=COMPLEXITY_LEVELS,
         default="medium",
-        help="Task complexity for --choice auto: low->free / medium|high->helium when Neon abundant, else dsh(low/high).",
+        help="Task complexity for --choice auto: low->free / medium|high->helium when Neon abundant, else terra/dsh.",
+    )
+    parser.add_argument(
+        "--task-kind",
+        choices=TASK_KINDS,
+        default="auto",
+        help="Optional v4 task kind routing for --choice auto: frontend|ui|docs->helium, backend|fix|ops->terra, bulk->dsh.",
     )
     parser.add_argument("--owner-approved", action="store_true", help="Required for self-neon / self-sol.")
     parser.add_argument(
@@ -1050,7 +1193,7 @@ def main() -> int:
         and not args.strict_choice
         and bool(policy_cfg.get("redirect_dsh_to_helium", False))
     )
-    if choice in ("freecode", "helium", "auto") or should_redirect_dsh:
+    if choice in ("freecode", "helium", "terra", "auto") or should_redirect_dsh:
         snapshot = load_quota_snapshot_cached(args.config, config)
 
     fc_status_override: dict[str, Any] | None = None
@@ -1061,6 +1204,7 @@ def main() -> int:
         choice, auto_info = resolve_auto_choice(
             snapshot,
             complexity=args.complexity,
+            task_kind=args.task_kind,
             config=config,
             freecode_status=fc_status_override,
         )
@@ -1175,6 +1319,7 @@ def main() -> int:
                     "auto_close_after_done": not args.keep_open,
                     "choice": choice,
                     "complexity": args.complexity,
+                    "task_kind": args.task_kind,
                     "auto_resolution": auto_info,
                     "auto_routing": auto_info,
                     "redirected_from": redirected_from,

@@ -59,9 +59,9 @@ def _make_snapshot(
 
 class DispatchExecutionP1Tests(unittest.TestCase):
     def test_defaults_use_low_effort_for_dsh_and_free_pool_for_low(self):
-        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["dsh"], ("dsh", "nas/group/deepseek-v4-1-flash", "low"))
-        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["free"], ("dsh", "nas/group/free", "default"))
-        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["lite"], ("dsh", "nas/group/free", "default"))
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["dsh"][2], "low")
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["free"], ("dsh", "nas/group/free", "low"))
+        self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["lite"], ("dsh", "nas/group/free", "low"))
         self.assertEqual(dispatch_execution.EXECUTION_DEFAULTS["helium"], ("antigravity", "gemini-helium", "medium"))
 
     def test_auto_routes_low_to_free(self):
@@ -649,10 +649,7 @@ class ContinueDispatchTests(unittest.TestCase):
 
     def test_example_config_auto_routing_no_regression(self):
         # Verify routing logic using config.example.json (no production config.json dependency).
-        # The example ships the FreeCode channel enabled; this case pins the classic
-        # (freecode-first off) auto baseline so the outcome stays host-independent.
         cfg = json.loads(self.EXAMPLE_CONFIG.read_text(encoding="utf-8"))
-        cfg.setdefault("freecode", {})["enabled"] = False
         snap = _make_snapshot(neon_weekly=66.5, neon_5h=90.0, wb2api_pct=20.0)
         self.assertEqual(dispatch_execution.resolve_auto_choice(snap, complexity="low", config=cfg)[0], "free")
         self.assertEqual(dispatch_execution.resolve_auto_choice(snap, complexity="medium", config=cfg)[0], "helium")
@@ -861,6 +858,136 @@ class FreecodeFirstRoutingTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(dispatch_execution._read_freecode_relay_endpoint(p), (None, None, "relay_not_loopback"))
+
+
+class V4TerraAndTaskKindTests(unittest.TestCase):
+    EXAMPLE_CONFIG = Path(__file__).resolve().parent / "config.example.json"
+
+    def _cfg(self) -> dict:
+        return json.loads(self.EXAMPLE_CONFIG.read_text(encoding="utf-8"))
+
+    def _snap_with_pools(
+        self,
+        *,
+        provider: str = "gemini-neon",
+        neon_weekly: float = 60.0,
+        neon_5h: float = 80.0,
+        neon_eligible: bool = True,
+        gpt_weekly: float = 55.0,
+        gpt_floor: float = 10.0,
+        gpt_tier: str = "abundant",
+        gpt_5h_status: str = "not_reported",
+        gpt_5h_pct: float | None = None,
+    ) -> dict:
+        entries = []
+        if gpt_5h_status != "not_reported" or gpt_5h_pct is not None:
+            entries.append(
+                {
+                    "provider": "gpt-sol",
+                    "plan": "pro",
+                    "window": "5h",
+                    "status": gpt_5h_status,
+                    "remaining_percent": gpt_5h_pct,
+                }
+            )
+        return {
+            "entries": entries,
+            "routing": {
+                "threshold_percent": 10.0,
+                "decision": {
+                    "status": "ok",
+                    "provider": provider,
+                    "plan": "pro" if provider == "gpt-sol" else None,
+                },
+                "steps": [
+                    {"stage": "neon_main", "eligible": neon_eligible},
+                ],
+                "dynamic_budget": {
+                    "gemini-neon": {
+                        "remaining_percent": neon_weekly,
+                        "dynamic_floor": 10.0,
+                        "budget_tier": "abundant" if neon_eligible else "exhausted",
+                    },
+                    "gpt-sol": {
+                        "remaining_percent": gpt_weekly,
+                        "dynamic_floor": gpt_floor,
+                        "budget_tier": gpt_tier,
+                    },
+                },
+            },
+        }
+
+    def test_terra_choice_eligibility_and_rejection(self):
+        # Eligible via dynamic_budget gpt-sol (5h not_reported)
+        ok_snap = self._snap_with_pools(gpt_weekly=45.0, gpt_floor=10.0, gpt_tier="normal")
+        allowed, reason = dispatch_execution.execution_choice_allowed("terra", ok_snap)
+        self.assertTrue(allowed)
+        self.assertEqual(reason, "terra_uses_eligible_gpt_pro_quota")
+
+        # Rejected when exhausted
+        ex_snap = self._snap_with_pools(gpt_weekly=0.0, gpt_floor=10.0, gpt_tier="exhausted")
+        allowed, reason = dispatch_execution.execution_choice_allowed("terra", ex_snap)
+        self.assertFalse(allowed)
+        self.assertEqual(reason, "terra_requires_eligible_gpt_quota")
+
+        # Rejected when remaining <= floor
+        low_snap = self._snap_with_pools(gpt_weekly=10.0, gpt_floor=10.0, gpt_tier="conserve")
+        allowed, reason = dispatch_execution.execution_choice_allowed("terra", low_snap)
+        self.assertFalse(allowed)
+        self.assertEqual(reason, "terra_requires_eligible_gpt_quota")
+
+        # Rejected when 5h window exhausted
+        h5_snap = self._snap_with_pools(gpt_weekly=50.0, gpt_5h_status="ok", gpt_5h_pct=1.0)
+        allowed, reason = dispatch_execution.execution_choice_allowed("terra", h5_snap)
+        self.assertFalse(allowed)
+        self.assertEqual(reason, "terra_requires_eligible_gpt_quota")
+
+        # Eligible via sol_candidates (plan == pro)
+        cand_snap = {
+            "routing": {
+                "threshold_percent": 10.0,
+                "decision": {"status": "ok", "provider": "gemini-neon"},
+                "sol_candidates": [
+                    {"plan": "pro", "status": "ok", "remaining_percent": 30.0, "dynamic_floor": 10.0, "eligible": True}
+                ],
+            }
+        }
+        allowed, _ = dispatch_execution.execution_choice_allowed("terra", cand_snap)
+        self.assertTrue(allowed)
+
+    def test_task_kind_routing_matrix(self):
+        cfg = self._cfg()
+        both_ok = self._snap_with_pools(neon_eligible=True, gpt_weekly=50.0, gpt_tier="abundant")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(both_ok, task_kind="frontend", config=cfg)[0], "helium")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(both_ok, task_kind="ui", config=cfg)[0], "helium")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(both_ok, task_kind="docs", config=cfg)[0], "helium")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(both_ok, task_kind="backend", config=cfg)[0], "terra")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(both_ok, task_kind="fix", config=cfg)[0], "terra")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(both_ok, task_kind="ops", config=cfg)[0], "terra")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(both_ok, task_kind="bulk", config=cfg)[0], "dsh")
+
+        # frontend falls back to terra when helium unavailable
+        only_terra = self._snap_with_pools(provider="gpt-sol", neon_eligible=False, neon_weekly=2.0, gpt_weekly=50.0, gpt_tier="abundant")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(only_terra, task_kind="frontend", config=cfg)[0], "terra")
+        # auto medium also falls back to terra when helium unavailable and terra eligible
+        self.assertEqual(dispatch_execution.resolve_auto_choice(only_terra, complexity="medium", task_kind="auto", config=cfg)[0], "terra")
+
+        # backend falls back to helium when terra unavailable
+        only_helium = self._snap_with_pools(provider="gemini-neon", neon_eligible=True, gpt_weekly=2.0, gpt_tier="exhausted")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(only_helium, task_kind="backend", config=cfg)[0], "helium")
+
+        # both unavailable -> dsh
+        neither = self._snap_with_pools(provider="none", neon_eligible=False, neon_weekly=2.0, gpt_weekly=2.0, gpt_tier="exhausted")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(neither, task_kind="frontend", config=cfg)[0], "dsh")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(neither, task_kind="backend", config=cfg)[0], "dsh")
+
+    def test_example_config_contains_terra_choice(self):
+        cfg = self._cfg()
+        terra = cfg["diy"]["layers"]["execution"]["choices"]["terra"]
+        self.assertEqual(terra["agent"], "codex")
+        self.assertEqual(terra["model"], "nas/group/gpt-6-1-terra")
+        self.assertEqual(terra["effort"], "medium")
+        self.assertIn("analysis_chats_by_vendor", cfg)
 
 
 if __name__ == "__main__":

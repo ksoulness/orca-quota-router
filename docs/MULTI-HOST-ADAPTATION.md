@@ -4,6 +4,9 @@
 
 ## 1. 两类典型宿主对比
 
+> **v4 三层闭环**：`Leader`（Helium） → 双常驻底座 `Analyze`（`0.🧭主控·AGY` + `0.🧭主控·Codex`，`--vendor agy|codex`） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨，`--task-kind`） → `Analyze` 验收 → `Leader` 明文回报。
+> **Grok X 分工与 Opus 简称**：`Neon`=规划编排/安全审、`Carbon`=深度推理/复杂后端、`Sol`=均衡代码审、`Astra`=极难攻坚（不做开放轮询）、`Helium`=快速执行/UI/构建/并行子代理、`Terra`=仓库级可合并修复/后端边界、`DeepSeek`=极低成本批量编码/杂活、`Grok 4.7`=仅手动。Opus/Fable 须显式指定：`5.5`=AGY `claude-opus-5-5`，`5.6`/`fable`=Claude Code，泛说 `Opus` 先问选哪家；禁用 `oh-claude-fable-5-2`。
+
 | 维度 | `dsh_host`（如主控机） | `codex_only_host`（如独立工作机） |
 | :--- | :--- | :--- |
 | L1 主聊天（`diy.layers.router`） | `dsh` / `nas/group/deepseek-v4-1-flash` | `codex` / `nas-magpie/group/deepseek-v4-1-flash` |

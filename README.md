@@ -29,7 +29,24 @@
 
 ---
 
-## 核心架构（v3.1 三层强分流 + Router 总监督）
+## 核心架构（v4 三层强分流：Leader → 双底座 Analyze → Terra 三主力 Worker）
+
+**闭环链路**：`Leader`（Helium） → 双常驻底座 `Analyze`（`0.🧭主控·AGY` + `0.🧭主控·Codex`，`dispatch_branch.py --vendor auto|agy|codex`，注册表 `analysis_chats_by_vendor`，兼容既有 `analysis_chats`） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨，`dispatch_execution.py --task-kind ...`） → `Analyze` 验收 → `Leader` 明文回报。
+
+### Grok X 公开实测分工表 & Opus 简称硬规
+
+| 模型 | 渠道 | 实测定位 / 推荐用途 |
+| :--- | :--- | :--- |
+| **`Neon`** | AGY (`antigravity`) | 规划编排 / 安全审 / 主力分析 |
+| **`Carbon`** | AGY (`antigravity`) | 深度推理 / 复杂后端（显式/升档） |
+| **`Sol`** | Magpie (`codex`) | 均衡代码审 / 常规分析 |
+| **`Astra`** | Magpie (`codex`) | 极难攻坚 / 对抗找 Bug（不做开放轮询） |
+| **`Helium`** | AGY (`antigravity`) | 快速执行 / UI / 前端 / 文档 / 并行子代理 |
+| **`Terra`** | Magpie (`codex`) | 仓库级可合并修复 / 后端边界 / 运维（`--choice terra`） |
+| **`DeepSeek`** | Magpie (`dsh`) | 极低成本批量编码 / 杂活（`--task-kind bulk`）；`free` 仅简单任务 `low` 与兜底 |
+| **`Grok 4.7`** | 手动按需 | 口碑偏弱，不入自动主力池，仅显式手动调用 |
+
+> **Opus / Fable 简称硬规**：两者均须显式指定、绝不自动调用；说 **`5.5`** = AGY (`antigravity / claude-opus-5-5`)；说 **`5.6` / `fable`** = Claude Code (`claude / claude-opus-5-6` / `claude / claude-fable-5-2`，`switch_chat.py --to fable --owner-approved`)；泛说 **`Opus`** 未带版本先问选哪家；禁用 `oh-claude-fable-5-2`。
 
 ```mermaid
 flowchart TD

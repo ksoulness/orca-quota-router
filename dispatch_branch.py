@@ -37,6 +37,11 @@ COLLECTOR = ROOT / "collect_quota.py"
 # - 省流 `conserve` 档**只在新建 `0.🧭主控` / 换卷 rebuild 定档时**把默认 `high` 自动降为 `medium`，
 #   已在热聊中的固定分析聊绝不因为 effort 差异中途横跳（防上下文断裂）。
 EFFORT_CHOICES = ("low", "medium", "high", "xhigh")
+VENDOR_CHOICES = ("auto", "agy", "codex")
+VENDOR_BASE_TITLES = {
+    "agy": "0.🧭主控·AGY",
+    "codex": "0.🧭主控·Codex",
+}
 CONSERVE_DOWNGRADE_FROM = "high"
 CONSERVE_DOWNGRADE_TO = "medium"
 
@@ -94,6 +99,79 @@ def update_analysis_chat_record(
             lock_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def update_vendor_analysis_chat_record(
+    bot: str,
+    vendor: str,
+    record: dict[str, Any],
+    path: str | Path | None = None,
+    *,
+    timeout_seconds: float = 20.0,
+) -> dict[str, Any]:
+    """Concurrency-safe read-modify-write for config.json -> analysis_chats_by_vendor[bot][vendor].
+
+    Never modifies the legacy `analysis_chats[bot]` entry.
+    """
+    target = Path(path) if path else CONFIG_PATH
+    lock_path = target.with_name(f"{target.name}.lock")
+    deadline = time.monotonic() + timeout_seconds
+    fd: int | None = None
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            os.write(fd, f"{os.getpid()}".encode("ascii"))
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock_path.stat().st_mtime > 60.0:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out waiting for config lock: {lock_path}")
+            time.sleep(0.08)
+    try:
+        latest = load_config(target)
+        by_vendor = latest.setdefault("analysis_chats_by_vendor", {})
+        bot_map = by_vendor.get(bot)
+        if not isinstance(bot_map, dict):
+            bot_map = {}
+            by_vendor[bot] = bot_map
+        bot_map[vendor] = record
+        save_config(latest, target)
+        return latest
+    finally:
+        if fd is not None:
+            os.close(fd)
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def resolve_existing_vendor_analysis_chat(
+    bot_name: str,
+    vendor: str,
+    config: dict[str, Any],
+) -> tuple[str | None, str | None]:
+    """Look up a Bot's registered vendor-specific Layer 2 chat in analysis_chats_by_vendor[bot][vendor]."""
+    by_vendor = config.get("analysis_chats_by_vendor")
+    if not isinstance(by_vendor, dict):
+        return None, None
+    bot_map = by_vendor.get(bot_name)
+    if not isinstance(bot_map, dict):
+        for k, v in by_vendor.items():
+            if k.strip().lower() == bot_name.strip().lower() and isinstance(v, dict):
+                bot_map = v
+                break
+    if not isinstance(bot_map, dict):
+        return None, None
+    rec = bot_map.get(vendor)
+    if isinstance(rec, dict) and str(rec.get("session_id") or "").strip():
+        return str(rec["session_id"]).strip(), str(rec.get("bot_id") or "").strip() or None
+    return None, None
 
 
 def _orca_json_safe(args: list[str], timeout: int = 20) -> dict[str, Any] | None:
@@ -678,6 +756,12 @@ def main() -> int:
         help="Layer 2 routing preset (default: auto = Neon<->Sol; claude requires --owner-approved).",
     )
     parser.add_argument(
+        "--vendor",
+        choices=VENDOR_CHOICES,
+        default="auto",
+        help="Dual-base Layer 2 vendor lock: auto (legacy analysis_chats), agy (0.🧭主控·AGY), codex (0.🧭主控·Codex).",
+    )
+    parser.add_argument(
         "--force-claude",
         action="store_true",
         help="Explicitly dispatch this Layer 2 task to manual-only Claude Code (requires --owner-approved).",
@@ -699,6 +783,8 @@ def main() -> int:
     args = parser.parse_args()
 
     force_claude = bool(args.force_claude or args.preset == "claude")
+    vendor = str(args.vendor or "auto").strip().lower()
+    use_vendor_registry = (vendor in ("agy", "codex")) and not force_claude
     config = load_config(args.config)
     snapshot = run_collector(args.config)
     if args.snapshot:
@@ -731,6 +817,27 @@ def main() -> int:
             "reason": "owner_forced_claude",
         }
         budget_tier = None
+    elif use_vendor_registry:
+        vendor_preset = "neon" if vendor == "agy" else "sol"
+        vendor_provider = "gemini-neon" if vendor == "agy" else "gpt-sol"
+        vendor_resolved = resolve_preset(vendor_preset, config, snapshot=snapshot)
+        route = {
+            "status": "ok",
+            "provider": vendor_provider,
+            "agent": vendor_resolved["agent"],
+            "model": vendor_resolved["model"],
+            "effort": vendor_resolved["effort"],
+            "plan": "pro" if vendor == "codex" else None,
+            "reason": f"vendor_locked_{vendor}",
+        }
+        budget_tier = resolve_budget_tier(snapshot, route)
+        detail = branch_spec_detail(
+            route,
+            config,
+            budget_tier=budget_tier,
+            effort_override=args.effort,
+            is_new_chat=True,
+        )
     else:
         if args.force_account:
             main_account = config["neon"]["roles"]["main"]["account"]
@@ -776,9 +883,14 @@ def main() -> int:
         if args.session:
             existing_session = args.session.strip()
         elif args.bot:
-            existing_session, resolved_bot_id = resolve_existing_analysis_chat(
-                args.bot, config, args.config
-            )
+            if use_vendor_registry:
+                existing_session, resolved_bot_id = resolve_existing_vendor_analysis_chat(
+                    args.bot, vendor, config
+                )
+            else:
+                existing_session, resolved_bot_id = resolve_existing_analysis_chat(
+                    args.bot, config, args.config
+                )
 
     # 省流自动降 medium 只在「新建 0.🧭主控 / 换卷 rebuild 定档」时生效；热聊复用绝不横跳。
     if not force_claude:
@@ -793,7 +905,11 @@ def main() -> int:
         detail["is_new_chat"] = existing_session is None
     agent, model, effort = detail["agent"], detail["model"], detail["effort"]
     conserve_downgraded = bool(detail["conserve_downgraded_effort"])
-    default_title = config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
+    default_title = (
+        VENDOR_BASE_TITLES[vendor]
+        if use_vendor_registry
+        else config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
+    )
     title = format_analysis_title(args.title or default_title, agent, model)
 
     if existing_session:
@@ -858,6 +974,8 @@ def main() -> int:
                             "switch_mode": switched["mode"],
                             "sessionId": existing_session,
                             "bot": args.bot,
+                            "vendor": args.vendor,
+                            **({"vendor_registry": True} if use_vendor_registry else {}),
                             "agent": effective_agent,
                             "model": effective_model,
                             "effort": effort,
@@ -894,6 +1012,8 @@ def main() -> int:
                     "switched": False,
                     "sessionId": existing_session,
                     "bot": args.bot,
+                    "vendor": args.vendor,
+                    **({"vendor_registry": True} if use_vendor_registry else {}),
                     "agent": effective_agent,
                     "model": effective_model,
                     "effort": effort,
@@ -984,17 +1104,27 @@ def main() -> int:
                     if a.get("orcaSessionId") == session_id and a.get("worktreeId"):
                         real_worktree = str(a["worktreeId"])
                         break
-            update_analysis_chat_record(
-                args.bot,
-                {
-                    **({"bot_id": bot_id} if bot_id else {}),
-                    "session_id": session_id,
-                    "title": title,
-                    "worktree": real_worktree,
-                    "updated_at": utc_now_iso(),
-                },
-                args.config,
-            )
+            record = {
+                **({"bot_id": bot_id} if bot_id else {}),
+                "session_id": session_id,
+                "title": title,
+                "worktree": real_worktree,
+                "updated_at": utc_now_iso(),
+            }
+            if use_vendor_registry:
+                record["vendor"] = vendor
+                update_vendor_analysis_chat_record(
+                    args.bot,
+                    vendor,
+                    record,
+                    args.config,
+                )
+            else:
+                update_analysis_chat_record(
+                    args.bot,
+                    record,
+                    args.config,
+                )
 
     print(
         json.dumps(
@@ -1003,6 +1133,8 @@ def main() -> int:
                 "routed": True,
                 "reused_fixed_analysis_chat": False,
                 "registered_bot": args.bot if (args.bot and session_id) else None,
+                "vendor": args.vendor,
+                **({"vendor_registry": True} if use_vendor_registry else {}),
                 "sessionId": session_id,
                 "agent": agent,
                 "model": model,

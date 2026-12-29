@@ -669,5 +669,144 @@ class DispatchBranchAntiSwallowTests(unittest.TestCase):
         self.assertIn(self.REMINDER_LINE, skill_text)
 
 
+class DispatchBranchVendorTests(unittest.TestCase):
+    """v4 双底座 Analyze：`--vendor agy|codex` 使用独立 analysis_chats_by_vendor 且不破坏旧 analysis_chats。"""
+
+    def setUp(self):
+        example_path = os.path.join(os.path.dirname(dispatch_branch.__file__), "config.example.json")
+        self.example_cfg = json.loads(open(example_path, encoding="utf-8").read())
+        self.example_cfg["analysis_chats"] = {
+            "Demo": {"session_id": "legacy-demo-l2", "title": "0.🧭主控：分析与规划，Neon"}
+        }
+        self.example_cfg["analysis_chats_by_vendor"] = {}
+        self.snap = {
+            "routing": {
+                "decision": {
+                    "status": "ok",
+                    "provider": "gemini-neon",
+                    "account": "acct/demo",
+                    "remaining_percent": 60.0,
+                },
+                "dynamic_budget": {
+                    "gemini-neon": {"budget_tier": "abundant"},
+                    "gpt-sol": {"budget_tier": "normal"},
+                },
+            },
+            "entries": [],
+        }
+
+    def test_vendor_agy_and_codex_create_independent_records_without_touching_legacy(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text(json.dumps(self.example_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            for vendor, expected_sid, expected_title, expected_agent in (
+                ("agy", "sid-agy-1", "0.🧭主控·AGY，Neon", "antigravity"),
+                ("codex", "sid-codex-1", "0.🧭主控·Codex，Sol", "codex"),
+            ):
+                def fake_run(cmd, **kwargs):
+                    if cmd[:3] == [ORCA_BIN, "agent", "launch"]:
+                        return mock.Mock(
+                            returncode=0,
+                            stdout=json.dumps({"ok": True, "result": {"outcome": {"sessionId": expected_sid}}}),
+                            stderr="",
+                        )
+                    if cmd[:3] == [ORCA_BIN, "chat", "rename"]:
+                        return mock.Mock(
+                            returncode=0,
+                            stdout=json.dumps({"ok": True, "result": {"name": expected_title}}),
+                            stderr="",
+                        )
+                    return mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"agents": []}}), stderr="")
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(dispatch_branch, "run_collector", return_value=self.snap))
+                    stack.enter_context(
+                        mock.patch.object(dispatch_branch, "resolve_bot_identity", return_value={"bot_id": "b-1", "chats": []})
+                    )
+                    stack.enter_context(mock.patch("subprocess.run", side_effect=fake_run))
+                    stack.enter_context(
+                        mock.patch(
+                            "sys.argv",
+                            ["dispatch_branch.py", "--bot", "Demo", "--vendor", vendor, "--config", str(cfg_path), "--task", "双底座测试"],
+                        )
+                    )
+                    m_print = stack.enter_context(mock.patch("builtins.print"))
+                    rc = dispatch_branch.main()
+
+                self.assertEqual(rc, 0)
+                payload = json.loads(m_print.call_args[0][0])
+                self.assertTrue(payload["launched"])
+                self.assertEqual(payload["vendor"], vendor)
+                self.assertTrue(payload["vendor_registry"])
+                self.assertEqual(payload["agent"], expected_agent)
+                self.assertEqual(payload["title"], expected_title)
+
+            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["analysis_chats"]["Demo"]["session_id"], "legacy-demo-l2")
+            self.assertEqual(saved["analysis_chats_by_vendor"]["Demo"]["agy"]["session_id"], "sid-agy-1")
+            self.assertEqual(saved["analysis_chats_by_vendor"]["Demo"]["codex"]["session_id"], "sid-codex-1")
+
+    def test_vendor_codex_reuses_and_preserves_astra(self):
+        cfg = json.loads(json.dumps(self.example_cfg))
+        cfg["analysis_chats_by_vendor"] = {
+            "Demo": {
+                "codex": {"session_id": "sid-codex-existing", "title": "0.🧭主控·Codex，Astra"}
+            }
+        }
+        switch_mock = mock.Mock(side_effect=AssertionError("should not downgrade Astra inside codex vendor"))
+
+        def fake_run(cmd, **kwargs):
+            return mock.Mock(
+                returncode=0,
+                stdout=json.dumps({"ok": True, "result": {"messageId": "msg-v"}}),
+                stderr="",
+            )
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(dispatch_branch, "load_config", return_value=cfg))
+            stack.enter_context(mock.patch.object(dispatch_branch, "run_collector", return_value=self.snap))
+            stack.enter_context(
+                mock.patch.object(
+                    dispatch_branch,
+                    "check_rollover_health",
+                    return_value={"checked": True, "messages": 2, "chars": 500, "rollover_recommended": False},
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    dispatch_branch,
+                    "resolve_chat_model_cli",
+                    return_value={"available": True, "source": "sidecar_pr67731", "command": ["node", "x"]},
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    dispatch_branch,
+                    "inspect_chat",
+                    return_value={"agent": "codex", "model": "nas/group/gpt-6-3-astra", "effort": "medium"},
+                )
+            )
+            stack.enter_context(mock.patch.object(dispatch_branch, "switch_chat", switch_mock))
+            stack.enter_context(mock.patch("subprocess.run", side_effect=fake_run))
+            stack.enter_context(
+                mock.patch("sys.argv", ["dispatch_branch.py", "--bot", "Demo", "--vendor", "codex", "--task", "保留 Astra"])
+            )
+            m_print = stack.enter_context(mock.patch("builtins.print"))
+            rc = dispatch_branch.main()
+
+        self.assertEqual(rc, 0)
+        payload = json.loads(m_print.call_args[0][0])
+        self.assertEqual(payload["vendor"], "codex")
+        self.assertTrue(payload["vendor_registry"])
+        self.assertTrue(payload["reused_fixed_analysis_chat"])
+        self.assertTrue(payload["premium_model_preserved"])
+        self.assertEqual(payload["model"], "nas/group/gpt-6-3-astra")
+        switch_mock.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

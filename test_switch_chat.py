@@ -502,6 +502,22 @@ class SwitchChatAndV3Tests(unittest.TestCase):
             "0.🧭主控：分析与规划，Claude",
         )
 
+    def test_resolve_preset_fable_requires_owner_approved(self):
+        with self.assertRaises(ValueError):
+            switch_chat.resolve_preset("fable", self.config, owner_approved=False)
+
+        resolved = switch_chat.resolve_preset("fable", self.config, owner_approved=True)
+        self.assertTrue(resolved["ok"])
+        self.assertEqual(resolved["preset"], "fable")
+        self.assertEqual(resolved["agent"], "claude")
+        self.assertEqual(resolved["model"], "claude-fable-5-2")
+        self.assertEqual(resolved["effort"], "high")
+        self.assertTrue(resolved["manual_only"])
+        self.assertEqual(
+            switch_chat.format_analysis_title("0.🧭主控：分析与规划，Neon", "claude", "claude-fable-5-2"),
+            "0.🧭主控：分析与规划，Fable",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
