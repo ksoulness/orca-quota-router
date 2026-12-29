@@ -976,8 +976,10 @@ class DualBaseVendorRolloverTests(unittest.TestCase):
     def test_select_extra_chats_excludes_dual_base_analysis_chats(self):
         chats = [
             {"id": "home-1", "title": "Home", "home": True},
-            {"id": "agy-l2", "title": "💎agy主控，Neon"},
-            {"id": "codex-l2", "title": "🧭gpt主控，Sol"},
+            {"id": "agy-l2", "title": "💎agy主控"},
+            {"id": "codex-l2", "title": "🧭gpt主控"},
+            {"id": "agy-l2-legacy-suffix", "title": "💎agy主控，Neon"},
+            {"id": "codex-l2-legacy-suffix", "title": "🧭gpt主控，Sol"},
             {"id": "reg-vendor-custom", "title": "自定义名"},
             {"id": "branch-1", "title": "普通支线"},
         ]
@@ -1034,14 +1036,14 @@ class DualBaseVendorRolloverTests(unittest.TestCase):
 
         self.assertEqual(rc, 0)
         payload = json.loads(m_print.call_args[0][0])
-        self.assertEqual(payload["title"], "🧭gpt主控，Sol")
+        self.assertEqual(payload["title"], "🧭gpt主控")
         self.assertEqual(payload["agent"], "codex")
         m_legacy.assert_not_called()
         m_vendor.assert_called_once()
         self.assertEqual(m_vendor.call_args[0][0], "Demo")
         self.assertEqual(m_vendor.call_args[0][1], "codex")
         self.assertEqual(m_vendor.call_args[0][2]["session_id"], "new-codex")
-        self.assertEqual(m_vendor.call_args[0][2]["title"], "🧭gpt主控，Sol")
+        self.assertEqual(m_vendor.call_args[0][2]["title"], "🧭gpt主控")
 
 
 if __name__ == "__main__":

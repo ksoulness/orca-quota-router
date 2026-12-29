@@ -1925,12 +1925,12 @@ class DualBaseVendorLockPatrolTests(unittest.TestCase):
             "auto_restore_after_reset": True,
         }
         cfg["analysis_chats"] = {
-            "Demo": {"session_id": "sid-agy", "title": "💎agy主控，Neon"}
+            "Demo": {"session_id": "sid-agy", "title": "💎agy主控"}
         }
         cfg["analysis_chats_by_vendor"] = {
             "Demo": {
-                "agy": {"session_id": "sid-agy", "title": "💎agy主控，Neon"},
-                "codex": {"session_id": "sid-codex", "title": "🧭gpt主控，Sol"},
+                "agy": {"session_id": "sid-agy", "title": "💎agy主控"},
+                "codex": {"session_id": "sid-codex", "title": "🧭gpt主控"},
             }
         }
         model_chats = {
@@ -1938,7 +1938,7 @@ class DualBaseVendorLockPatrolTests(unittest.TestCase):
                 {
                     "bot": "Demo",
                     "session_id": "sid-agy",
-                    "title": "💎agy主控，Neon",
+                    "title": "💎agy主控",
                     "agent": "antigravity",
                     "family": "gemini",
                     "model": "gemini-4-neon",
@@ -1948,7 +1948,7 @@ class DualBaseVendorLockPatrolTests(unittest.TestCase):
                 {
                     "bot": "Demo",
                     "session_id": "sid-codex",
-                    "title": "🧭gpt主控，Sol",
+                    "title": "🧭gpt主控",
                     "agent": "codex",
                     "family": "gpt",
                     "model": "nas/group/gpt-6-2-sol",

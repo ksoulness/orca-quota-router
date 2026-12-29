@@ -930,12 +930,11 @@ def main() -> int:
         detail["is_new_chat"] = existing_session is None
     agent, model, effort = detail["agent"], detail["model"], detail["effort"]
     conserve_downgraded = bool(detail["conserve_downgraded_effort"])
-    default_title = (
-        VENDOR_BASE_TITLES[effective_vendor]
-        if effective_vendor in VENDOR_BASE_TITLES
-        else config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
-    )
-    title = format_analysis_title(args.title or default_title, agent, model)
+    if effective_vendor in VENDOR_BASE_TITLES:
+        title = args.title or VENDOR_BASE_TITLES[effective_vendor]
+    else:
+        default_title = config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
+        title = format_analysis_title(args.title or default_title, agent, model)
 
     if existing_session:
         health = check_rollover_health(existing_session, config)

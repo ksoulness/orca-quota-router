@@ -519,5 +519,61 @@ class SwitchChatAndV3Tests(unittest.TestCase):
         )
 
 
+class SyncRegisteredAnalysisTitleTests(unittest.TestCase):
+    def test_vendor_chats_keep_pure_title_and_skip_redundant_rename(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg = {
+                "analysis_chats_by_vendor": {
+                    "Demo": {
+                        "agy": {"session_id": "sid-agy", "title": "💎agy主控"},
+                        "codex": {"session_id": "sid-codex", "title": "🧭gpt主控，Sol"},
+                    }
+                },
+                "analysis_chats": {
+                    "Demo": {"session_id": "sid-codex", "title": "🧭gpt主控，Sol"},
+                    "Legacy": {"session_id": "sid-legacy", "title": "0.🧭主控：分析与规划，Neon"},
+                },
+            }
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            calls: list[list[str]] = []
+
+            def fake_cli(cmd, timeout=30):
+                calls.append(cmd)
+                return {"ok": True, "result": {"name": cmd[cmd.index("--name") + 1]}}
+
+            with mock.patch.object(switch_chat, "_run_cli_json", side_effect=fake_cli):
+                # 1. agy already pure title -> Neon <-> Carbon skips rename
+                res_agy = switch_chat.sync_registered_analysis_title(
+                    "sid-agy", "antigravity", "gemini-4-carbon", config_path=cfg_path
+                )
+                self.assertEqual(res_agy["title"], "💎agy主控")
+                self.assertTrue(res_agy["rename"].get("skipped"))
+                self.assertEqual(len(calls), 0)
+
+                # 2. codex had old suffix -> Sol -> Astra renames once to pure title and updates compat pointer
+                res_codex = switch_chat.sync_registered_analysis_title(
+                    "sid-codex", "codex", "nas/group/gpt-6-3-astra", config_path=cfg_path
+                )
+                self.assertEqual(res_codex["title"], "🧭gpt主控")
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][calls[0].index("--name") + 1], "🧭gpt主控")
+
+                saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["analysis_chats_by_vendor"]["Demo"]["codex"]["title"], "🧭gpt主控")
+                self.assertEqual(saved["analysis_chats"]["Demo"]["title"], "🧭gpt主控")
+
+                # 3. legacy single analysis chat keeps suffix logic
+                res_legacy = switch_chat.sync_registered_analysis_title(
+                    "sid-legacy", "codex", "nas/group/gpt-6-2-sol", config_path=cfg_path
+                )
+                self.assertEqual(res_legacy["title"], "0.🧭主控：分析与规划，Sol")
+                self.assertEqual(len(calls), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

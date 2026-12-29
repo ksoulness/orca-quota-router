@@ -9,7 +9,7 @@ description: 监督所有 Orca Bot 的 v3.1 三层额度路由、二维动态底
 
 ## 1. v3 三层分工与豁免边界
 
-- **v4 三层闭环架构**：**`Leader`（Helium） → 双常驻底座 `Analyze`（`💎agy主控` + `🧭gpt主控`，`dispatch_branch.py --vendor auto|agy|codex`，注册在 `analysis_chats_by_vendor[bot][vendor]`，兼容旧 `analysis_chats[bot]`；`--vendor auto` 自动优先命中路由对应底座固定主控且不跨底座互切，30m 巡查严禁跨底座切换锁定主控，同底座升档 `Sol↔Astra` / `Neon↔Carbon` 仍允许） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨，`dispatch_execution.py --task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review`） → `Analyze` 验收 → `Leader` 明文回报**。
+- **v4 三层闭环架构**：**`Leader`（Helium） → 双常驻底座 `Analyze`（固定纯名 `💎agy主控` + `🧭gpt主控`，不带模型后缀，批量升配 Astra/Carbon 按底座原地切模型不改名；`dispatch_branch.py --vendor auto|agy|codex`，注册在 `analysis_chats_by_vendor[bot][vendor]`，兼容旧 `analysis_chats[bot]`；`--vendor auto` 自动优先命中路由对应底座固定主控且不跨底座互切，30m 巡查严禁跨底座切换锁定主控，同底座升档 `Sol↔Astra` / `Neon↔Carbon` 仍允许） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨，`dispatch_execution.py --task-kind auto|frontend|ui|docs|backend|fix|ops|bulk|review`） → `Analyze` 验收 → `Leader` 明文回报**。
 - **Grok X 实测模型分工表**：`Neon`=规划编排/安全审、`Carbon`=深度推理/复杂后端、`Sol`=均衡代码审/常规分析、`Astra`=极难攻坚/对抗找 Bug（不做开放轮询）、`Helium`=快速执行/UI/构建/并行子代理、`Terra`=仓库级可合并修复/后端边界（`codex / nas/group/gpt-6-1-terra`）、`DeepSeek`=极低成本批量编码/杂活（`dsh / nas/group/deepseek-v4-1-flash`；`free` 仅简单任务 `low` 与极端兜底）、`Grok 4.7`=口碑偏弱仅手动不入自动主力池。
 - **Opus / Fable 简称硬规**：两者均须老大显式指定、绝不自动调用；说 **`5.5`** = AGY (`antigravity / claude-opus-5-5`)；说 **`5.6` / `fable`** = Claude Code (`claude / claude-opus-5-6` / `claude / claude-fable-5-2`，`switch_chat.py --to fable --owner-approved`)；泛说 **`Opus`** 未带版本先问选哪家；禁用 `oh-claude-fable-5-2`。
 - **第一层（主聊天 · 由本机 `config.json -> diy.layers.router` 决定，兼容 `dsh` / `codex` / `antigravity` 宿主）**：唯一入口与切模型/换卷控制权；极简问答直接答，明确机械小活直接派 `[工作者]`，复杂分析路由给固定第二层。

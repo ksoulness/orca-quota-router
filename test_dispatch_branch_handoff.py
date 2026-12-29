@@ -705,8 +705,8 @@ class DispatchBranchVendorTests(unittest.TestCase):
             cfg_path.write_text(json.dumps(self.example_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
             for vendor, expected_sid, expected_title, expected_agent in (
-                ("agy", "sid-agy-1", "💎agy主控，Neon", "antigravity"),
-                ("codex", "sid-codex-1", "🧭gpt主控，Sol", "codex"),
+                ("agy", "sid-agy-1", "💎agy主控", "antigravity"),
+                ("codex", "sid-codex-1", "🧭gpt主控", "codex"),
             ):
                 def fake_run(cmd, **kwargs):
                     if cmd[:3] == [ORCA_BIN, "agent", "launch"]:
@@ -755,7 +755,7 @@ class DispatchBranchVendorTests(unittest.TestCase):
         cfg = json.loads(json.dumps(self.example_cfg))
         cfg["analysis_chats_by_vendor"] = {
             "Demo": {
-                "codex": {"session_id": "sid-codex-existing", "title": "🧭gpt主控，Astra"}
+                "codex": {"session_id": "sid-codex-existing", "title": "🧭gpt主控"}
             }
         }
         switch_mock = mock.Mock(side_effect=AssertionError("should not downgrade Astra inside codex vendor"))
@@ -812,8 +812,8 @@ class DispatchBranchVendorTests(unittest.TestCase):
         cfg = json.loads(json.dumps(self.example_cfg))
         cfg["analysis_chats_by_vendor"] = {
             "Demo": {
-                "agy": {"session_id": "sid-agy-auto", "title": "💎agy主控，Neon"},
-                "codex": {"session_id": "sid-codex-auto", "title": "🧭gpt主控，Sol"},
+                "agy": {"session_id": "sid-agy-auto", "title": "💎agy主控"},
+                "codex": {"session_id": "sid-codex-auto", "title": "🧭gpt主控"},
             }
         }
         switch_mock = mock.Mock(side_effect=AssertionError("should reuse vendor-matched chat without switching"))
@@ -868,7 +868,7 @@ class DispatchBranchVendorTests(unittest.TestCase):
         cfg = json.loads(json.dumps(self.example_cfg))
         cfg["analysis_chats_by_vendor"] = {
             "Demo": {
-                "codex": {"session_id": "sid-codex-only", "title": "🧭gpt主控，Sol"},
+                "codex": {"session_id": "sid-codex-only", "title": "🧭gpt主控"},
             }
         }
 

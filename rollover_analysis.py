@@ -1650,13 +1650,12 @@ def main() -> int:
     agent, model, effort = selected
     old_session = existing.get("session_id")
     workspace = args.workspace if args.workspace != "current" else (existing.get("worktree") or "current")
-    default_base_title = (
-        VENDOR_BASE_TITLES[vendor]
-        if use_vendor
-        else config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
-    )
-    base_title = args.title or (VENDOR_BASE_TITLES[vendor] if use_vendor else (existing.get("title") or default_base_title))
-    title = format_analysis_title(base_title, agent, model)
+    if use_vendor:
+        title = args.title or VENDOR_BASE_TITLES[vendor]
+    else:
+        default_base_title = config.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
+        base_title = args.title or existing.get("title") or default_base_title
+        title = format_analysis_title(base_title, agent, model)
 
     prompt = rollover_prompt(args.bot, old_session, summary, route)
     launched = subprocess.run(

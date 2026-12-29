@@ -113,13 +113,17 @@ def sync_registered_analysis_title(
         return None
 
     if matched_vendor == "agy":
-        base_title = "💎agy主控"
+        new_title = "💎agy主控"
     elif matched_vendor == "codex":
-        base_title = "🧭gpt主控"
+        new_title = "🧭gpt主控"
     else:
         base_title = cfg.get("analysis_rollover", {}).get("default_title", DEFAULT_ANALYSIS_BASE_TITLE)
-    new_title = format_analysis_title(base_title, agent, model)
-    renamed = _run_cli_json([resolve_orca_bin(), "chat", "rename", "--session", session_id, "--name", new_title, "--json"], timeout=30)
+        new_title = format_analysis_title(base_title, agent, model)
+    current_registered_title = str(matched_rec.get("title") or "").strip()
+    if matched_vendor in ("agy", "codex") and current_registered_title == new_title:
+        renamed: dict[str, Any] = {"result": {"skipped": True, "reason": "already_pure_vendor_title"}}
+    else:
+        renamed = _run_cli_json([resolve_orca_bin(), "chat", "rename", "--session", session_id, "--name", new_title, "--json"], timeout=30)
 
     # Atomically update title in config.json under lock
     target = Path(config_path) if config_path else CONFIG_PATH
