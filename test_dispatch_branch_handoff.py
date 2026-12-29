@@ -825,6 +825,7 @@ class DispatchBranchVendorTests(unittest.TestCase):
                 stderr="",
             )
 
+        # Route decision is gemini-neon -> should auto-hit analysis_chats_by_vendor["Demo"]["agy"]
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(dispatch_branch, "load_config", return_value=cfg))
             stack.enter_context(mock.patch.object(dispatch_branch, "run_collector", return_value=self.snap))
@@ -914,6 +915,259 @@ class DispatchBranchVendorTests(unittest.TestCase):
         payload = json.loads(m_print.call_args[0][0])
         self.assertEqual(payload["sessionId"], "legacy-demo-l2")
         self.assertNotIn("vendor_registry", payload)
+
+
+class DispatchBranchTaskKindAndUpgradeHintTests(unittest.TestCase):
+    """#731: --task-kind 双底座代码级分流、$20+$20 双边 5h 削峰与 upgrade_hint。"""
+
+    def setUp(self):
+        example_path = os.path.join(os.path.dirname(dispatch_branch.__file__), "config.example.json")
+        self.cfg = json.loads(open(example_path, encoding="utf-8").read())
+        self.cfg["analysis_chats_by_vendor"] = {
+            "Demo": {
+                "agy": {"session_id": "sid-agy-tk", "title": "💎agy主控"},
+                "codex": {"session_id": "sid-codex-tk", "title": "🧭gpt主控"},
+            }
+        }
+
+    def _dual_snap(
+        self,
+        *,
+        agy_tier: str = "20x",
+        codex_plan: str = "pro",
+        agy_weekly: float = 60.0,
+        agy_5h: float = 70.0,
+        codex_weekly: float = 55.0,
+        codex_5h: float = 65.0,
+        decision_provider: str = "gemini-neon",
+        decision_reason: str = "neon_main_preferred",
+        sprint_active: bool = False,
+        sprint_provider: str | None = None,
+        agy_hours_to_reset: float = 72.0,
+        codex_hours_to_reset: float = 72.0,
+    ) -> dict:
+        return {
+            "routing": {
+                "decision": {
+                    "status": "ok",
+                    "provider": decision_provider,
+                    "plan": codex_plan if decision_provider == "gpt-sol" else None,
+                    "reason": decision_reason,
+                    "sprint_active": sprint_active,
+                    "sprint_provider": sprint_provider,
+                },
+                "steps": [
+                    {"stage": "neon_main", "eligible": agy_weekly > 10.0},
+                    {"stage": "sol_pro", "eligible": codex_weekly > 10.0},
+                ],
+                "dynamic_budget": {
+                    "sprint_active": sprint_active,
+                    "sprint_provider": sprint_provider,
+                    "gemini-neon": {
+                        "remaining_percent": agy_weekly,
+                        "dynamic_floor": 10.0,
+                        "budget_tier": "abundant",
+                        "hours_to_reset": agy_hours_to_reset,
+                    },
+                    "gpt-sol": {
+                        "remaining_percent": codex_weekly,
+                        "dynamic_floor": 10.0,
+                        "budget_tier": "abundant",
+                        "hours_to_reset": codex_hours_to_reset,
+                    },
+                },
+            },
+            "entries": [
+                {
+                    "provider": "gemini-neon",
+                    "window": "weekly",
+                    "status": "ok",
+                    "active": True,
+                    "tier": agy_tier,
+                    "remaining_percent": agy_weekly,
+                },
+                {
+                    "provider": "gemini-neon",
+                    "window": "5h",
+                    "status": "ok",
+                    "active": True,
+                    "tier": agy_tier,
+                    "remaining_percent": agy_5h,
+                },
+                {
+                    "provider": "gpt-sol",
+                    "window": "weekly",
+                    "status": "ok",
+                    "plan": codex_plan,
+                    "remaining_percent": codex_weekly,
+                },
+                {
+                    "provider": "gpt-sol",
+                    "window": "5h",
+                    "status": "ok",
+                    "plan": codex_plan,
+                    "remaining_percent": codex_5h,
+                },
+            ],
+        }
+
+    def test_task_kind_routing_prefers_agy_vs_codex_when_both_healthy(self):
+        snap = self._dual_snap(agy_5h=60.0, codex_5h=55.0)
+        for kind in ("planning", "architecture", "security", "design"):
+            res = dispatch_branch.resolve_task_kind_vendor(kind, snap, self.cfg)
+            self.assertEqual(res["preferred_vendor"], "agy")
+            self.assertEqual(res["selected_vendor"], "agy")
+            self.assertFalse(res["rebalanced_by_5h"])
+            self.assertEqual(res["reason"], "task_kind_preferred_agy")
+
+        for kind in ("review", "backend", "debug", "fix", "coding"):
+            res = dispatch_branch.resolve_task_kind_vendor(kind, snap, self.cfg)
+            self.assertEqual(res["preferred_vendor"], "codex")
+            self.assertEqual(res["selected_vendor"], "codex")
+            self.assertFalse(res["rebalanced_by_5h"])
+            self.assertEqual(res["reason"], "task_kind_preferred_codex")
+
+    def test_sprint_overrides_task_kind(self):
+        snap = self._dual_snap(
+            decision_provider="gpt-sol",
+            decision_reason="sol_direct_reset_sprint",
+            sprint_active=True,
+            sprint_provider="gpt-sol",
+        )
+        res = dispatch_branch.resolve_task_kind_vendor("architecture", snap, self.cfg)
+        self.assertIsNone(res["selected_vendor"])
+        self.assertTrue(res["sprint_override"])
+        self.assertIn("sprint_priority_over_task_kind", res["reason"])
+
+        snap_neon = self._dual_snap(
+            decision_provider="gemini-neon",
+            decision_reason="neon_direct_reset_sprint",
+            sprint_active=True,
+            sprint_provider="gemini-neon",
+        )
+        res_n = dispatch_branch.resolve_task_kind_vendor("backend", snap_neon, self.cfg)
+        self.assertIsNone(res_n["selected_vendor"])
+        self.assertTrue(res_n["sprint_override"])
+
+    def test_standard_tier_5h_rebalance_protects_20_dollar_windows(self):
+        cfg = json.loads(json.dumps(self.cfg))
+        cfg["routing_policy"]["sol_allowed_plans"] = ["pro", "plus"]
+        cfg["routing_policy"]["plus_disabled"] = False
+        # Preferred codex (standard/plus) at 15% < 20%, agy (standard) at 60% >= 20% -> rebalance to agy
+        snap = self._dual_snap(agy_tier="consumer", codex_plan="plus", agy_5h=60.0, codex_5h=15.0)
+        res = dispatch_branch.resolve_task_kind_vendor("backend", snap, cfg)
+        self.assertEqual(res["preferred_vendor"], "codex")
+        self.assertEqual(res["selected_vendor"], "agy")
+        self.assertTrue(res["rebalanced_by_5h"])
+        self.assertEqual(res["reason"], "task_kind_5h_rebalance")
+        self.assertEqual(res["agy_plan_tier"], "standard")
+        self.assertEqual(res["codex_plan_tier"], "standard")
+
+        # On 20x tier, 15% >= 10% soft floor -> NO rebalance
+        snap_20x = self._dual_snap(agy_tier="20x", codex_plan="pro", agy_5h=60.0, codex_5h=15.0)
+        res_20x = dispatch_branch.resolve_task_kind_vendor("backend", snap_20x, cfg)
+        self.assertEqual(res_20x["selected_vendor"], "codex")
+        self.assertFalse(res_20x["rebalanced_by_5h"])
+
+    def test_upgrade_hint_20x_reminds_vs_standard_blocked(self):
+        # 20x direct reset sprint on gpt-sol -> remind owner to consider Astra
+        snap_sprint = self._dual_snap(
+            agy_tier="20x",
+            codex_plan="pro",
+            sprint_active=True,
+            sprint_provider="gpt-sol",
+            decision_provider="gpt-sol",
+            decision_reason="sol_direct_reset_sprint",
+        )
+        hint_20x = dispatch_branch.compute_upgrade_hint(snap_sprint, self.cfg, selected_provider="gpt-sol")
+        self.assertTrue(hint_20x["should_remind_owner"])
+        self.assertEqual(hint_20x["tier"], "20x")
+        self.assertEqual(hint_20x["recommended_model"], "astra")
+        self.assertEqual(hint_20x["reason"], "direct_reset_sprint")
+
+        # standard tier direct reset sprint -> NEVER suggest Astra/Carbon
+        cfg_std = json.loads(json.dumps(self.cfg))
+        cfg_std["routing_policy"]["sol_allowed_plans"] = ["pro", "plus"]
+        cfg_std["routing_policy"]["plus_disabled"] = False
+        snap_std = self._dual_snap(
+            agy_tier="consumer",
+            codex_plan="plus",
+            sprint_active=True,
+            sprint_provider="gpt-sol",
+            decision_provider="gpt-sol",
+            decision_reason="sol_direct_reset_sprint",
+        )
+        hint_std = dispatch_branch.compute_upgrade_hint(snap_std, cfg_std, selected_provider="gpt-sol")
+        self.assertFalse(hint_std["should_remind_owner"])
+        self.assertIsNone(hint_std["recommended_model"])
+        self.assertEqual(hint_std["premium_blocked_by_plan_tier"], "standard")
+
+        # Normal window outside before_reset -> no reminder
+        snap_norm = self._dual_snap(agy_hours_to_reset=96.0, codex_hours_to_reset=96.0)
+        hint_norm = dispatch_branch.compute_upgrade_hint(snap_norm, self.cfg, selected_provider="gemini-neon")
+        self.assertFalse(hint_norm["should_remind_owner"])
+
+    def test_main_task_kind_end_to_end_hits_codex_and_emits_upgrade_hint(self):
+        snap = self._dual_snap(
+            agy_tier="20x",
+            codex_plan="pro",
+            agy_5h=70.0,
+            codex_5h=60.0,
+            agy_hours_to_reset=20.0,
+            agy_weekly=65.0,
+        )
+
+        def fake_run(cmd, **kwargs):
+            return mock.Mock(
+                returncode=0,
+                stdout=json.dumps({"ok": True, "result": {"messageId": "msg-tk"}}),
+                stderr="",
+            )
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(dispatch_branch, "load_config", return_value=self.cfg))
+            stack.enter_context(mock.patch.object(dispatch_branch, "run_collector", return_value=snap))
+            stack.enter_context(
+                mock.patch.object(
+                    dispatch_branch,
+                    "check_rollover_health",
+                    return_value={"checked": True, "messages": 1, "chars": 100, "rollover_recommended": False},
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    dispatch_branch,
+                    "resolve_chat_model_cli",
+                    return_value={"available": True, "source": "sidecar_pr67731", "command": ["node", "x"]},
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    dispatch_branch,
+                    "inspect_chat",
+                    return_value={"agent": "codex", "model": "nas/group/gpt-6-2-sol", "effort": "medium"},
+                )
+            )
+            stack.enter_context(mock.patch("subprocess.run", side_effect=fake_run))
+            stack.enter_context(
+                mock.patch(
+                    "sys.argv",
+                    ["dispatch_branch.py", "--bot", "Demo", "--task-kind", "review", "--task", "代码审"],
+                )
+            )
+            m_print = stack.enter_context(mock.patch("builtins.print"))
+            rc = dispatch_branch.main()
+
+        self.assertEqual(rc, 0)
+        payload = json.loads(m_print.call_args[0][0])
+        self.assertEqual(payload["sessionId"], "sid-codex-tk")
+        self.assertEqual(payload["task_kind"], "review")
+        self.assertEqual(payload["preferred_vendor"], "codex")
+        self.assertEqual(payload["selected_vendor"], "codex")
+        self.assertFalse(payload["rebalanced_by_5h"])
+        self.assertIn("upgrade_hint", payload)
+        self.assertTrue(payload["upgrade_hint"]["should_remind_owner"])
+        self.assertEqual(payload["upgrade_hint"]["recommended_model"], "carbon")
 
 
 if __name__ == "__main__":

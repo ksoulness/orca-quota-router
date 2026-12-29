@@ -31,7 +31,7 @@
 
 ## 核心架构（v4 三层强分流：Leader → 双底座 Analyze → Terra 三主力 Worker）
 
-**闭环链路**：`Leader`（Helium） → 双常驻底座 `Analyze`（固定纯名 `💎agy主控` + `🧭gpt主控`，不带模型后缀，批量升配 Astra/Carbon 按底座原地切模型不改名；`dispatch_branch.py --vendor auto|agy|codex`，注册表 `analysis_chats_by_vendor`，兼容既有 `analysis_chats`；`--vendor auto` 自动优先命中路由对应底座固定主控且不跨底座互切，30m 巡查严禁跨底座切换锁定主控，同底座升档仍允许） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨，`dispatch_execution.py --task-kind ...`） → `Analyze` 验收 → `Leader` 明文回报。
+**闭环链路**：`Leader`（Helium） → 双常驻底座 `Analyze`（固定纯名 `💎agy主控` + `🧭gpt主控`，不带模型后缀，批量升配 Astra/Carbon 按底座原地切模型不改名；`dispatch_branch.py --vendor auto|agy|codex [--task-kind auto|planning|architecture|security|design|review|backend|debug|fix|coding]`，注册表 `analysis_chats_by_vendor`，兼容既有 `analysis_chats`；`--vendor auto` 在非冲刺且双路均可用时按 `--task-kind` 代码级分流并做双边 `5h` 削峰，`standard` `$20+$20` 档软底线 `20%`、`5x`/`20x` 为 `10%`，触发记 `rebalanced_by_5h: true`；返回只读 `upgrade_hint` 提醒 `20x`/`5x` 冲刺窗询问批量 **Astra / Carbon** 冲刺，`standard` 档绝不提示升顶配；30m 巡查严禁跨底座切换锁定主控，同底座升档仍允许） → 三主力并行 `Worker`（`Helium` + `Terra` + `DeepSeek`，≤3 轨，`dispatch_execution.py --task-kind ...`；`standard` `$20` 档 `helium`/`terra` 自动分流均受 `5h >= 20%` 保护，低于则避让或回落 `dsh` 保第二层呼吸空间） → `Analyze` 验收 → `Leader` 明文回报。
 
 ### Grok X 公开实测分工表 & Opus 简称硬规
 

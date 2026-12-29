@@ -80,7 +80,11 @@ orca plugin restart local.quota-router --json
 }
 ```
 
-- **第三层双主力口径**：`wb2api`（常规 DeepSeek Flash `low`） + AGY 充裕/临近重置时的 `AGY Helium`（质量优先）；**`free` 组仅用于简单/机械工作（`complexity=low`）与双枯竭兜底**，绝不拿 `free` 硬顶复杂活。
+- **第三层双主力口径**：`wb2api`（常规 DeepSeek Flash `low`） + AGY 充裕/临近重置时的 `AGY Helium`（质量优先） + GPT Pro 符合条件时的 `Terra`；**`free` 组仅用于简单/机械工作（`complexity=low`）与双枯竭兜底**，绝不拿 `free` 硬顶复杂活。
+- **`$20+$20`（`standard` 档）双边 `5h` 窗口削峰保护（L2 + L3 联动）**：
+  - **L2 `dispatch_branch.py --task-kind`**：`planning`/`architecture`/`security`/`design` 偏好 `agy`（Neon），`review`/`backend`/`debug`/`fix`/`coding` 偏好 `codex`（Sol）。双路均可用且非冲刺期时，偏好底座 `5h` 低于软底线（`standard` **`20%`** / `5x`·`20x` **`10%`**）而另一底座更健康（`>=` 对侧软底线或至少高出 `15%`）会自动削峰切到对侧（`reason = task_kind_5h_rebalance`、`rebalanced_by_5h = true`）。
+  - **L3 `dispatch_execution.py --choice auto`**：`helium`（AGY）与 `terra`（GPT）均受各自 `plan_tier` 的 `5h` 软门控保护——`standard`（`$20`）档 `5h < 20%`（`standard_tier_min_5h_percent`）自动避让至另一主力或回落 `dsh`（DeepSeek），把宝贵的 `$20` 5h 额度留给第二层分析；`5x`/`20x` 守 `10%`（`prefer_helium_when_neon_5h_min_percent` / `prefer_terra_when_gpt_5h_min_percent`）。快照未上报 `5h` 字段时不误拦。
+  - **Leader `upgrade_hint`**：`dispatch_branch.py` 返回只读 `upgrade_hint`，`20x`/`5x` 达冲刺/重置前门槛时提示询问老大是否开启批量 **Astra / Carbon** 冲刺；`standard` 档明确标 `premium_blocked_by_plan_tier: "standard"` 且绝不提示升顶配。
 - **常规充裕**：Gemini Neon 周余 `>= 30%` 且 5h `>= 10%` → `medium`/`high` 自动优先走 `helium`（省积分）。
 - **重置前自然冲刺窗口**：距周重置 `<= 48h` 且周余 `>= 15%` 且 5h `>= 10%` → 无论 `wb2api` 是否启用，自动优先走 `helium` 把即将清零的额度吃满；面板 L3 徽标显示 `距重置 X.Xh · 重置前自动冲刺`。
 - **回落兜底**：超出上述两个窗口时，自动回落本机 `diy.layers.execution.choices.dsh`（WIN 为 `dsh`，`codex`-only 宿主为 `codex`），`low` 与双枯竭兜底一律走本机 `free` 组。

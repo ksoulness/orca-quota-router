@@ -989,6 +989,64 @@ class V4TerraAndTaskKindTests(unittest.TestCase):
         self.assertEqual(terra["effort"], "medium")
         self.assertIn("analysis_chats_by_vendor", cfg)
 
+    def test_standard_tier_5h_protection_for_helium_and_terra(self):
+        cfg = self._cfg()
+        # standard tier (consumer + plus): both below 20% 5h -> fall back to dsh
+        snap_both_low = {
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "status": "ok", "tier": "consumer", "remaining_percent": 60.0},
+                {"provider": "gemini-neon", "window": "5h", "status": "ok", "tier": "consumer", "remaining_percent": 15.0},
+                {"provider": "gpt-sol", "plan": "plus", "window": "weekly", "status": "ok", "remaining_percent": 55.0},
+                {"provider": "gpt-sol", "plan": "plus", "window": "5h", "status": "ok", "remaining_percent": 12.0},
+            ],
+            "routing": {
+                "threshold_percent": 10.0,
+                "decision": {"status": "ok", "provider": "gemini-neon"},
+                "steps": [{"stage": "neon_main", "eligible": True}],
+                "dynamic_budget": {
+                    "gemini-neon": {"remaining_percent": 60.0, "dynamic_floor": 10.0, "budget_tier": "abundant"},
+                    "gpt-sol": {"remaining_percent": 55.0, "dynamic_floor": 10.0, "budget_tier": "abundant"},
+                },
+            },
+        }
+        c_fe, i_fe = dispatch_execution.resolve_auto_choice(snap_both_low, task_kind="frontend", config=cfg)
+        self.assertEqual(c_fe, "dsh")
+        self.assertEqual(i_fe["neon_plan_tier"], "standard")
+        self.assertFalse(i_fe["neon_5h_ok"])
+        self.assertFalse(i_fe["gpt_5h_ok"])
+
+        c_be, _ = dispatch_execution.resolve_auto_choice(snap_both_low, task_kind="backend", config=cfg)
+        self.assertEqual(c_be, "dsh")
+
+        # standard tier: helium 15% (<20%), terra 40% (>=20%) -> frontend shifts to terra
+        snap_only_terra_healthy = json.loads(json.dumps(snap_both_low))
+        snap_only_terra_healthy["entries"][3]["remaining_percent"] = 40.0
+        c_fe2, i_fe2 = dispatch_execution.resolve_auto_choice(snap_only_terra_healthy, task_kind="frontend", config=cfg)
+        self.assertEqual(c_fe2, "terra")
+        self.assertFalse(i_fe2["helium_auto_available"])
+        self.assertTrue(i_fe2["terra_auto_available"])
+
+        # 20x tier: 15% (>= 10% floor) -> routes normally to helium / terra
+        snap_20x = {
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "status": "ok", "tier": "20x", "remaining_percent": 60.0},
+                {"provider": "gemini-neon", "window": "5h", "status": "ok", "tier": "20x", "remaining_percent": 15.0},
+                {"provider": "gpt-sol", "plan": "pro", "window": "weekly", "status": "ok", "remaining_percent": 55.0},
+                {"provider": "gpt-sol", "plan": "pro", "window": "5h", "status": "ok", "remaining_percent": 15.0},
+            ],
+            "routing": {
+                "threshold_percent": 10.0,
+                "decision": {"status": "ok", "provider": "gemini-neon"},
+                "steps": [{"stage": "neon_main", "eligible": True}],
+                "dynamic_budget": {
+                    "gemini-neon": {"remaining_percent": 60.0, "dynamic_floor": 10.0, "budget_tier": "abundant"},
+                    "gpt-sol": {"remaining_percent": 55.0, "dynamic_floor": 10.0, "budget_tier": "abundant"},
+                },
+            },
+        }
+        self.assertEqual(dispatch_execution.resolve_auto_choice(snap_20x, task_kind="frontend", config=cfg)[0], "helium")
+        self.assertEqual(dispatch_execution.resolve_auto_choice(snap_20x, task_kind="backend", config=cfg)[0], "terra")
+
 
 if __name__ == "__main__":
     unittest.main()

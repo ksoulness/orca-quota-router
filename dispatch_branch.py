@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -42,8 +43,388 @@ VENDOR_BASE_TITLES = {
     "agy": "💎agy主控",
     "codex": "🧭gpt主控",
 }
+TASK_KIND_CHOICES = (
+    "auto",
+    "planning",
+    "architecture",
+    "security",
+    "design",
+    "review",
+    "backend",
+    "debug",
+    "fix",
+    "coding",
+)
+TASK_KIND_PREFERRED_VENDOR: dict[str, str] = {
+    "planning": "agy",
+    "architecture": "agy",
+    "security": "agy",
+    "design": "agy",
+    "review": "codex",
+    "backend": "codex",
+    "debug": "codex",
+    "fix": "codex",
+    "coding": "codex",
+}
+DEFAULT_SOFT_5H_FLOOR_STANDARD = 20.0
+DEFAULT_SOFT_5H_FLOOR_HIGH_TIER = 10.0
+DEFAULT_REBALANCE_MARGIN_PERCENT = 15.0
 CONSERVE_DOWNGRADE_FROM = "high"
 CONSERVE_DOWNGRADE_TO = "medium"
+
+
+def _to_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_provider_entry(
+    snapshot: dict[str, Any] | None,
+    provider: str,
+    window: str,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    entries = (snapshot or {}).get("entries")
+    if not isinstance(entries, list):
+        return None
+    matches: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("provider") or "").strip().lower() != provider:
+            continue
+        if str(entry.get("window") or "").strip().lower() != window:
+            continue
+        if str(entry.get("status") or "").strip().lower() != "ok":
+            continue
+        if provider == "gpt-sol" and not sol_plan_allowed(entry.get("plan"), config):
+            continue
+        matches.append(entry)
+    if not matches:
+        return None
+    if provider == "gemini-neon":
+        active = [m for m in matches if m.get("active") is True]
+        if active:
+            return active[0]
+    matches.sort(key=lambda m: _to_float(m.get("remaining_percent")) or -1.0, reverse=True)
+    return matches[0]
+
+
+def _get_soft_5h_floor(plan_tier: str, config: dict[str, Any] | None) -> float:
+    rp = (config or {}).get("routing_policy") if isinstance((config or {}).get("routing_policy"), dict) else {}
+    db = (config or {}).get("dynamic_budget") if isinstance((config or {}).get("dynamic_budget"), dict) else {}
+    if plan_tier == "standard":
+        for src in (rp, db):
+            val = _to_float(src.get("standard_tier_soft_5h_floor_percent"))
+            if val is not None:
+                return val
+            val = _to_float(src.get("standard_tier_min_5h_percent"))
+            if val is not None:
+                return val
+        return DEFAULT_SOFT_5H_FLOOR_STANDARD
+    for src in (rp, db):
+        val = _to_float(src.get("high_tier_soft_5h_floor_percent"))
+        if val is not None:
+            return val
+        val = _to_float(src.get("soft_5h_floor_percent"))
+        if val is not None:
+            return val
+    return DEFAULT_SOFT_5H_FLOOR_HIGH_TIER
+
+
+def _pool_available(
+    snapshot: dict[str, Any] | None,
+    vendor: str,
+    config: dict[str, Any] | None,
+) -> bool:
+    routing = (snapshot or {}).get("routing") or {}
+    decision = routing.get("decision") or {}
+    dyn = routing.get("dynamic_budget") if isinstance(routing.get("dynamic_budget"), dict) else {}
+    rp = (config or {}).get("routing_policy") if isinstance((config or {}).get("routing_policy"), dict) else {}
+    h5_hard_floor = _to_float(rp.get("short_window_min_remaining_percent"))
+    if h5_hard_floor is None:
+        h5_hard_floor = 2.0
+
+    provider = "gemini-neon" if vendor == "agy" else "gpt-sol"
+    stage_name = "neon_main" if vendor == "agy" else "sol_pro"
+
+    steps = routing.get("steps")
+    if isinstance(steps, list):
+        for step in steps:
+            if isinstance(step, dict) and step.get("stage") == stage_name:
+                if step.get("eligible") is True:
+                    return True
+                if step.get("eligible") is False:
+                    return False
+
+    h5_entry = _extract_provider_entry(snapshot, provider, "5h", config)
+    h5_rem = _to_float(h5_entry.get("remaining_percent")) if h5_entry else None
+    if h5_rem is not None and h5_rem <= h5_hard_floor:
+        return False
+
+    row = dyn.get(provider) if isinstance(dyn.get(provider), dict) else None
+    if row is not None:
+        tier = str(row.get("budget_tier") or "").strip().lower()
+        if tier == "exhausted":
+            return False
+        if row.get("short_window_exhausted") is True:
+            return False
+        rem = _to_float(row.get("remaining_percent"))
+        floor = _to_float(row.get("dynamic_floor"))
+        if rem is not None and floor is not None and rem <= floor:
+            return False
+        return True
+
+    if vendor == "codex":
+        cands = routing.get("sol_candidates")
+        if isinstance(cands, list):
+            for cand in cands:
+                if isinstance(cand, dict) and sol_plan_allowed(cand.get("plan"), config) and cand.get("eligible") is True:
+                    return True
+
+    if str(decision.get("provider") or "").strip().lower() == provider and str(decision.get("status") or "").strip().lower() == "ok":
+        return True
+    return False
+
+
+def _active_direct_reset_sprint(snapshot: dict[str, Any] | None) -> tuple[bool, str | None, str]:
+    routing = (snapshot or {}).get("routing") or {}
+    decision = routing.get("decision") or {}
+    dyn = routing.get("dynamic_budget") if isinstance(routing.get("dynamic_budget"), dict) else {}
+    d_reason = str(decision.get("reason") or "").strip()
+    sprint_active = bool(dyn.get("sprint_active") or decision.get("sprint_active"))
+    sprint_provider = dyn.get("sprint_provider") or decision.get("sprint_provider")
+    if d_reason == "sol_direct_reset_sprint":
+        return True, "gpt-sol", d_reason
+    if d_reason == "neon_direct_reset_sprint":
+        return True, "gemini-neon", d_reason
+    if sprint_active and str(sprint_provider or "").strip().lower() in ("gpt-sol", "gemini-neon"):
+        return True, str(sprint_provider).strip().lower(), d_reason or f"{sprint_provider}_sprint"
+    return False, None, d_reason
+
+
+def resolve_task_kind_vendor(
+    task_kind: str,
+    snapshot: dict[str, Any] | None,
+    config: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Resolve dual-base Layer 2 vendor from --task-kind with dual-side 5h soft rebalance."""
+    from auto_patrol_rescue import infer_plan_tier
+
+    kind = str(task_kind or "auto").strip().lower()
+    agy_weekly = _extract_provider_entry(snapshot, "gemini-neon", "weekly", config)
+    agy_5h_entry = _extract_provider_entry(snapshot, "gemini-neon", "5h", config)
+    codex_weekly = _extract_provider_entry(snapshot, "gpt-sol", "weekly", config)
+    codex_5h_entry = _extract_provider_entry(snapshot, "gpt-sol", "5h", config)
+
+    agy_5h = _to_float(agy_5h_entry.get("remaining_percent")) if agy_5h_entry else None
+    codex_5h = _to_float(codex_5h_entry.get("remaining_percent")) if codex_5h_entry else None
+    agy_tier = infer_plan_tier("gemini-neon", agy_weekly or agy_5h_entry, config)
+    codex_tier = infer_plan_tier("gpt-sol", codex_weekly or codex_5h_entry, config)
+    agy_floor = _get_soft_5h_floor(agy_tier, config)
+    codex_floor = _get_soft_5h_floor(codex_tier, config)
+
+    preferred = TASK_KIND_PREFERRED_VENDOR.get(kind)
+    base: dict[str, Any] = {
+        "task_kind": kind,
+        "preferred_vendor": preferred,
+        "selected_vendor": None,
+        "rebalanced_by_5h": False,
+        "sprint_override": False,
+        "both_available": False,
+        "reason": "task_kind_auto",
+        "agy_5h_remaining_percent": agy_5h,
+        "codex_5h_remaining_percent": codex_5h,
+        "agy_plan_tier": agy_tier,
+        "codex_plan_tier": codex_tier,
+        "agy_soft_5h_floor": agy_floor,
+        "codex_soft_5h_floor": codex_floor,
+    }
+    if not preferred:
+        return base
+
+    sprint_active, sprint_provider, sprint_reason = _active_direct_reset_sprint(snapshot)
+    if sprint_active and sprint_provider in ("gpt-sol", "gemini-neon"):
+        base["sprint_override"] = True
+        base["reason"] = f"sprint_priority_over_task_kind:{sprint_reason}"
+        return base
+
+    agy_ok = _pool_available(snapshot, "agy", config)
+    codex_ok = _pool_available(snapshot, "codex", config)
+    base["both_available"] = agy_ok and codex_ok
+    if not (agy_ok and codex_ok):
+        base["reason"] = "single_pool_quota_routing_priority"
+        return base
+
+    other = "codex" if preferred == "agy" else "agy"
+    pref_5h = agy_5h if preferred == "agy" else codex_5h
+    other_5h = codex_5h if preferred == "agy" else agy_5h
+    pref_floor = agy_floor if preferred == "agy" else codex_floor
+    other_floor = codex_floor if preferred == "agy" else agy_floor
+
+    rp = (config or {}).get("routing_policy") if isinstance((config or {}).get("routing_policy"), dict) else {}
+    margin = _to_float(rp.get("rebalance_5h_margin_percent"))
+    if margin is None:
+        margin = DEFAULT_REBALANCE_MARGIN_PERCENT
+
+    if pref_5h is not None and pref_5h < pref_floor:
+        if other_5h is not None and (other_5h >= other_floor or other_5h >= pref_5h + margin):
+            base["selected_vendor"] = other
+            base["rebalanced_by_5h"] = True
+            base["reason"] = "task_kind_5h_rebalance"
+            return base
+
+    base["selected_vendor"] = preferred
+    base["reason"] = f"task_kind_preferred_{preferred}"
+    return base
+
+
+def compute_upgrade_hint(
+    snapshot: dict[str, Any] | None,
+    config: dict[str, Any] | None,
+    *,
+    selected_provider: str | None = None,
+) -> dict[str, Any]:
+    """Read-only Leader hint for batch Astra/Carbon sprint upgrades; never mutates model locks."""
+    from auto_patrol_rescue import DEFAULT_PLAN_TIERS, infer_plan_tier
+
+    cfg = config or {}
+    policy = cfg.get("premium_upgrade_policy") if isinstance(cfg.get("premium_upgrade_policy"), dict) else {}
+    configured_tiers = policy.get("plan_tiers") if isinstance(policy.get("plan_tiers"), dict) else {}
+    rp = cfg.get("routing_policy") if isinstance(cfg.get("routing_policy"), dict) else {}
+    h5_min = _to_float(rp.get("short_window_min_remaining_percent"))
+    if h5_min is None:
+        h5_min = 2.0
+
+    routing = (snapshot or {}).get("routing") or {}
+    dyn = routing.get("dynamic_budget") if isinstance(routing.get("dynamic_budget"), dict) else {}
+    sprint_active, sprint_provider, _ = _active_direct_reset_sprint(snapshot)
+
+    def _tier_cfg(tier_name: str) -> dict[str, Any]:
+        merged = dict(DEFAULT_PLAN_TIERS.get(tier_name, DEFAULT_PLAN_TIERS["standard"]))
+        override = configured_tiers.get(tier_name)
+        if isinstance(override, dict):
+            merged.update(override)
+        return merged
+
+    def _hours_for(provider: str, weekly_entry: dict[str, Any] | None) -> float | None:
+        row = dyn.get(provider) if isinstance(dyn.get(provider), dict) else {}
+        h = _to_float(row.get("hours_to_reset"))
+        if h is not None:
+            return h
+        reset_at = row.get("effective_reset_at") or (weekly_entry.get("reset_at") if weekly_entry else None)
+        if not reset_at:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(reset_at).replace("Z", "+00:00"))
+            return max(0.0, (dt - datetime.now(timezone.utc)).total_seconds() / 3600.0)
+        except Exception:
+            return None
+
+    ordered_providers: list[str] = []
+    sel_p = str(selected_provider or "").strip().lower()
+    if sel_p in ("gpt-sol", "gemini-neon"):
+        ordered_providers.append(sel_p)
+    for p in ("gpt-sol", "gemini-neon"):
+        if p not in ordered_providers:
+            ordered_providers.append(p)
+
+    blocked_standard_hint: dict[str, Any] | None = None
+    first_eval: dict[str, Any] | None = None
+    for provider in ordered_providers:
+        weekly_entry = _extract_provider_entry(snapshot, provider, "weekly", cfg)
+        h5_entry = _extract_provider_entry(snapshot, provider, "5h", cfg)
+        row = dyn.get(provider) if isinstance(dyn.get(provider), dict) else {}
+        tier = infer_plan_tier(provider, weekly_entry or h5_entry, cfg)
+        tcfg = _tier_cfg(tier)
+        rec_model = "astra" if provider == "gpt-sol" else "carbon"
+        rec_label = "Astra" if provider == "gpt-sol" else "Carbon"
+        base_label = "Sol" if provider == "gpt-sol" else "Neon"
+
+        weekly_rem = _to_float(weekly_entry.get("remaining_percent")) if weekly_entry else _to_float(row.get("remaining_percent"))
+        h5_rem = _to_float(h5_entry.get("remaining_percent")) if h5_entry else None
+        hours = _hours_for(provider, weekly_entry)
+        sprint_hit = sprint_active and sprint_provider == provider
+
+        if first_eval is None:
+            first_eval = {"tier": tier, "provider": provider}
+
+        if tier == "standard" or not bool(tcfg.get("allow_upgrade", False)):
+            if sprint_hit and blocked_standard_hint is None:
+                blocked_standard_hint = {
+                    "should_remind_owner": False,
+                    "tier": tier,
+                    "provider": provider,
+                    "recommended_model": None,
+                    "premium_blocked_by_plan_tier": "standard",
+                    "reason": "standard_tier_no_premium_upgrade",
+                    "message": f"{provider} 为 standard 档：已确认直接重置仅维持常规 {base_label} 冲刺，禁升 {rec_label}。",
+                }
+            continue
+
+        default_before_h = 36.0
+        default_min_w = 40.0
+        default_min_5h = 20.0 if provider == "gemini-neon" else h5_min
+        before_hours = _to_float(tcfg.get("before_reset_hours"))
+        if before_hours is None:
+            before_hours = _to_float(policy.get("gpt_before_reset_hours" if provider == "gpt-sol" else "gemini_before_reset_hours")) or default_before_h
+        min_weekly = _to_float(tcfg.get("min_weekly_percent"))
+        if min_weekly is None:
+            min_weekly = _to_float(policy.get("gpt_before_reset_min_weekly_percent" if provider == "gpt-sol" else "gemini_before_reset_min_weekly_percent")) or default_min_w
+        min_5h = _to_float(tcfg.get("min_5h_percent"))
+        if min_5h is None:
+            min_5h = _to_float(policy.get("gemini_before_reset_min_5h_percent")) if provider == "gemini-neon" else default_min_5h
+            if min_5h is None:
+                min_5h = default_min_5h
+        h5_ok = h5_rem is None or (h5_rem > h5_min and h5_rem >= min_5h)
+
+        sprint_allowed = sprint_hit and bool(tcfg.get("allow_direct_reset_sprint", False))
+        window_hit = (
+            hours is not None
+            and hours <= before_hours
+            and weekly_rem is not None
+            and weekly_rem >= min_weekly
+            and h5_ok
+        )
+        if sprint_allowed or window_hit:
+            trigger = "direct_reset_sprint" if sprint_allowed else "before_reset_window"
+            return {
+                "should_remind_owner": True,
+                "tier": tier,
+                "provider": provider,
+                "recommended_model": rec_model,
+                "scope": str(tcfg.get("scope") or "all"),
+                "reason": trigger,
+                "hours_to_reset": hours,
+                "weekly_remaining_percent": weekly_rem,
+                "h5_remaining_percent": h5_rem,
+                "message": (
+                    f"检测到 {provider}（{tier} 档）满足"
+                    f"{'已确认直接重置冲刺' if sprint_allowed else f'重置前 <={before_hours:g}h 且周余 {weekly_rem:.1f}%'}，"
+                    f"可主动询问老大是否开启批量 {rec_label} 冲刺。"
+                ),
+            }
+
+    if blocked_standard_hint is not None:
+        return blocked_standard_hint
+
+    primary_tier = first_eval["tier"] if first_eval else "standard"
+    primary_provider = first_eval["provider"] if first_eval else None
+    result: dict[str, Any] = {
+        "should_remind_owner": False,
+        "tier": primary_tier,
+        "provider": primary_provider,
+        "recommended_model": None,
+        "reason": "not_in_upgrade_window",
+        "message": "",
+    }
+    if primary_tier == "standard":
+        result["premium_blocked_by_plan_tier"] = "standard"
+    return result
 
 
 def save_config(config: dict[str, Any], path: str | Path | None = None) -> None:
@@ -762,6 +1143,17 @@ def main() -> int:
         help="Dual-base Layer 2 vendor lock: auto (prefer registered analysis_chats_by_vendor, fallback legacy analysis_chats), agy (💎agy主控), codex (🧭gpt主控).",
     )
     parser.add_argument(
+        "--task-kind",
+        choices=TASK_KIND_CHOICES,
+        default="auto",
+        help=(
+            "Code-level Layer 2 task kind routing (only when --vendor auto and not in active direct reset sprint): "
+            "planning|architecture|security|design -> prefer agy (Neon); "
+            "review|backend|debug|fix|coding -> prefer codex (Sol). "
+            "Automatically rebalances when preferred base 5h falls below plan-tier soft floor (standard 20%%, 5x/20x 10%%)."
+        ),
+    )
+    parser.add_argument(
         "--force-claude",
         action="store_true",
         help="Explicitly dispatch this Layer 2 task to manual-only Claude Code (requires --owner-approved).",
@@ -784,6 +1176,7 @@ def main() -> int:
 
     force_claude = bool(args.force_claude or args.preset == "claude")
     vendor = str(args.vendor or "auto").strip().lower()
+    task_kind = str(args.task_kind or "auto").strip().lower()
     use_vendor_registry = (vendor in ("agy", "codex")) and not force_claude
     config = load_config(args.config)
     snapshot = run_collector(args.config)
@@ -794,6 +1187,8 @@ def main() -> int:
         )
 
     route = snapshot["routing"]["decision"]
+    task_kind_info: dict[str, Any] | None = None
+    task_kind_selected_vendor: str | None = None
     if force_claude:
         claude_resolved = resolve_preset("claude", config, owner_approved=args.owner_approved)
         detail = {
@@ -855,6 +1250,23 @@ def main() -> int:
                 parser.error("强制账号必须是已核验的 GPT Pro 或当前选中的 Neon 20x")
             route = {**forced, "reason": "owner_forced_account"}
             snapshot["routing"]["decision"] = route
+        elif task_kind != "auto":
+            task_kind_info = resolve_task_kind_vendor(task_kind, snapshot, config)
+            selected_tk_vendor = task_kind_info.get("selected_vendor")
+            if selected_tk_vendor in ("agy", "codex"):
+                task_kind_selected_vendor = selected_tk_vendor
+                vendor_preset = "neon" if selected_tk_vendor == "agy" else "sol"
+                vendor_provider = "gemini-neon" if selected_tk_vendor == "agy" else "gpt-sol"
+                vendor_resolved = resolve_preset(vendor_preset, config, snapshot=snapshot)
+                route = {
+                    "status": "ok",
+                    "provider": vendor_provider,
+                    "agent": vendor_resolved["agent"],
+                    "model": vendor_resolved["model"],
+                    "effort": vendor_resolved["effort"],
+                    "plan": "pro" if selected_tk_vendor == "codex" else None,
+                    "reason": task_kind_info["reason"],
+                }
 
         budget_tier = resolve_budget_tier(snapshot, route)
         if branch_spec(
@@ -914,8 +1326,26 @@ def main() -> int:
                     args.bot, config, args.config
                 )
 
-    effective_vendor = vendor if use_vendor_registry else auto_matched_vendor
+    effective_vendor = vendor if use_vendor_registry else (task_kind_selected_vendor or auto_matched_vendor)
     report_vendor_registry = bool(use_vendor_registry or auto_matched_vendor)
+    upgrade_hint = compute_upgrade_hint(
+        snapshot,
+        config,
+        selected_provider=str(route.get("provider") or "").strip().lower() or None,
+    )
+    tk_fields: dict[str, Any] = {}
+    if task_kind_info is not None:
+        tk_fields = {
+            "task_kind": task_kind,
+            "preferred_vendor": task_kind_info["preferred_vendor"],
+            "selected_vendor": task_kind_info["selected_vendor"] or effective_vendor,
+            "rebalanced_by_5h": task_kind_info["rebalanced_by_5h"],
+            "task_kind_reason": task_kind_info["reason"],
+            "agy_5h_remaining_percent": task_kind_info["agy_5h_remaining_percent"],
+            "codex_5h_remaining_percent": task_kind_info["codex_5h_remaining_percent"],
+            "agy_plan_tier": task_kind_info["agy_plan_tier"],
+            "codex_plan_tier": task_kind_info["codex_plan_tier"],
+        }
 
     # 省流自动降 medium 只在「新建 0.🧭主控 / 换卷 rebuild 定档」时生效；热聊复用绝不横跳。
     if not force_claude:
@@ -1001,6 +1431,8 @@ def main() -> int:
                             "vendor": args.vendor,
                             **({"matched_vendor": auto_matched_vendor} if auto_matched_vendor else {}),
                             **({"vendor_registry": True} if report_vendor_registry else {}),
+                            **tk_fields,
+                            "upgrade_hint": upgrade_hint,
                             "agent": effective_agent,
                             "model": effective_model,
                             "effort": effort,
@@ -1040,6 +1472,8 @@ def main() -> int:
                     "vendor": args.vendor,
                     **({"matched_vendor": auto_matched_vendor} if auto_matched_vendor else {}),
                     **({"vendor_registry": True} if report_vendor_registry else {}),
+                    **tk_fields,
+                    "upgrade_hint": upgrade_hint,
                     "agent": effective_agent,
                     "model": effective_model,
                     "effort": effort,
@@ -1137,11 +1571,12 @@ def main() -> int:
                 "worktree": real_worktree,
                 "updated_at": utc_now_iso(),
             }
-            if use_vendor_registry:
-                record["vendor"] = vendor
+            if use_vendor_registry or task_kind_selected_vendor in ("agy", "codex"):
+                reg_vendor = vendor if use_vendor_registry else str(task_kind_selected_vendor)
+                record["vendor"] = reg_vendor
                 update_vendor_analysis_chat_record(
                     args.bot,
-                    vendor,
+                    reg_vendor,
                     record,
                     args.config,
                 )
@@ -1161,6 +1596,8 @@ def main() -> int:
                 "registered_bot": args.bot if (args.bot and session_id) else None,
                 "vendor": args.vendor,
                 **({"vendor_registry": True} if use_vendor_registry else {}),
+                **tk_fields,
+                "upgrade_hint": upgrade_hint,
                 "sessionId": session_id,
                 "agent": agent,
                 "model": model,

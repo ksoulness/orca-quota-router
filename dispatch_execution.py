@@ -49,6 +49,8 @@ DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
     "redirect_dsh_to_helium": False,
     "prefer_helium_when_neon_weekly_min_percent": 30.0,
     "prefer_helium_when_neon_5h_min_percent": 10.0,
+    "prefer_terra_when_gpt_5h_min_percent": 10.0,
+    "standard_tier_min_5h_percent": 20.0,
     "prefer_helium_before_reset_hours": 48.0,
     "prefer_helium_before_reset_min_weekly_percent": 15.0,
     "prefer_helium_when_wb2api_below_percent": 30.0,
@@ -542,17 +544,152 @@ def _extract_neon_hours_to_reset(snapshot: dict[str, Any] | None) -> float | Non
     return None
 
 
+def _extract_pool_tier(
+    provider: str,
+    snapshot: dict[str, Any] | None,
+    config: dict[str, Any] | None = None,
+) -> str:
+    from auto_patrol_rescue import infer_plan_tier
+
+    entries = (snapshot or {}).get("entries")
+    weekly_entry = None
+    h5_entry = None
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("provider") or "").strip().lower() != provider:
+                continue
+            if str(entry.get("status") or "").strip().lower() != "ok":
+                continue
+            win = str(entry.get("window") or "").strip().lower()
+            if win == "weekly" and weekly_entry is None:
+                weekly_entry = entry
+            elif win == "5h" and h5_entry is None:
+                h5_entry = entry
+    return infer_plan_tier(provider, weekly_entry or h5_entry, config)
+
+
+def _evaluate_5h_soft_gate(
+    provider: str,
+    h5_remaining: float | None,
+    plan_tier: str,
+    policy_cfg: dict[str, Any],
+) -> tuple[bool, float]:
+    """Return (allowed, soft_5h_floor) for Layer 3 pool protection.
+
+    - `standard` tier ($20 plans): defaults to 20.0% 5h reserve for Layer 2.
+    - `5x` / `20x` tier: defaults to 10.0% 5h soft protection.
+    - If snapshot omits `5h` remaining (`None`), never falsely block.
+    """
+    if plan_tier == "standard":
+        floor = _to_float(policy_cfg.get("standard_tier_min_5h_percent"))
+        if floor is None:
+            floor = 20.0
+    elif provider == "gpt-sol":
+        floor = _to_float(policy_cfg.get("prefer_terra_when_gpt_5h_min_percent"))
+        if floor is None:
+            floor = 10.0
+    else:
+        floor = _to_float(policy_cfg.get("prefer_helium_when_neon_5h_min_percent"))
+        if floor is None:
+            floor = 10.0
+
+    if h5_remaining is None:
+        return True, floor
+    return h5_remaining >= floor, floor
+
+
+def _extract_sol_remaining(snapshot: dict[str, Any] | None) -> tuple[float | None, float | None]:
+    """Return (weekly_remaining_percent, h5_remaining_percent) for GPT/Codex Sol."""
+    if not isinstance(snapshot, dict):
+        return None, None
+    routing = snapshot.get("routing") or {}
+    decision = routing.get("decision") or {}
+    dynamic_budget = routing.get("dynamic_budget") or {}
+    sol_db = dynamic_budget.get("gpt-sol") if isinstance(dynamic_budget, dict) else None
+    weekly = _to_float(sol_db.get("remaining_percent")) if isinstance(sol_db, dict) else None
+    h5: float | None = None
+
+    if isinstance(sol_db, dict):
+        short = sol_db.get("short_window")
+        if isinstance(short, dict) and str(short.get("window") or "").lower() == "5h":
+            h5 = _to_float(short.get("remaining_percent"))
+
+    entries = snapshot.get("entries")
+    if isinstance(entries, list):
+        pro_weekly: float | None = None
+        pro_h5: float | None = None
+        any_weekly: float | None = None
+        any_h5: float | None = None
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("provider") or "").strip().lower() != "gpt-sol":
+                continue
+            if str(entry.get("status") or "").strip().lower() != "ok":
+                continue
+            win = str(entry.get("window") or "").strip().lower()
+            pct = _to_float(entry.get("remaining_percent"))
+            if pct is None:
+                continue
+            is_pro = str(entry.get("plan") or "").strip().lower() == "pro"
+            if win == "weekly":
+                if is_pro and pro_weekly is None:
+                    pro_weekly = pct
+                elif any_weekly is None:
+                    any_weekly = pct
+            elif win == "5h":
+                if is_pro and pro_h5 is None:
+                    pro_h5 = pct
+                elif any_h5 is None:
+                    any_h5 = pct
+        if weekly is None:
+            weekly = pro_weekly if pro_weekly is not None else any_weekly
+        if h5 is None:
+            h5 = pro_h5 if pro_h5 is not None else any_h5
+
+    if str(decision.get("provider") or "").strip().lower() == "gpt-sol":
+        if weekly is None:
+            weekly = _to_float(decision.get("weekly_remaining_percent"))
+            if weekly is None and str(decision.get("window") or "").lower() == "weekly":
+                weekly = _to_float(decision.get("remaining_percent"))
+        if h5 is None:
+            short = decision.get("short_window")
+            if isinstance(short, dict) and str(short.get("window") or "").lower() == "5h":
+                h5 = _to_float(short.get("remaining_percent"))
+    return weekly, h5
+
+
+def _evaluate_terra_routing(
+    snapshot: dict[str, Any] | None,
+    policy_cfg: dict[str, Any],
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    terra_ok, _ = execution_choice_allowed("terra", snapshot)
+    gpt_weekly, gpt_5h = _extract_sol_remaining(snapshot)
+    gpt_plan_tier = _extract_pool_tier("gpt-sol", snapshot, config)
+    gpt_5h_ok, gpt_5h_floor = _evaluate_5h_soft_gate("gpt-sol", gpt_5h, gpt_plan_tier, policy_cfg)
+    return {
+        "terra_ok": terra_ok,
+        "terra_auto_ok": terra_ok and gpt_5h_ok,
+        "gpt_weekly": gpt_weekly,
+        "gpt_5h": gpt_5h,
+        "gpt_plan_tier": gpt_plan_tier,
+        "gpt_5h_floor": gpt_5h_floor,
+        "gpt_5h_ok": gpt_5h_ok,
+    }
+
+
 def _evaluate_helium_routing(
     snapshot: dict[str, Any] | None,
     policy_cfg: dict[str, Any],
+    config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate regular abundant window and before-reset natural sprint window for Helium."""
     neon_weekly_min = _to_float(policy_cfg.get("prefer_helium_when_neon_weekly_min_percent"))
     if neon_weekly_min is None:
         neon_weekly_min = 30.0
-    neon_5h_min = _to_float(policy_cfg.get("prefer_helium_when_neon_5h_min_percent"))
-    if neon_5h_min is None:
-        neon_5h_min = 10.0
     before_reset_hours = _to_float(policy_cfg.get("prefer_helium_before_reset_hours"))
     if before_reset_hours is None:
         before_reset_hours = 48.0
@@ -568,8 +705,8 @@ def _evaluate_helium_routing(
     helium_ok, _ = execution_choice_allowed("helium", snapshot)
     neon_weekly, neon_5h = _extract_neon_remaining(snapshot)
     hours_to_reset = _extract_neon_hours_to_reset(snapshot)
-
-    h5_ok = neon_5h is None or neon_5h >= neon_5h_min
+    neon_plan_tier = _extract_pool_tier("gemini-neon", snapshot, config)
+    h5_ok, neon_5h_floor = _evaluate_5h_soft_gate("gemini-neon", neon_5h, neon_plan_tier, policy_cfg)
 
     if not helium_ok:
         regular_abundant = False
@@ -591,12 +728,16 @@ def _evaluate_helium_routing(
     prefer_helium = helium_ok and (regular_abundant or before_reset_window)
     return {
         "helium_ok": helium_ok,
+        "helium_auto_ok": helium_ok and h5_ok,
         "regular_abundant": regular_abundant,
         "before_reset_window": before_reset_window,
         "prefer_helium": prefer_helium,
         "neon_weekly": neon_weekly,
         "neon_5h": neon_5h,
         "neon_hours_to_reset": hours_to_reset,
+        "neon_plan_tier": neon_plan_tier,
+        "neon_5h_floor": neon_5h_floor,
+        "neon_5h_ok": h5_ok,
     }
 
 
@@ -788,9 +929,12 @@ def resolve_auto_choice(
             tiers[key] = row.get("budget_tier")
     provider_tier = tiers.get(provider) if provider else None
 
-    helium_state = _evaluate_helium_routing(snapshot, policy_cfg)
+    helium_state = _evaluate_helium_routing(snapshot, policy_cfg, config=config)
+    terra_state = _evaluate_terra_routing(snapshot, policy_cfg, config=config)
     helium_ok = helium_state["helium_ok"]
-    terra_ok, _ = execution_choice_allowed("terra", snapshot)
+    helium_auto_ok = helium_state["helium_auto_ok"]
+    terra_ok = terra_state["terra_ok"]
+    terra_auto_ok = terra_state["terra_auto_ok"]
     regular_abundant = helium_state["regular_abundant"]
     before_reset_window = helium_state["before_reset_window"]
     helium_abundant = helium_state["prefer_helium"]
@@ -809,13 +953,23 @@ def resolve_auto_choice(
         "budget_tiers": tiers,
         "neon_weekly_remaining_percent": neon_weekly,
         "neon_5h_remaining_percent": neon_5h,
+        "neon_plan_tier": helium_state["neon_plan_tier"],
+        "neon_5h_floor": helium_state["neon_5h_floor"],
+        "neon_5h_ok": helium_state["neon_5h_ok"],
         "neon_hours_to_reset": neon_hours_to_reset,
+        "gpt_weekly_remaining_percent": terra_state["gpt_weekly"],
+        "gpt_5h_remaining_percent": terra_state["gpt_5h"],
+        "gpt_plan_tier": terra_state["gpt_plan_tier"],
+        "gpt_5h_floor": terra_state["gpt_5h_floor"],
+        "gpt_5h_ok": terra_state["gpt_5h_ok"],
         "before_reset_window": before_reset_window,
         "regular_abundant": regular_abundant,
         "wb2api_status": wb2api_status,
         "wb2api_remaining_percent": wb2api_pct,
         "helium_available": helium_ok,
+        "helium_auto_available": helium_auto_ok,
         "terra_available": terra_ok,
+        "terra_auto_available": terra_auto_ok,
         "helium_abundant": helium_abundant,
         "freecode_first": freecode_first,
         "freecode": None,
@@ -826,9 +980,9 @@ def resolve_auto_choice(
     }
 
     if kind in ("frontend", "ui", "docs"):
-        if helium_ok:
+        if helium_auto_ok:
             choice, reason = "helium", f"task_kind_{kind}_prefer_helium"
-        elif terra_ok:
+        elif terra_auto_ok:
             choice, reason = "terra", f"task_kind_{kind}_fallback_terra"
         else:
             choice, reason = "dsh", f"task_kind_{kind}_fallback_dsh"
@@ -837,9 +991,9 @@ def resolve_auto_choice(
         return choice, info
 
     if kind in ("backend", "fix", "ops"):
-        if terra_ok:
+        if terra_auto_ok:
             choice, reason = "terra", f"task_kind_{kind}_prefer_terra"
-        elif helium_ok:
+        elif helium_auto_ok:
             choice, reason = "helium", f"task_kind_{kind}_fallback_helium"
         else:
             choice, reason = "dsh", f"task_kind_{kind}_fallback_dsh"
@@ -885,7 +1039,7 @@ def resolve_auto_choice(
             choice, reason = "helium", "before_reset_prefer_helium"
         elif regular_abundant:
             choice, reason = "helium", "complexity_high_prefer_helium"
-        elif not helium_ok and terra_ok:
+        elif not helium_ok and terra_auto_ok:
             choice, reason = "terra", "complexity_high_helium_unavailable_terra"
         else:
             choice, reason = "dsh", "complexity_high_default_dsh"
@@ -901,7 +1055,7 @@ def resolve_auto_choice(
             choice, reason = "helium", "before_reset_prefer_helium"
         elif regular_abundant and (prefer_helium_for_medium or wb2api_low):
             choice, reason = "helium", "wb2api_save_prefer_helium"
-        elif not helium_ok and terra_ok:
+        elif not helium_ok and terra_auto_ok:
             choice, reason = "terra", "complexity_medium_helium_unavailable_terra"
         else:
             choice, reason = "dsh", "complexity_medium_default_dsh"

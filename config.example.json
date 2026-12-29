@@ -5,6 +5,9 @@
     "neon_main_weekly_min_remaining_percent": 10.0,
     "sol_weekly_min_remaining_percent": 10.0,
     "short_window_min_remaining_percent": 2.0,
+    "standard_tier_soft_5h_floor_percent": 20.0,
+    "high_tier_soft_5h_floor_percent": 10.0,
+    "rebalance_5h_margin_percent": 15.0,
     "sol_allowed_plans": [
       "pro",
       "plus"
@@ -353,6 +356,8 @@
     "redirect_dsh_to_helium": false,
     "prefer_helium_when_neon_weekly_min_percent": 30.0,
     "prefer_helium_when_neon_5h_min_percent": 10.0,
+    "prefer_terra_when_gpt_5h_min_percent": 10.0,
+    "standard_tier_min_5h_percent": 20.0,
     "prefer_helium_before_reset_hours": 48.0,
     "prefer_helium_before_reset_min_weekly_percent": 15.0,
     "prefer_helium_when_wb2api_below_percent": 30.0,
