@@ -27,7 +27,7 @@ def _write(path: Path, text: str) -> None:
 def _run(argv):
     buf = io.StringIO()
     with redirect_stdout(buf):
-        rc = inst.main(argv)
+        rc = inst.main([*argv, "--skip-doctor"])
     return rc, json.loads(buf.getvalue())
 
 

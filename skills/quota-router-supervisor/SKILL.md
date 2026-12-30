@@ -5,6 +5,12 @@ description: 监督所有 Orca Bot 的 v4 三层额度路由、双常驻底座�
 
 # Quota Router Supervisor (v4)
 
+## AI 零提醒一键接入 / 升级施工单（Zero-Nudge Bootstrap Protocol）
+
+1. 自动运行 `python configure_router.py onboarding-plan --json` 与 `python configure_router.py doctor --json`，核对本机实际底座、额度来源及套餐，严禁盲套作者的 Magpie 或 20x 配置。
+2. 合并两份结果与六项缺口为唯一一次确认清单给主人。
+3. 确认后一次性补齐环境与额度、豁免清理、双底座分析聊、Router 自动化、记忆卫生、插件与技能六项，复跑 `python configure_router.py doctor --strict` 全绿后才报完工；不可验证或有缺口须如实报告。
+
 这是 Router Bot 的专用技能。负责全机 Bot 额度巡查、15 分钟自动救援与 `Needs you` 异常上报、二维动态底线与冲刺路由、Muse 重置信号入库判定、固定第二层分析聊原地切换与全聊天分级防膨胀换卷、全服模型盘点/批量切换、失败排队清理与路由资产维护，不替代业务 Bot 执行具体业务任务。
 
 ## 1. v3 三层分工与豁免边界

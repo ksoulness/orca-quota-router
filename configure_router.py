@@ -943,6 +943,7 @@ def apply_onboarding_config(
     if neon_tier is not None:
         neon_main = updated.setdefault("neon", {}).setdefault("roles", {}).setdefault("main", {})
         neon_main["tier"] = neon_tier
+        neon_main["confirmed_tier"] = neon_tier
         changes.append(f"neon.roles.main.tier = {neon_tier}")
 
     if neon_account_id is not None:
@@ -1043,6 +1044,12 @@ def main() -> int:
     )
     onboarding.add_argument("--json", action="store_true", help="Output structured JSON instead of human-readable text.")
 
+    doctor = subparsers.add_parser("doctor", help="Read-only host integration audit.")
+    doctor.add_argument("--json", action="store_true")
+    doctor.add_argument("--config", default=argparse.SUPPRESS)
+    doctor.add_argument("--strict", action="store_true")
+    doctor.add_argument("--skip-memory-audit", action="store_true")
+
     apply_onb = subparsers.add_parser(
         "apply-onboarding",
         help="Atomically apply explicitly provided onboarding choices without touching unspecified fields or analysis_chats.",
@@ -1121,6 +1128,11 @@ def main() -> int:
 
     args = parser.parse_args()
     path = Path(args.config)
+    if args.command == "doctor":
+        from router_doctor import run_doctor, format_doctor
+        report = run_doctor(path, skip_memory_audit=args.skip_memory_audit)
+        print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else format_doctor(report))
+        return 1 if args.strict and report["needs_action_count"] else 0
     config = load_config(path)
 
     if args.command == "show":

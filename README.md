@@ -1,5 +1,11 @@
 # Orca Quota Router (v3.1)
 
+## AI 零提醒一键接入 / 升级施工单（Zero-Nudge Bootstrap Protocol）
+
+1. 自动运行 `python configure_router.py onboarding-plan --json` 和 `python configure_router.py doctor --json`，核对本机实际底座、额度来源及套餐，严禁盲套作者的 Magpie 或 20x 配置。
+2. 将两份结果与六项缺口合并为唯一一次确认清单给主人；明确待选套餐、额度来源及需授权的动作。
+3. 获确认后一次性补齐环境与额度、豁免清理、双底座分析聊、Router 自动化、记忆卫生、插件与技能六项；复跑 `python configure_router.py doctor --strict` 全绿后才报完工。不可验证或仍有缺口须如实报告。
+
 > **多 Bot 三层额度路由 · 5h/周双窗口门控 + 二维动态底线 · 原地跨 Agent 切换 · 15m 0-Token 自动巡查救援 · Muse 重置信号冲刺 · Orca 实时控制台插件**
 
 一套面向本地 **Orca 多 Bot 协作集群** 的生产级额度治理与成本优化体系，包含四个完整组件：

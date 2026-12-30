@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -327,6 +328,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Report what would change without writing any files.",
     )
+    parser.add_argument("--skip-doctor", action="store_true", help="Skip the post-install read-only audit.")
+    parser.add_argument("--skip-config-reconcile", action="store_true", help="Do not rewrite analysis chat keys in config.json.")
     parser.add_argument(
         "--bot-root",
         default=str(BOT_ROOT),
@@ -344,14 +347,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, config_path: Path | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     args = parse_args(argv)
     dry_run = bool(args.dry_run)
     bot_root = Path(args.bot_root)
     render_root = Path(args.render_root)
     skill_text = render_quota_router_dir(SOURCE_SKILL.read_text(encoding="utf-8"), render_root)
     supervisor_text = render_quota_router_dir(SOURCE_SUPERVISOR_SKILL.read_text(encoding="utf-8"), render_root)
-    config = load_config_safe()
+    config = load_config_safe(config_path)
     exempt_bots = load_exempt_bots(config)
     synced: list[str] = []
     changed: list[str] = []
@@ -411,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
             changed.append(str(soul_path))
         synced.append(name)
 
-    migrated = [] if dry_run else reconcile_analysis_chat_keys(bot_id_to_name)
+    migrated = [] if dry_run or args.skip_config_reconcile else reconcile_analysis_chat_keys(bot_id_to_name)
     rendered_patrol = None if dry_run else render_patrol_prompt(render_root)
     print(
         json.dumps(
@@ -429,6 +439,14 @@ def main(argv: list[str] | None = None) -> int:
             indent=2,
         )
     )
+    if not dry_run and not args.skip_doctor:
+        try:
+            from router_doctor import run_doctor, format_doctor
+            report = run_doctor(CONFIG_PATH, bot_root=bot_root)
+            report["post_install"] = True
+            print(format_doctor(report), file=sys.stderr)
+        except Exception as exc:
+            print(f"Post-Install Doctor Summary\nNEEDS_ACTION: audit unavailable: {exc}\npython configure_router.py doctor", file=sys.stderr)
     return 0
 
 
