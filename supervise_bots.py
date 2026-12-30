@@ -210,6 +210,13 @@ def read_agent_tail(chat_id: str, *, limit: int = TAIL_READ_LIMIT) -> dict[str, 
     return result if isinstance(result, dict) else {}
 
 
+def is_codex_safety_check(text: str) -> bool:
+    return bool(re.fullmatch(
+        r"Codex stopped this response after a safety check\.\s*Review your request and send again\.\s*",
+        str(text or ""), re.IGNORECASE,
+    ))
+
+
 def analyze_tail_entries(entries: list[Any] | None, state: str | None = None) -> dict[str, Any]:
     """Walk the newest entries backwards and decide whether the tail is stuck on ``kind == "error"``.
 
@@ -245,7 +252,9 @@ def analyze_tail_entries(entries: list[Any] | None, state: str | None = None) ->
                 "snippet": snippet,
                 "error_source": "trailing_error_entry",
             }
-            if is_agy_transient_model_key_error(text):
+            if is_codex_safety_check(text):
+                result["failure_subtype"] = "codex_safety_check"
+            elif is_agy_transient_model_key_error(text):
                 result["failure_subtype"] = "agy_transient_model_key"
             return result
         if kind == "message":

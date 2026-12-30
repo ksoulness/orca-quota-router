@@ -1087,6 +1087,20 @@ def classify_patrol(
         title = str(issue.get("title") or sid[:8])
         if kind != "model_or_quota_failure" or not sid:
             continue
+        snippet = str(issue.get("snippet") or issue.get("lastSaid") or issue.get("reason") or "")
+        if (issue.get("error_source") == "trailing_error_entry"
+                and supervise_bots.is_codex_safety_check(snippet)):
+            seen_sids.add(sid)
+            fingerprint = hashlib.sha256(json.dumps(
+                [sid, snippet, issue.get("last_activity_at")], ensure_ascii=False
+            ).encode("utf-8")).hexdigest()
+            if (state.get("safety_check_alerts") or {}).get(sid) != fingerprint:
+                needs_owner_items.append({
+                    "category": "codex_safety_check", "bot": bot, "session_id": sid,
+                    "title": title, "snippet": snippet[:260], "fingerprint": fingerprint,
+                    "reason": "Codex 安全检查中止了回复，需要人工检查原请求。",
+                })
+            continue
         if in_cooldown(state, sid, ref):
             continue
         seen_sids.add(sid)
@@ -2601,7 +2615,8 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                     (state.get("sprint_switched") or {}).pop(sid, None)
                 skipped.append({**item, "skip_reason": res.get("mode")})
                 continue
-            record_rescue(state, sid, f"switch:{preset}")
+            if not (item.get("sprint") or item.get("premium_upgrade") or item.get("restore_sprint")):
+                record_rescue(state, sid, f"switch:{preset}")
             if item.get("sprint"):
                 state.setdefault("sprint_switched", {})[sid] = {
                     "bot": item.get("bot"),
@@ -2700,6 +2715,9 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
             })
 
     findings["needs_owner_items"].extend(extra_owner_items)
+    for item in findings.get("needs_owner_items") or []:
+        if item.get("category") == "codex_safety_check" and item.get("fingerprint"):
+            state.setdefault("safety_check_alerts", {})[item["session_id"]] = item["fingerprint"]
     _separate_patrol_alerts(findings)
     internal_faults = findings.get("internal_faults") or []
     internal_handoff = _handoff_internal_faults(internal_faults, state)
