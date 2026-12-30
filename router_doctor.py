@@ -4,8 +4,10 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 from pathlib import Path
+from datetime import date
 
 from audit_memory_hygiene import scan
 from configure_router import _extract_installed_agents, _extract_model_ids, _detect_gateway_prefix
@@ -58,11 +60,18 @@ def run_doctor(config_path, *, skip_memory_audit=False, bot_root=None):
     neon_main = obj(obj(obj(config.get("neon")).get("roles")).get("main"))
     tier = neon_main.get("tier")
     source = resolve_sol_quota_source(config)
-    checks[NAMES[0]]["details"] = {"installed_agents": agents, "sol_quota_source": source,
-        "magpie_detected": bool(_detect_gateway_prefix(models_list)), "configured_neon_tier": tier,
-        "tier_verified": False, "tier_confirmed_by_owner": bool(tier and neon_main.get("confirmed_tier") == tier)}
     sol_config = config.get("sol") if isinstance(config.get("sol"), dict) else {}
-    if source == "magpie" and not (sol_config.get("local_command") or sol_config.get("ssh_host") or _detect_gateway_prefix(models_list)):
+    local_magpie = bool(shutil.which("magpie"))
+    remote_magpie = bool((sol_config.get("ssh_host") and sol_config.get("quota_command")) or
+                         ((sol_config.get("remote_url") or sol_config.get("url")) and
+                          isinstance(sol_config.get("local_command"), list) and sol_config.get("local_command")))
+    meta = obj(config.get("onboarding_meta"))
+    confirmed = bool(tier and meta.get("confirmed_tier") == tier and meta.get("tier_confirmed_by_owner") is True and meta.get("confirmed_at"))
+    checks[NAMES[0]]["details"] = {"installed_agents": agents, "sol_quota_source": source,
+        "magpie_detected": bool(_detect_gateway_prefix(models_list)), "local_magpie": local_magpie,
+        "remote_magpie_configured": remote_magpie, "configured_neon_tier": tier,
+        "tier_verified": False, "tier_confirmed_by_owner": confirmed}
+    if source == "magpie" and not (sol_config.get("local_command") or remote_magpie):
         issue(NAMES[0], "配置使用 Magpie，但未发现额度采集入口", "python configure_router.py onboarding-plan")
     if source == "orca":
         if not isinstance(accounts, dict):
@@ -90,7 +99,7 @@ def run_doctor(config_path, *, skip_memory_audit=False, bot_root=None):
                     issue(NAMES[0], f"{layer}.{choice} 使用未安装底座 {agent}", "python configure_router.py onboarding-plan")
     if tier not in ("standard", "5x", "20x"):
         issue(NAMES[0], "套餐档位缺失或不受支持，请核实实际订阅", "python configure_router.py onboarding-plan")
-    elif neon_main.get("confirmed_tier") != tier:
+    elif not confirmed:
         issue(NAMES[0], "套餐档位仅来自配置，尚未独立核实；请先向主人确认实际套餐", f"python configure_router.py apply-onboarding --neon-tier {tier}")
     for warning in __import__("configure_router").detect_native_pairing_warnings(config):
         issue(NAMES[0], warning, "python configure_router.py onboarding-plan")
@@ -98,7 +107,7 @@ def run_doctor(config_path, *, skip_memory_audit=False, bot_root=None):
     exempt = {str(x).casefold() for x in config.get("three_layer_exempt_bots", []) or []}
     switch_exempt = {str(x).casefold() for x in obj(config.get("chat_switch")).get("exempt_bots", []) or []}
     if exempt != switch_exempt:
-        issue(NAMES[1], "chat_switch.exempt_bots 与 three_layer_exempt_bots 不一致，确认后对齐这两个配置字段", "python configure_router.py show --json")
+        issue(NAMES[1], "chat_switch.exempt_bots 与 three_layer_exempt_bots 不一致", "python configure_router.py doctor --fix-safe")
     if bots_data is None:
         for name in (NAMES[1], NAMES[2], NAMES[3]):
             issue(name, "无法读取 Bot 列表", "orca bot list --json")
@@ -144,7 +153,17 @@ def run_doctor(config_path, *, skip_memory_audit=False, bot_root=None):
                        and obj(a.get("bot", {}).get("chat")).get("sessionId") in ids
                        for a in automations["automations"] if isinstance(a, dict) and isinstance(a.get("bot"), dict))
             if not matches or not good:
-                issue(NAMES[3], f"{prefix} 聊天或启用的 {cron} 自动化缺失", "orca automations create --help")
+                template = ROOT / "templates" / ("patrol-automation-prompt.md" if prefix.startswith("1.") else "memory-hygiene-automation-prompt.md")
+                kind = "patrol" if prefix.startswith("1.") else "memory"
+                helper = ROOT / "repair_router_automation.py"
+                action = (f'执行 python "{helper}" {kind}。该 UTF-8 Python 命令读取模板 {template} 并渲染本机路径；'
+                          f'如缺固定子聊，以参数列表执行 orca orchestration send --to bot:Router --chat new --type handoff '
+                          f'--subject {json.dumps(prefix, ensure_ascii=False)} --body "此聊天用于固定自动化，等待定时触发即可。"，'
+                          '然后用 orca bot chats --bot Router --json 获取该聊天 ID；'
+                          f'最后执行 orca automations create --name {json.dumps(prefix, ensure_ascii=False)} --bot Router '
+                          f'--trigger {json.dumps(cron)} --prompt 渲染后的模板全文 --runs-in chat:所获聊天ID --precheck 对应预检命令 --enabled。'
+                          '上述完整参数由该命令以 subprocess.run 参数列表传递，无须手工拼接或转义。')
+                issue(NAMES[3], f"{prefix} 聊天或启用的 {cron} 自动化缺失", action)
 
     if skip_memory_audit:
         checks[NAMES[4]]["status"] = "SKIPPED"
@@ -155,7 +174,11 @@ def run_doctor(config_path, *, skip_memory_audit=False, bot_root=None):
             for bot in audit["bots"]:
                 overlap = any("skill_overlap" in c["reasons"] for c in bot["candidates"])
                 if bot["over_limit"] or overlap:
-                    issue(NAMES[4], f"{bot['bot']}: {bot['memory_bytes']} 字节/{bot['memory_lines']} 行，Skill 重叠={overlap}", "python audit_memory_hygiene.py audit")
+                    archive = bot_root / bot["bot_dir"] / "memory" / f"archive-memory-{date.today().isoformat()}.md"
+                    action = (f"先按字节归档 MEMORY.md 至 {archive} 并核验 SHA256；若同名归档内容不同，保全原归档并另存核验；"
+                              f"再用 UTF-8 Python subprocess.run 参数列表调用 orca bot memory forget --bot {json.dumps(bot['bot'], ensure_ascii=False)} --fact 并传入完整原行瘦身；"
+                              f"复跑 python {ROOT / 'audit_memory_hygiene.py'} precheck。")
+                    issue(NAMES[4], f"{bot['bot']}: {bot['memory_bytes']} 字节/{bot['memory_lines']} 行，Skill 重叠={overlap}", action)
         except (OSError, ValueError, UnicodeError) as exc:
             issue(NAMES[4], f"记忆巡检不可用: {exc}", "python audit_memory_hygiene.py audit")
 

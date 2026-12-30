@@ -7,6 +7,8 @@ description: v4 3-layer routing policy: Layer 1 main chat (direct quick Q&A + qu
 
 ## AI 零提醒一键接入 / 升级施工单（Zero-Nudge Bootstrap Protocol）
 
+新装或升级须补齐：建立 1.🛡️ 与 2.🧹 两条自动化；首次对全部超 3KB/40 行或与 Skill 重叠的 Bot 先按字节归档并核验 SHA256，再无损瘦身；确认套餐后运行 `python configure_router.py apply-onboarding --neon-tier <tier>` 与 `python configure_router.py doctor --fix-safe`。完工硬门禁：`python configure_router.py doctor --strict` 返回 exit 0 且 `needs_action_count == 0` 才允许向主人报完工。
+
 1. 自动运行 `python configure_router.py onboarding-plan --json` 与 `python configure_router.py doctor --json`，核对本机实际底座、额度来源及套餐，严禁盲套作者的 Magpie 或 20x 配置。
 2. 合并两份结果与六项缺口为唯一一次确认清单给主人。
 3. 确认后一次性补齐环境与额度、豁免清理、双底座分析聊、Router 自动化、记忆卫生、插件与技能六项，复跑 `python configure_router.py doctor --strict` 全绿后才报完工；不可验证或有缺口须如实报告。

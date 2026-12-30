@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -943,7 +944,10 @@ def apply_onboarding_config(
     if neon_tier is not None:
         neon_main = updated.setdefault("neon", {}).setdefault("roles", {}).setdefault("main", {})
         neon_main["tier"] = neon_tier
-        neon_main["confirmed_tier"] = neon_tier
+        meta = updated.setdefault("onboarding_meta", {})
+        meta["tier_confirmed_by_owner"] = True
+        meta["confirmed_tier"] = neon_tier
+        meta["confirmed_at"] = datetime.now(timezone.utc).isoformat()
         changes.append(f"neon.roles.main.tier = {neon_tier}")
 
     if neon_account_id is not None:
@@ -1044,10 +1048,11 @@ def main() -> int:
     )
     onboarding.add_argument("--json", action="store_true", help="Output structured JSON instead of human-readable text.")
 
-    doctor = subparsers.add_parser("doctor", help="Read-only host integration audit.")
+    doctor = subparsers.add_parser("doctor", help="Host integration audit.")
     doctor.add_argument("--json", action="store_true")
     doctor.add_argument("--config", default=argparse.SUPPRESS)
     doctor.add_argument("--strict", action="store_true")
+    doctor.add_argument("--fix-safe", action="store_true")
     doctor.add_argument("--skip-memory-audit", action="store_true")
 
     apply_onb = subparsers.add_parser(
@@ -1130,6 +1135,17 @@ def main() -> int:
     path = Path(args.config)
     if args.command == "doctor":
         from router_doctor import run_doctor, format_doctor
+        if args.fix_safe:
+            cfg = load_config(path)
+            switch = cfg.setdefault("chat_switch", {})
+            left, right = cfg.get("three_layer_exempt_bots", []), switch.get("exempt_bots", [])
+            if not isinstance(left, list) or not isinstance(right, list) or not all(isinstance(x, str) for x in left + right):
+                raise ValueError("exempt bot lists must contain strings")
+            merged = list(dict.fromkeys(left + right))
+            if left != merged or right != merged:
+                cfg["three_layer_exempt_bots"] = merged
+                switch["exempt_bots"] = merged
+                save_config(cfg, path)
         report = run_doctor(path, skip_memory_audit=args.skip_memory_audit)
         print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else format_doctor(report))
         return 1 if args.strict and report["needs_action_count"] else 0
@@ -1161,7 +1177,7 @@ def main() -> int:
 
     if args.command == "apply-onboarding":
         eff_neon_account_id = args.neon_account_id
-        if not eff_neon_account_id:
+        if not eff_neon_account_id and args.neon_tier is None:
             cur_aid = str((((config.get("neon") or {}).get("roles") or {}).get("main") or {}).get("account_id") or "").strip()
             if not cur_aid or cur_aid == PLACEHOLDER_NEON_ACCOUNT_ID:
                 probed_aid, _ = _extract_active_neon_account(_run_orca_json_safe(["account", "list"]))

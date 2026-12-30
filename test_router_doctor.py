@@ -43,6 +43,39 @@ class DoctorTests(unittest.TestCase):
             for name in doctor.NAMES[1:]:
                 self.assertEqual(result['checks'][name]['status'], 'NEEDS_ACTION', name)
             self.assertIn('Biz', str(result['checks']['dual_base_analysis_chats']['issues']))
+            actions = [i['action'] for i in result['checks']['router_automations']['issues']]
+            self.assertTrue(any(str(doctor.ROOT / 'templates' / 'patrol-automation-prompt.md') in a for a in actions))
+            self.assertTrue(any(str(doctor.ROOT / 'templates' / 'memory-hygiene-automation-prompt.md') in a for a in actions))
+            for action in actions:
+                self.assertIn(str(doctor.ROOT / 'repair_router_automation.py'), action)
+                self.assertIn('orca orchestration send', action)
+                self.assertIn('orca automations create', action)
+                self.assertIn('--runs-in', action)
+            self.assertTrue(any('*/15 * * * *' in action for action in actions))
+            self.assertTrue(any('0 20 * * 0' in action for action in actions))
+            memory_action = result['checks']['memory_hygiene']['issues'][0]['action']
+            self.assertIn('SHA256', memory_action)
+            self.assertIn('memory forget', memory_action)
+            self.assertIn('precheck', memory_action)
+
+    def test_remote_magpie_and_old_tier_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'config.json'
+            cfg = {'neon': {'roles': {'main': {'tier': '5x', 'confirmed_tier': '5x'}}},
+                   'sol': {'quota_source': 'magpie', 'ssh_host': 'gateway', 'quota_command': 'quota'}}
+            p.write_text(json.dumps(cfg), encoding='utf-8')
+            with patch.object(doctor, '_query', return_value=None), patch.object(doctor.shutil, 'which', return_value=None):
+                report = doctor.run_doctor(p, bot_root=Path(tmp) / 'bots', skip_memory_audit=True)
+            env = report['checks']['environment_and_quota']
+            self.assertTrue(env['details']['remote_magpie_configured'])
+            self.assertFalse(env['details']['local_magpie'])
+            self.assertFalse(env['details']['tier_confirmed_by_owner'])
+            self.assertFalse(any('采集入口' in i['message'] for i in env['issues']))
+            cfg['sol'] = {'quota_source': 'magpie', 'remote_url': 'https://gateway.invalid', 'local_command': ['fetch-quota']}
+            p.write_text(json.dumps(cfg), encoding='utf-8')
+            with patch.object(doctor, '_query', return_value=None), patch.object(doctor.shutil, 'which', return_value=None):
+                report = doctor.run_doctor(p, bot_root=Path(tmp) / 'bots', skip_memory_audit=True)
+            self.assertTrue(report['checks']['environment_and_quota']['details']['remote_magpie_configured'])
 
     def test_strict_exit_and_skip_memory(self):
         report = {'checks': {}, 'needs_action_count': 1}
@@ -55,7 +88,25 @@ class DoctorTests(unittest.TestCase):
     def test_explicit_tier_records_confirmation(self):
         config, _ = configure_router.apply_onboarding_config({}, neon_tier='5x')
         self.assertEqual(config['neon']['roles']['main']['tier'], '5x')
-        self.assertEqual(config['neon']['roles']['main']['confirmed_tier'], '5x')
+        self.assertEqual(config['onboarding_meta']['confirmed_tier'], '5x')
+        self.assertTrue(config['onboarding_meta']['tier_confirmed_by_owner'])
+        self.assertTrue(config['onboarding_meta']['confirmed_at'])
+
+    def test_fix_safe_aligns_lists_and_rechecks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'config.json'
+            path.write_text(json.dumps({'three_layer_exempt_bots': ['A'], 'chat_switch': {'exempt_bots': ['B']}, 'other': 42}), encoding='utf-8')
+            with patch('router_doctor.run_doctor', return_value={'checks': {}, 'needs_action_count': 0}) as run, patch('sys.argv', ['configure_router.py', 'doctor', '--fix-safe', '--json', '--config', str(path)]), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(configure_router.main(), 0)
+                self.assertEqual(run.call_count, 1)
+            cfg = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(cfg['three_layer_exempt_bots'], ['A', 'B'])
+            self.assertEqual(cfg['chat_switch']['exempt_bots'], ['A', 'B'])
+            self.assertEqual(cfg['other'], 42)
+            first = path.read_bytes()
+            with patch('router_doctor.run_doctor', return_value={'checks': {}, 'needs_action_count': 0}), patch('sys.argv', ['configure_router.py', 'doctor', '--fix-safe', '--json', '--config', str(path)]), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(configure_router.main(), 0)
+            self.assertEqual(path.read_bytes(), first)
 
     def test_healthy_checks_and_disabled_automation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -63,7 +114,7 @@ class DoctorTests(unittest.TestCase):
             config = root / 'config.json'
             config.write_text(json.dumps({'three_layer_exempt_bots': ['Router'],
                 'chat_switch': {'exempt_bots': ['router']},
-                'neon': {'roles': {'main': {'tier': 'standard', 'confirmed_tier': 'standard'}}}, 'sol': {'quota_source': 'orca'}}), encoding='utf-8')
+                'neon': {'roles': {'main': {'tier': 'standard', 'confirmed_tier': 'standard'}}}, 'onboarding_meta': {'tier_confirmed_by_owner': True, 'confirmed_at': '2026-01-01', 'confirmed_tier': 'standard'}, 'sol': {'quota_source': 'orca'}}), encoding='utf-8')
             chats = [{'id': 'one', 'title': '1.🛡️ 全服额度与模型自动巡查救援'},
                      {'id': 'two', 'title': '2.🧹 全服记忆洁净与无损瘦身巡检'}]
             jobs = [{'enabled': True, 'rrule': cron, 'bot': {'botId': 'r', 'chat': {'sessionId': sid}}}
