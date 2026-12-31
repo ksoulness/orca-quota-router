@@ -592,3 +592,16 @@ class SyncRegisteredAnalysisTitleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_pi_ultra_manual_presets_require_approval():
+    import pytest
+    import switch_chat
+    choices = {"pi-ultra-neon": {"agent": "pi", "model": "google-ai-ultra/gemini-4-neon", "effort": "high"},
+               "pi-ultra-carbon": {"agent": "pi", "model": "google-ai-ultra/gemini-4-carbon", "effort": "high"}}
+    config = {"diy": {"layers": {"execution": {"choices": choices}}}}
+    for name, expected in choices.items():
+        with pytest.raises(ValueError):
+            switch_chat.resolve_preset(name, config)
+        result = switch_chat.resolve_preset(name, config, owner_approved=True)
+        assert (result["agent"], result["model"], result["effort"]) == tuple(expected.values())

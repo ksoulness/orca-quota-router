@@ -22,7 +22,7 @@ COLLECTOR = HERE / "collect_quota.py"
 DEFAULT_SIDECAR = Path(os.environ.get("ORCA_SIDECAR_CLI", "__unconfigured_sidecar_cli__"))
 DEFAULT_ANALYSIS_BASE_TITLE = "0.🧭主控：分析与规划"
 
-OWNER_ONLY_PRESETS = frozenset({"claude", "carbon", "astra", "opus", "fable", "pjdsh", "pjpi"})
+OWNER_ONLY_PRESETS = frozenset({"claude", "carbon", "astra", "opus", "fable", "pjdsh", "pjpi", "pi-ultra-neon", "pi-ultra-carbon"})
 
 
 def analysis_model_suffix(agent: str | None, model: str | None) -> str:
@@ -291,6 +291,14 @@ def resolve_preset(
             "route": decision,
             "reason": f"unsupported_auto_provider:{provider}",
         }
+
+    if name in ("pi-ultra-neon", "pi-ultra-carbon"):
+        choice = layers.get("execution", {}).get("choices", {}).get(name)
+        if not isinstance(choice, dict) or choice.get("enabled", True) is False or not choice.get("agent") or not choice.get("model"):
+            raise ValueError(f"config.json 未启用手动预设: {name}")
+        return {"ok": True, "preset": name, "agent": choice["agent"], "model": choice["model"],
+                "effort": normalize_effort_for_agent(choice["agent"], choice.get("effort", "high"), "high"),
+                "manual_only": True, "reason": f"owner_approved_{name}"}
 
     if name == "claude":
         choice = layers.get("analysis", {}).get("choices", {}).get("claude")
@@ -649,7 +657,7 @@ def main() -> int:
     p_switch.add_argument("--session", required=True)
     p_switch.add_argument(
         "--to",
-        choices=("auto", "neon", "sol", "claude", "dsh", "lite", "free", "helium", "carbon", "astra", "opus", "fable", "pjdsh", "pjpi"),
+        choices=("auto", "neon", "sol", "claude", "dsh", "lite", "free", "helium", "carbon", "astra", "opus", "fable", "pjdsh", "pjpi", "pi-ultra-neon", "pi-ultra-carbon"),
     )
     p_switch.add_argument("--agent")
     p_switch.add_argument("--model")

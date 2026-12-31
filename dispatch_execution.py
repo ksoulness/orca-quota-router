@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import math
 import os
@@ -27,7 +28,7 @@ from urllib.request import Request, urlopen
 from quota_router import CONFIG_PATH, load_config, resolve_orca_bin
 
 
-OWNER_APPROVED_CHOICES = frozenset({"self-neon", "self-sol"})
+OWNER_APPROVED_CHOICES = frozenset({"self-neon", "self-sol", "pi-ultra-neon", "pi-ultra-carbon"})
 PROTECTED_MODEL_TOKENS = ("astra", "carbon", "opus", "fable", "gemini-4-neon", "gpt-6-2-sol", "gpt-6.2-sol", "gpt-5.4-pro")
 CRITICAL_TASK_KINDS = frozenset({"backend", "fix", "ops", "review"})
 MAIN_POOLS = ("helium", "terra", "dsh")
@@ -39,7 +40,7 @@ TASK_KIND_PREFERENCES = {
     "backend": "terra", "fix": "terra", "ops": "terra", "review": "terra",
     "bulk": "dsh",
 }
-EXECUTION_CHOICES = ("freecode", "dsh", "free", "lite", "helium", "terra", "auto", "self-neon", "self-sol")
+EXECUTION_CHOICES = ("freecode", "dsh", "free", "lite", "helium", "terra", "auto", "self-neon", "self-sol", "pi-ultra", "pi-ultra-neon", "pi-ultra-carbon")
 EXECUTION_DEFAULTS = {
     "freecode": ("dsh", "freecode/deepseek-flash-1214", "low"),
     "dsh": ("dsh", "nas/group/deepseek-v4-1-flash", "low"),
@@ -49,6 +50,9 @@ EXECUTION_DEFAULTS = {
     "terra": ("codex", "nas/group/gpt-6-1-terra", "medium"),
     "self-neon": ("antigravity", "gemini-4-neon", "high"),
     "self-sol": ("codex", "nas/group/gpt-6-2-sol", "medium"),
+    "pi-ultra": ("pi", "google-ai-ultra/gemini-helium", "medium"),
+    "pi-ultra-neon": ("pi", "google-ai-ultra/gemini-4-neon", "high"),
+    "pi-ultra-carbon": ("pi", "google-ai-ultra/gemini-4-carbon", "high"),
 }
 
 DEFAULT_EXECUTION_ROUTING: dict[str, Any] = {
@@ -955,7 +959,12 @@ def probe_worker_concurrency(config: dict[str, Any] | None = None) -> dict[str, 
         configured = choices.get(pool, {})
         identities[f"{configured.get('agent', agent)}/{configured.get('model', model)}".lower()] = pool
 
-    counts = dict.fromkeys(MAIN_POOLS, 0)
+    boost = _get_execution_routing_policy(config).get("temporary_boost_pool", {})
+    boost_choice = boost.get("choice") if isinstance(boost, dict) else None
+    boost_config = choices.get(boost_choice, {}) if isinstance(boost_choice, str) else {}
+    if isinstance(boost_config, dict) and boost_config.get("agent") and boost_config.get("model"):
+        identities.setdefault(f"{boost_config['agent']}/{boost_config['model']}".lower(), boost_choice)
+    counts = dict.fromkeys((*MAIN_POOLS, *([boost_choice] if boost_choice in identities.values() else [])), 0)
     command = [resolve_orca_bin(), "orchestration", "worker-list", "--environment", "local",
                "--terminal-state", "active", "--limit", "100", "--json"]
     env = os.environ.copy()
@@ -1132,6 +1141,35 @@ def resolve_auto_choice(
         info["choice"] = "free"
         info["reason"] = "complexity_low_free"
         return "free", info
+
+    # Fail closed on invalid expiry, missing identity, unknown concurrency or protected choices.
+    boost = policy_cfg.get("temporary_boost_pool")
+    if isinstance(boost, dict) and boost.get("enabled") is True:
+        boost_choice = boost.get("choice")
+        selected = exec_choices_cfg.get(boost_choice) if isinstance(boost_choice, str) else None
+        excluded = boost.get("exclude_complexity", ["low"])
+        cap = boost.get("max_concurrency", 2)
+        expires = boost.get("expires_at")
+        try:
+            expiry = datetime.fromisoformat(expires.replace("Z", "+00:00")) if isinstance(expires, str) else None
+            valid_expiry = expiry is not None and expiry.tzinfo is not None and datetime.now(timezone.utc) < expiry
+        except ValueError:
+            valid_expiry = False
+        sprint_provider = decision.get("sprint_provider") or dynamic_budget.get("sprint_provider")
+        sprint_active = decision.get("sprint_active") or dynamic_budget.get("sprint_active")
+        simultaneous = decision.get("simultaneous_reset") or dynamic_budget.get("simultaneous_reset")
+        yielding = boost.get("yield_to_single_sprint", True) and sprint_active and not simultaneous and sprint_provider in ("gemini-neon", "gpt-sol")
+        if (valid_expiry and isinstance(excluded, list) and level not in excluded
+                and level != "low" and not yielding and type(cap) is int and cap > 0
+                and isinstance(selected, dict) and selected.get("enabled", True) is not False
+                and not selected.get("manual_only") and not selected.get("owner_approved_only")
+                and selected.get("agent") and selected.get("model")
+                and boost_choice not in OWNER_APPROVED_CHOICES
+                and not any(token in str(selected.get("model")).lower() for token in PROTECTED_MODEL_TOKENS)
+                and isinstance(concurrency, dict) and type(concurrency.get(boost_choice)) is int
+                and 0 <= concurrency[boost_choice] < cap):
+            info.update(choice=boost_choice, reason="temporary_boost_pool", concurrency=concurrency)
+            return boost_choice, info
 
     if freecode_first and kind == "auto":
         fc_status = freecode_status if freecode_status is not None else probe_freecode_status(config)
@@ -1534,7 +1572,9 @@ def main() -> int:
         freecode_first = (
             args.task_kind == "auto" and _get_freecode_config(config)["enabled"] and policy_cfg["prefer_freecode_first"]
         )
-        concurrency = probe_worker_concurrency(config) if auto_main_pool and not freecode_first else None
+        boost_policy = policy_cfg.get("temporary_boost_pool")
+        boost_enabled = isinstance(boost_policy, dict) and boost_policy.get("enabled") is True
+        concurrency = probe_worker_concurrency(config) if auto_main_pool and (not freecode_first or boost_enabled) else None
         choice, auto_info = resolve_auto_choice(
             snapshot,
             complexity=args.complexity,
@@ -1629,7 +1669,7 @@ def main() -> int:
         raise SystemExit(f"执行选项不可用: {reason}")
 
     selected = execution.get("choices", {}).get(choice, {})
-    defaults = EXECUTION_DEFAULTS[choice]
+    defaults = EXECUTION_DEFAULTS.get(choice, (selected.get("agent"), selected.get("model"), "medium"))
     agent = selected.get("agent", defaults[0])
     auto_selected_model = (auto_info or {}).get("selected_model")
     model = args.model or auto_selected_model or selected.get("model", defaults[1])

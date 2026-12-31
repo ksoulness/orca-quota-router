@@ -368,7 +368,17 @@
       "terra": 1,
       "dsh": 1
     },
-    "note": "L3 自动派发按实时在途数、冲刺、额度及任务类型评分；low 固定走 free。"
+    "note": "L3 自动派发按实时在途数、冲刺、额度及任务类型评分；low 固定走 free。",
+    "temporary_boost_pool": {
+      "enabled": false,
+      "choice": "",
+      "expires_at": "",
+      "max_concurrency": 2,
+      "exclude_complexity": [
+        "low"
+      ],
+      "yield_to_single_sprint": true
+    }
   },
   "automation_rollover": {
     "warn_messages": 80,

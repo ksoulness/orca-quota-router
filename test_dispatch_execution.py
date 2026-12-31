@@ -1245,3 +1245,48 @@ def test_owner_verbatim_guard():
         assert text.startswith("【主人原文（原样传递，禁止改写、放大或夹带主观解读）】\n原话\n第二行")
         assert "【Skill 优先与防添油加醋铁律】" in text
     assert "【Skill 优先与防添油加醋铁律】" in build_worker_spec("title", "task", "handoff", "dsh")
+
+
+def _boost_config():
+    return {"execution_routing": {"temporary_boost_pool": {"enabled": True, "choice": "pi-ultra", "expires_at": "2099-01-01T00:00:00Z", "max_concurrency": 2}},
+            "diy": {"layers": {"execution": {"choices": {"pi-ultra": {"agent": "pi", "model": "google-ai-ultra/gemini-helium", "effort": "medium"}}}}}}
+
+
+def test_temporary_boost_route_and_fallbacks():
+    import copy
+    config = _boost_config()
+    snap = _make_snapshot()
+    resolve = dispatch_execution.resolve_auto_choice
+    chosen, info = resolve(snap, config=config, concurrency={"pi-ultra": 0})
+    assert (chosen, info["reason"]) == ("pi-ultra", "temporary_boost_pool")
+    assert resolve(snap, config=config, concurrency={"pi-ultra": 1})[0] == "pi-ultra"
+    assert resolve(snap, config=config, concurrency={"pi-ultra": 2})[0] in dispatch_execution.MAIN_POOLS
+    assert resolve(snap, config=config, concurrency=None)[0] in dispatch_execution.MAIN_POOLS
+    assert resolve(snap, config=config, concurrency={"pi-ultra": 0}, complexity="low")[0] == "free"
+    for expiry in ("2000-01-01T00:00:00Z", "invalid", "2099-01-01T00:00:00"):
+        c = copy.deepcopy(config)
+        c["execution_routing"]["temporary_boost_pool"]["expires_at"] = expiry
+        assert resolve(snap, config=c, concurrency={"pi-ultra": 0})[0] in dispatch_execution.MAIN_POOLS
+    c = copy.deepcopy(config)
+    c["execution_routing"]["temporary_boost_pool"]["enabled"] = False
+    assert resolve(snap, config=c, concurrency={"pi-ultra": 0})[0] in dispatch_execution.MAIN_POOLS
+    for guard in ("manual_only", "owner_approved_only"):
+        c = copy.deepcopy(config)
+        c["diy"]["layers"]["execution"]["choices"]["pi-ultra"][guard] = True
+        assert resolve(snap, config=c, concurrency={"pi-ultra": 0})[0] in dispatch_execution.MAIN_POOLS
+    c = copy.deepcopy(config)
+    del c["diy"]["layers"]["execution"]["choices"]["pi-ultra"]
+    assert resolve(snap, config=c, concurrency={"pi-ultra": 0})[0] in dispatch_execution.MAIN_POOLS
+    snap["routing"]["decision"].update(sprint_active=True, sprint_provider="gemini-neon")
+    chosen, info = resolve(snap, config=config, concurrency={"pi-ultra": 0, "helium": 0})
+    assert chosen == "helium" and info["sprint_pool"] == "helium"
+    snap["routing"]["decision"]["simultaneous_reset"] = True
+    assert resolve(snap, config=config, concurrency={"pi-ultra": 0})[0] == "pi-ultra"
+
+
+def test_pi_ultra_explicit_approval_gates():
+    assert dispatch_execution.execution_choice_allowed("pi-ultra", None)[0]
+    for choice in ("pi-ultra-neon", "pi-ultra-carbon"):
+        assert not dispatch_execution.execution_choice_allowed(choice, None)[0]
+        assert dispatch_execution.execution_choice_allowed(choice, None, owner_approved=True)[0]
+        assert choice in dispatch_execution.EXECUTION_CHOICES

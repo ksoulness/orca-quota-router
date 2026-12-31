@@ -176,7 +176,7 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
 - **失败回执不吞没**：L1/L2 收到 L3 `worker_done(outcome=failed)` 严禁静默吞掉；瞬时、占仓或转义错误先自动换路重试一次，占仓时等前置任务结束；确认真阻塞或业务门控拒行（含安全拦截），以及重试仍失败，立刻回传 L1 明文报告老大，由 L1 建 `Needs you` 卡片。
 - **自适应 effort**：L1 稳态 medium；L2 实时额度 sprint/abundant 为 high、normal/conserve 为 medium（默认 low 保留 low），仅空闲同底座原地调整；L3 付费 Helium/Terra/DeepSeek 按 complexity medium/low→medium、high→high，不自动选 xhigh，free 默认 xhigh，不支持则降 high；底座不支持的强度按其支持列表适配。显式 effort 优先。
 
-- **可选专项底座**：`pi` 用于 `armor` / `purge` 等专项链路（含 `pjpi`）；`opencode` 是 `zcode` 包装底座。两者仅主人显式指定（`owner_specified_only`），绝不自动路由。
+- **可选专项底座**：常规 `pi`（如 armor / purge）与 `opencode` 仅主人显式指定，不进入常驻自动主力池。主人显式启用带 `expires_at` 的 `execution_routing.temporary_boost_pool` 时，指定池可在有效期内临时参与第三层自动优先分流；到期或关闭自动退回常规三主力，单边重置冲刺优先、并发上限生效。
 
 
 ## 自主排障与升级边界
