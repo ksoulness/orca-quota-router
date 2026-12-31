@@ -1371,6 +1371,8 @@ def build_worker_spec(title: str, task: str, handoff: str, choice: str, owner_ve
 - 先核对工作区和执行前状态。
 - Windows 下调用含中文、反引号或复杂引号的 CLI（如 orca bot memory forget、orca automations edit），一律通过 UTF-8 Python 脚本使用 subprocess.run([...])，严禁在 PowerShell 5.1 命令行硬拼转义。
 - 单条非破坏性命令报错（如参数转义或临时查询失败）时先自查换法重试 1 次；仅确认真正阻塞或触及安全红线时停止并汇报，不要碰壁一次就报 failed。
+- worker_done 交卷口径：按规完成核查、实验证伪并无损回退，或因外部环境、缺前置授权安全停手并给出完整报告，均以 outcome=succeeded 交卷；标题或首句写明阻塞、已回退或待确认。仅执行崩溃、改坏现场或未交付任何有效结论时，才允许 outcome=failed。
+- 遇缺临时工具或非破坏性小障碍，先换路自查或合规获取临时工具 1 次，不碰壁一次就直接退场标失败。
 - 只完成交接中明确的具体工作，不偏题重做上层分析。
 - 单工人尽量精简工具调用与上下文，避免无意义长轮询；超 80 步的大任务应拆分为阶段性子任务汇报。
 - 实测验证改动，记录修改文件、命令结果、验证结果和未完成项。

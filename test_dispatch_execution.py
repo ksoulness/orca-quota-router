@@ -1224,6 +1224,21 @@ def test_worker_spec_windows_cli_and_non_destructive_retry():
     assert "仅确认真正阻塞或触及安全红线时停止并汇报" in spec
 
 
+def test_worker_spec_outcome_and_temporary_tool_recovery():
+    spec = dispatch_execution.build_worker_spec("title", "task", "handoff", "dsh")
+    for expected in (
+        "按规完成核查",
+        "实验证伪并无损回退",
+        "外部环境、缺前置授权安全停手并给出完整报告",
+        "均以 outcome=succeeded 交卷",
+        "标题或首句写明阻塞、已回退或待确认",
+        "仅执行崩溃、改坏现场或未交付任何有效结论时，才允许 outcome=failed",
+        "遇缺临时工具或非破坏性小障碍",
+        "先换路自查或合规获取临时工具 1 次",
+    ):
+        assert expected in spec
+
+
 def test_owner_verbatim_guard():
     from dispatch_execution import build_worker_spec, build_continue_body
     for text in (build_worker_spec("title", "task", "handoff", "dsh", "原话\n第二行"), build_continue_body("title", "task", "handoff", "原话\n第二行")):
