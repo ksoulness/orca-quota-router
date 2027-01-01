@@ -45,6 +45,7 @@ EXECUTION_ERROR_PATH = OUT_DIR / "patrol-execution-error.json"
 ROLLOVER_STATE_PATH = OUT_DIR / "auto-rollover-state.json"
 ROLLOVER_STALL_HOURS = 6.0
 COOLDOWN_HOURS = 2.0
+GROUP_CROSS_AGENT_ALERT_COOLDOWN_HOURS = 24.0
 INTERNAL_PATROL_CATEGORIES = frozenset({
     "worker_failed_handoff_failed", "worker_failed_unhandled", "worker_monitor_error", "patrol_precheck_error",
     "patrol_execution_error", "switch_execution_failed",
@@ -323,6 +324,62 @@ def in_cooldown(state: dict[str, Any], session_id: str, now: datetime | None = N
         return (ref - prev) < timedelta(hours=COOLDOWN_HOURS)
     except Exception:
         return False
+
+
+def _group_cross_agent_alert_key(session_id: str, to_preset: str) -> str:
+    return f"{session_id}:{to_preset}"
+
+
+def _is_group_cross_agent_alert_active(
+    state: dict[str, Any],
+    session_id: str,
+    to_preset: str,
+    current_model: str,
+    now: datetime | None = None,
+) -> bool:
+    alerts = state.get("group_cross_agent_alerts")
+    if not isinstance(alerts, dict):
+        return False
+    rec = alerts.get(_group_cross_agent_alert_key(session_id, to_preset))
+    if not isinstance(rec, dict):
+        return False
+    if (
+        str(rec.get("session_id") or "") != session_id
+        or str(rec.get("to_preset") or "") != to_preset
+        or str(rec.get("current_model") or "") != current_model
+    ):
+        return False
+    ref = now or utc_now()
+    expires_at = parse_reset_time(rec.get("expires_at"))
+    if expires_at is not None:
+        return ref < expires_at
+    alerted_at = parse_reset_time(rec.get("alerted_at"))
+    if alerted_at is None:
+        return False
+    return (ref - alerted_at) < timedelta(hours=GROUP_CROSS_AGENT_ALERT_COOLDOWN_HOURS)
+
+
+def record_group_cross_agent_alert(
+    state: dict[str, Any],
+    session_id: str,
+    to_preset: str,
+    current_model: str,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    ref = now or utc_now()
+    alerted_at = ref.strftime("%Y-%m-%dT%H:%M:%SZ")
+    expires_at = (ref + timedelta(hours=GROUP_CROSS_AGENT_ALERT_COOLDOWN_HOURS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rec = {
+        "session_id": session_id,
+        "to_preset": to_preset,
+        "current_model": current_model,
+        "alerted_at": alerted_at,
+        "expires_at": expires_at,
+    }
+    alerts = state.setdefault("group_cross_agent_alerts", {})
+    if isinstance(alerts, dict):
+        alerts[_group_cross_agent_alert_key(session_id, to_preset)] = rec
+    return rec
 
 
 def recent_rescue_count_24h(state: dict[str, Any], session_id: str, now: datetime | None = None) -> int:
@@ -1160,6 +1217,14 @@ def classify_patrol(
     sprint_family = PRESET_FAMILY.get(sprint_preset or "")
 
     by_sid = {c["session_id"]: c for c in (model_chats.get("chats") or [])}
+    home_sids = {
+        str(sid) for sid, chat in by_sid.items()
+        if chat.get("is_home", chat.get("title") == "Home")
+    }
+    home_sids.update(
+        str(issue.get("chat_id") or issue.get("session_id") or "")
+        for issue in supervise.get("issues") or [] if issue.get("is_home")
+    )
     exempt_switch_sids = {str(x) for x in ((config.get("chat_switch") or {}).get("exempt_sessions") or [])}
     # P0-2: 提前构建底座锁定映射，任何 auto_switchable 入队前均须校验 preset_allowed_for_vendor()
     vendor_locked_map = build_vendor_locked_analysis_map(config)
@@ -1218,11 +1283,18 @@ def classify_patrol(
     if quota_surges:
         surged_families = {PROVIDER_FAMILY.get(str(s.get("provider"))) for s in quota_surges} - {None}
         rescued = state.get("rescued") if isinstance(state.get("rescued"), dict) else {}
+        group_alerts = state.get("group_cross_agent_alerts") if isinstance(state.get("group_cross_agent_alerts"), dict) else {}
         for chat in model_chats.get("chats") or []:
             sid = chat.get("session_id")
-            if chat.get("family") in surged_families and sid in rescued:
-                rescued.pop(sid, None)
-                cleared_cooldown_sessions.append(sid)
+            if chat.get("family") in surged_families:
+                if sid in rescued:
+                    rescued.pop(sid, None)
+                    cleared_cooldown_sessions.append(sid)
+                for k in [
+                    k for k, v in group_alerts.items()
+                    if k == sid or (isinstance(v, dict) and v.get("session_id") == sid) or str(k).startswith(f"{sid}:")
+                ]:
+                    group_alerts.pop(k, None)
         state["last_surge_cleared_at"] = ref_iso
 
     # 1. Process supervise_bots failures (model/quota failures)
@@ -1791,6 +1863,9 @@ def classify_patrol(
     kept_switchable: list[dict[str, Any]] = []
     for item in auto_switchable:
         sid = str(item.get("session_id") or "")
+        # Home is owner-controlled regardless of why the switch was proposed.
+        if sid in home_sids:
+            continue
         if not sid.startswith("bot-group-"):
             kept_switchable.append(item)
             continue
@@ -1804,16 +1879,23 @@ def classify_patrol(
             item["group_same_agent_sidecar"] = True
             kept_switchable.append(item)
             continue
+        to_preset = str(item.get("to_preset") or "")
+        current_model = str(item.get("from_model") or "")
+        if _is_group_cross_agent_alert_active(state, sid, to_preset, current_model, ref):
+            continue
+        group_alerts = state.get("group_cross_agent_alerts")
+        if isinstance(group_alerts, dict):
+            group_alerts.pop(_group_cross_agent_alert_key(sid, to_preset), None)
         needs_owner_items.append({
             "category": "group_session_cross_agent_needs_owner",
             "bot": item.get("bot"),
             "session_id": sid,
             "title": item.get("title"),
-            "model": item.get("from_model"),
-            "to_preset": item.get("to_preset"),
+            "model": current_model,
+            "to_preset": to_preset,
             "reason": (
                 f"群会话（bot-group-*）需跨 agent 切换（{cur_agent or '未知'} -> "
-                f"{item.get('to_preset')}/{target_agent or '?'}），Orca 不允许经单聊通道发 handoff"
+                f"{to_preset}/{target_agent or '?'}），Orca 不允许经单聊通道发 handoff"
                 "（要求走群会话通道）。按主人 2026-12-25 口径：同 agent 才用 sidecar 改模型，"
                 "跨 agent 不重试、直接挂 Needs you。"
             ),
@@ -1825,6 +1907,7 @@ def classify_patrol(
     )
     return {
         "checked_at": utc_now_iso(),
+        "home_switch_guard_version": 1,
         "has_action": has_action,
         "quota_decision": decision,
         "quota_surges": quota_surges,
@@ -2812,6 +2895,10 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
     for item in findings.get("auto_switchable") or []:
         sid = item["session_id"]
         preset = item["to_preset"]
+        # Cached findings produced before the Home guard must never be executed.
+        if findings.get("home_switch_guard_version") != 1:
+            skipped.append({**item, "skip_reason": "home_guard_rescan_required"})
+            continue
         locked_vendor = vendor_locked_map.get(sid, (None, None))[1]
         checkpoint = item.get("final_sprint_checkpoint_hours")
         if checkpoint:
@@ -2989,6 +3076,13 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
     for item in findings.get("needs_owner_items") or []:
         if item.get("category") == "codex_safety_check" and item.get("fingerprint"):
             state.setdefault("safety_check_alerts", {})[item["session_id"]] = item["fingerprint"]
+        elif item.get("category") == "group_session_cross_agent_needs_owner" and item.get("session_id"):
+            record_group_cross_agent_alert(
+                state,
+                str(item["session_id"]),
+                str(item.get("to_preset") or ""),
+                str(item.get("model") or ""),
+            )
     _separate_patrol_alerts(findings)
     internal_faults = findings.get("internal_faults") or []
     internal_handoff = _handoff_internal_faults(internal_faults, state)

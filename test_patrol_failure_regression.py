@@ -31,12 +31,12 @@ def classify(state, issue):
 
 def test_sprint_and_restore_do_not_count_but_real_rescues_do(tmp_path):
     state = {"rescued": {}}
-    base = {"bot": "b", "session_id": "s", "title": "Home", "to_preset": "sol"}
+    base = {"bot": "b", "session_id": "s", "title": "analysis", "to_preset": "sol"}
     for flag in ("sprint", "premium_upgrade", "restore_sprint"):
-        run_execute(tmp_path, state, {"auto_switchable": [{**base, flag: True}], "needs_owner_items": []})
+        run_execute(tmp_path, state, {"home_switch_guard_version": 1, "auto_switchable": [{**base, flag: True}], "needs_owner_items": []})
     assert patrol.recent_rescue_count_24h(state, "s") == 0
     for _ in range(2):
-        run_execute(tmp_path, state, {"auto_switchable": [base], "needs_owner_items": []})
+        run_execute(tmp_path, state, {"home_switch_guard_version": 1, "auto_switchable": [base], "needs_owner_items": []})
     assert patrol.recent_rescue_count_24h(state, "s") == 2
     state["rescued"]["s"]["at"] = "2000-01-01T00:00:00Z"
     issue = {"kind": "model_or_quota_failure", "chat_id": "s", "snippet": "429 quota exceeded", "error_source": "trailing_error_entry"}
@@ -56,3 +56,12 @@ def test_safety_alert_ack_and_new_error(tmp_path):
     assert classify(state, {**issue, "last_activity_at": 124})["needs_owner_items"]
     new_error = classify(state, {**issue, "snippet": "429 quota exceeded"})
     assert new_error["has_action"]
+
+
+def test_old_cached_findings_cannot_switch_a_home(tmp_path):
+    state = {"rescued": {}}
+    item = {"bot": "b", "session_id": "home", "title": "Home", "to_preset": "sol"}
+    result = run_execute(tmp_path, state, {"auto_switchable": [item], "needs_owner_items": []})
+    assert not result["switched"]
+    assert result["skipped"][0]["skip_reason"] == "home_guard_rescan_required"
+    assert not state["rescued"]

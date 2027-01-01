@@ -132,7 +132,7 @@ class ManualChatPatrolTests(unittest.TestCase):
             {"enabled": True, "bot": {"runsIn": "fixed", "chat": {"sessionId": "fixed"}}},
             {"enabled": True, "bot": {"runsIn": "new", "chat": {"sessionId": "temporary"}}},
         ])
-        self.assertEqual({x["session_id"] for x in res["auto_switchable"]}, {"home", "analysis", "fixed"})
+        self.assertEqual({x["session_id"] for x in res["auto_switchable"]}, {"analysis", "fixed"})
         self.assertEqual([x["category"] for x in res["needs_owner_items"]], ["manual_chat_model_failure"])
         self.assertEqual(res["auto_retryable"], [])
 
@@ -140,7 +140,7 @@ class ManualChatPatrolTests(unittest.TestCase):
         for options in ({"sprint": True}, {"previous_sprint": True}):
             with self.subTest(options=options):
                 res = self._classify(**options)
-                self.assertEqual({x["session_id"] for x in res["auto_switchable"]}, {"home", "analysis"})
+                self.assertEqual({x["session_id"] for x in res["auto_switchable"]}, {"analysis"})
                 self.assertEqual(res["needs_owner_items"], [])
 
 
@@ -908,7 +908,9 @@ class AgyTransient503PatrolTests(unittest.TestCase):
                 {
                     "bot": "Alpha",
                     "session_id": "s-alpha-home",
-                    "title": "Home",
+                    "title": "Automation",
+                    "is_home": False,
+                    "automations": [{"id": "auto"}],
                     "family": "gemini",
                     "agent": "antigravity",
                     "model": "gemini-4-neon",
@@ -1588,6 +1590,142 @@ class GroupSessionPatrolTests(unittest.TestCase):
         self.assertTrue(res["auto_switchable"][0].get("group_same_agent_sidecar"))
         self.assertEqual([x for x in res["needs_owner_items"]
                           if x["category"] == "group_session_cross_agent_needs_owner"], [])
+
+    def test_group_cross_agent_alert_dedupes_24h_and_resets_on_change_expiry_or_surge(self):
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+        import tempfile
+        from unittest import mock
+
+        sid = "bot-group-member-cccc"
+        chat = {"bot": "量化大管家", "session_id": sid, "title": "止损日巡", "family": "dsh",
+                "agent": "codex", "model": "nas-magpie/group/deepseek-v4-1-flash",
+                "model_short": "deepseek-v4-1-flash (low)", "busy": False}
+        issue = {"kind": "model_or_quota_failure", "bot": "量化大管家", "chat_id": sid,
+                 "title": "止损日巡", "snippet": "429 rate limit exceeded"}
+        now = datetime(2026, 12, 31, 12, 0, 0, tzinfo=timezone.utc)
+        state = {"rescued": {}}
+
+        # 1. 首次命中正常进 needs_owner_items 并唤醒
+        first = auto_patrol_rescue.classify_patrol(
+            quota=self._quota("gemini-neon", 90.0, 50.0),
+            supervise={"issues": [issue]},
+            model_chats={"chats": [chat]},
+            failed_queues={"chats": []},
+            state=state,
+            config=self.cfg,
+            now=now,
+        )
+        owner_items = [x for x in first["needs_owner_items"]
+                       if x["category"] == "group_session_cross_agent_needs_owner"]
+        self.assertEqual(len(owner_items), 1)
+        self.assertTrue(first["has_action"])
+        to_preset = owner_items[0]["to_preset"]
+        cur_model = owner_items[0]["model"]
+
+        # 2. execute 阶段落盘 group_cross_agent_alerts
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            findings_p = tmp / "findings.json"
+            state_p = tmp / "state.json"
+            findings_p.write_text(json.dumps({
+                "checked_at": auto_patrol_rescue.utc_now_iso(),
+                "auto_switchable": [], "auto_retryable": [],
+                "auto_clearable_queues": [], "auto_resend_queue": [],
+                "needs_owner_items": owner_items,
+            }, ensure_ascii=False), encoding="utf-8")
+            with mock.patch.object(auto_patrol_rescue, "FINDINGS_PATH", findings_p), \
+                 mock.patch.object(auto_patrol_rescue, "load_state", return_value={"rescued": {}}), \
+                 mock.patch.object(auto_patrol_rescue, "utc_now", return_value=now), \
+                 mock.patch.object(auto_patrol_rescue, "save_state", side_effect=lambda value: state_p.write_text(json.dumps(value), encoding="utf-8")), \
+                 mock.patch.object(auto_patrol_rescue, "_handoff_internal_faults", return_value=[]):
+                auto_patrol_rescue.execute_patrol(fresh=False)
+            saved_state = json.loads(state_p.read_text(encoding="utf-8"))
+        key = f"{sid}:{to_preset}"
+        self.assertIn(key, saved_state.get("group_cross_agent_alerts") or {})
+        self.assertEqual(saved_state["group_cross_agent_alerts"][key]["current_model"], cur_model)
+        self.assertEqual(saved_state["group_cross_agent_alerts"][key]["to_preset"], to_preset)
+
+        # 3. 24h 内相同 (session_id, to_preset, current_model) 不再唤醒
+        within = auto_patrol_rescue.classify_patrol(
+            quota=self._quota("gemini-neon", 90.0, 50.0),
+            supervise={"issues": [issue]},
+            model_chats={"chats": [chat]},
+            failed_queues={"chats": []},
+            state=json.loads(json.dumps(saved_state)),
+            config=self.cfg,
+            now=now + timedelta(hours=2),
+        )
+        self.assertEqual([x for x in within["needs_owner_items"]
+                          if x["category"] == "group_session_cross_agent_needs_owner"], [])
+        self.assertFalse(within["has_action"])
+
+        # 4. 超过 24h 后重新告警
+        after = auto_patrol_rescue.classify_patrol(
+            quota=self._quota("gemini-neon", 90.0, 50.0),
+            supervise={"issues": [issue]},
+            model_chats={"chats": [chat]},
+            failed_queues={"chats": []},
+            state=json.loads(json.dumps(saved_state)),
+            config=self.cfg,
+            now=now + timedelta(hours=24, minutes=1),
+        )
+        self.assertEqual(len([x for x in after["needs_owner_items"]
+                              if x["category"] == "group_session_cross_agent_needs_owner"]), 1)
+
+        # 5. current_model 变化后重新告警
+        changed_model_chat = dict(chat, model_short="deepseek-v4-1-flash (high)")
+        changed_model = auto_patrol_rescue.classify_patrol(
+            quota=self._quota("gemini-neon", 90.0, 50.0),
+            supervise={"issues": [issue]},
+            model_chats={"chats": [changed_model_chat]},
+            failed_queues={"chats": []},
+            state=json.loads(json.dumps(saved_state)),
+            config=self.cfg,
+            now=now + timedelta(hours=1),
+        )
+        self.assertEqual(len([x for x in changed_model["needs_owner_items"]
+                              if x["category"] == "group_session_cross_agent_needs_owner"]), 1)
+
+        # 6. to_preset 变化后重新告警
+        changed_preset_state = json.loads(json.dumps(saved_state))
+        changed_preset_state["group_cross_agent_alerts"] = {
+            f"{sid}:other": {
+                "session_id": sid,
+                "to_preset": "other",
+                "current_model": cur_model,
+                "alerted_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "expires_at": (now + timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        }
+        changed_preset = auto_patrol_rescue.classify_patrol(
+            quota=self._quota("gemini-neon", 90.0, 50.0),
+            supervise={"issues": [issue]},
+            model_chats={"chats": [chat]},
+            failed_queues={"chats": []},
+            state=changed_preset_state,
+            config=self.cfg,
+            now=now + timedelta(hours=1),
+        )
+        self.assertEqual(len([x for x in changed_preset["needs_owner_items"]
+                              if x["category"] == "group_session_cross_agent_needs_owner"]), 1)
+
+        # 7. 周余量突增清冷却后重新告警
+        surge_state = json.loads(json.dumps(saved_state))
+        surge_quota = self._quota("gemini-neon", 90.0, 50.0)
+        surge_quota["quota_surges"] = [{"provider": "gemini-neon", "delta_percent": 30.0}]
+        after_surge = auto_patrol_rescue.classify_patrol(
+            quota=surge_quota,
+            supervise={"issues": [issue]},
+            model_chats={"chats": [dict(chat, family="gemini")]},
+            failed_queues={"chats": []},
+            state=surge_state,
+            config=self.cfg,
+            now=now + timedelta(hours=1),
+        )
+        self.assertEqual(len([x for x in after_surge["needs_owner_items"]
+                              if x["category"] == "group_session_cross_agent_needs_owner"]), 1)
+        self.assertNotIn(key, surge_state.get("group_cross_agent_alerts") or {})
 
 
 class MultiHostPatrolPolicyTests(unittest.TestCase):
@@ -2471,3 +2609,45 @@ class TestOrdersLedgerAndReceiptEnvelope(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HomeSwitchExemptionTests(unittest.TestCase):
+    def test_home_is_never_switched_for_quota_sprint_or_restore(self):
+        cfg = copy.deepcopy(quota_router.load_config())
+        cfg["analysis_chats"] = {"Test": {"session_id": "home"}, "Other": {"session_id": "analysis"}}
+        cfg["analysis_chats_by_vendor"] = {}
+        cfg["premium_upgrade_policy"] = {"mode": "off"}
+        chats = {"chats": [
+            {"bot": "Test", "session_id": "home", "title": "renamed", "is_home": True,
+             "family": "gemini", "agent": "antigravity", "model": "gemini-helium", "busy": False},
+            {"bot": "Other", "session_id": "analysis", "title": "analysis", "is_home": False,
+             "family": "gemini", "agent": "antigravity", "model": "gemini-neon", "busy": False},
+        ]}
+        for weekly, short, sprint, previous in [(7, 40, False, False), (80, 1, False, False),
+                                               (80, 40, True, False), (80, 40, False, True)]:
+            with self.subTest(weekly=weekly, short=short, sprint=sprint, previous=previous):
+                quota = {"routing": {"decision": {"status": "ok", "provider": "gpt-sol"},
+                                     "dynamic_budget": {"sprint_active": sprint, "sprint_provider": "gpt-sol"}},
+                         "entries": [{"provider": "gemini-neon", "window": "weekly", "remaining_percent": weekly},
+                                     {"provider": "gemini-neon", "window": "5h", "remaining_percent": short, "status": "ok"},
+                                     {"provider": "gpt-sol", "window": "weekly", "remaining_percent": 80, "plan": "pro"}]}
+                state = {"rescued": {}}
+                if previous:
+                    state["sprint_switched"] = {"home": {"bot": "Test", "to_preset": "sol"}}
+                result = auto_patrol_rescue.classify_patrol(quota=quota, supervise={"issues": []},
+                    model_chats=chats, failed_queues={"chats": []}, state=state, config=cfg)
+                self.assertNotIn("home", [x["session_id"] for x in result["auto_switchable"]])
+                if weekly == 7 or short == 1:
+                    self.assertIn("analysis", [x["session_id"] for x in result["auto_switchable"]])
+                self.assertNotIn("home_lightweight_fallbacks", state)
+
+    def test_failure_path_cannot_switch_home(self):
+        cfg = copy.deepcopy(quota_router.load_config())
+        quota = {"routing": {"decision": {"status": "ok", "provider": "gpt-sol"}},
+                 "entries": [{"provider": "gemini-neon", "window": "weekly", "remaining_percent": 7}]}
+        chat = {"bot": "Test", "session_id": "home", "title": "renamed", "is_home": True,
+                "family": "gemini", "agent": "antigravity", "model": "gemini-helium", "busy": False}
+        issue = {"kind": "model_or_quota_failure", "bot": "Test", "chat_id": "home", "snippet": "429 quota"}
+        result = auto_patrol_rescue.classify_patrol(quota=quota, supervise={"issues": [issue]},
+            model_chats={"chats": [chat]}, failed_queues={"chats": []}, state={"rescued": {}}, config=cfg)
+        self.assertEqual(result["auto_switchable"], [])
