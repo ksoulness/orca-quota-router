@@ -13,6 +13,7 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
+import os
 import re
 import subprocess
 import sys
@@ -36,6 +37,7 @@ HERE = Path(__file__).resolve().parent
 OUT_DIR = HERE / "out"
 FINDINGS_PATH = OUT_DIR / "patrol-findings-live.json"
 STATE_PATH = OUT_DIR / "auto-rescue-state.json"
+ORDERS_LIVE_PATH = OUT_DIR / "orders-live.json"
 FAILED_WORKER_HANDOFF_DIR = OUT_DIR / "failed-worker-handoffs"
 RESET_SIGNALS_PATH = OUT_DIR / "reset-signals.json"
 PRECHECK_ERROR_PATH = OUT_DIR / "patrol-precheck-error.json"
@@ -78,6 +80,151 @@ WORKER_WAITING_HUMAN_STATES = frozenset({
 })
 WORKER_TERMINAL_STATES = frozenset({"succeeded", "failed", "stopped", "cancelled", "canceled", "abandoned", "done"})
 WORKER_SHOW_PROBE_LIMIT = 12
+RECEIPT_JSON_RE = re.compile(r"RECEIPT_JSON:\s*(\{.*?\})")
+RECEIPT_DELIVERY_VALUES = frozenset({"completed", "blocked", "rolled_back"})
+RECEIPT_OWNER_VALUES = frozenset({"worker", "infra", "owner"})
+ORDER_TERMINAL_STATES = frozenset({"succeeded", "failed", "stopped", "cancelled", "canceled", "abandoned", "done", "unknown"})
+ORDER_UNKNOWN_AFTER_MINUTES = 120.0
+
+
+def parse_receipt_json(text: Any) -> dict[str, Any]:
+    """Parse optional `RECEIPT_JSON: {...}` attribution envelope; default conservatively to recoverable=False."""
+    default = {"parsed": False, "delivery": "unknown", "recoverable": False, "owner": "unknown"}
+    if not isinstance(text, str) or "RECEIPT_JSON:" not in text:
+        return default
+    for match in reversed(list(RECEIPT_JSON_RE.finditer(text))):
+        raw = match.group(1)
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        delivery = str(data.get("delivery") or "").strip().lower()
+        owner = str(data.get("owner") or "").strip().lower()
+        recoverable = data.get("recoverable")
+        return {
+            "parsed": True,
+            "delivery": delivery if delivery in RECEIPT_DELIVERY_VALUES else "unknown",
+            "recoverable": recoverable is True,
+            "owner": owner if owner in RECEIPT_OWNER_VALUES else "unknown",
+        }
+    return default
+
+
+def reconcile_orders_ledger(
+    workers: list[dict[str, Any]],
+    *,
+    ledger_path: Path | None = None,
+    now: datetime | int | float | None = None,
+    unknown_after_minutes: float = ORDER_UNKNOWN_AFTER_MINUTES,
+) -> dict[str, Any]:
+    """Reconcile non-terminal entries in `orders-live.json` against `worker-list` rows without extra CLI calls."""
+    path = Path(ledger_path) if ledger_path is not None else ORDERS_LIVE_PATH
+    summary: dict[str, Any] = {"checked": 0, "updated": 0, "warning": None}
+    if not path.is_file():
+        return summary
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as exc:
+        summary["warning"] = f"orders-live.json 解析失败: {type(exc).__name__}: {exc}"
+        return summary
+    if isinstance(raw, dict) and isinstance(raw.get("orders"), list):
+        orders = [row for row in raw["orders"] if isinstance(row, dict)]
+    elif isinstance(raw, list):
+        orders = [row for row in raw if isinstance(row, dict)]
+    else:
+        summary["warning"] = "orders-live.json 结构异常"
+        return summary
+
+    if isinstance(now, datetime):
+        current_dt = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+        now_ms = int(current_dt.timestamp() * 1000)
+    elif isinstance(now, (int, float)):
+        now_ms = int(now)
+        current_dt = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc)
+    else:
+        current_dt = datetime.now(timezone.utc)
+        now_ms = int(current_dt.timestamp() * 1000)
+    now_iso = current_dt.isoformat()
+    by_dispatch: dict[str, dict[str, Any]] = {}
+    for wrow in workers:
+        if not isinstance(wrow, dict):
+            continue
+        did = str(wrow.get("dispatchId") or wrow.get("dispatch_id") or "").strip()
+        if did:
+            by_dispatch[did] = wrow
+
+    changed = False
+    for order in orders:
+        did = str(order.get("dispatch_id") or "").strip()
+        cur_status = str(order.get("status") or "").strip().lower()
+        if not did or cur_status in ORDER_TERMINAL_STATES:
+            continue
+        summary["checked"] += 1
+        wrow = by_dispatch.get(did)
+        if wrow is not None:
+            wstate = str(wrow.get("state") or "").strip().lower()
+            woutcome = str(wrow.get("outcome") or "").strip().lower()
+            if wstate == "failed" or woutcome == "failed":
+                new_status = "failed"
+            elif wstate in ("succeeded", "done") or woutcome == "succeeded":
+                new_status = "succeeded"
+            elif wstate in ORDER_TERMINAL_STATES:
+                new_status = wstate
+            else:
+                new_status = wstate or cur_status or "dispatched"
+            if new_status != cur_status:
+                order["status"] = new_status
+                order["reconciled_at"] = now_iso
+                if new_status in ORDER_TERMINAL_STATES:
+                    completed_at = wrow.get("completedAt") or wrow.get("completed_at") or wrow.get("updatedAt") or now_iso
+                    order["completed_at"] = completed_at
+                changed = True
+                summary["updated"] += 1
+            for text_key in ("summary", "body", "resultBody", "lastError", "lastFailure"):
+                val = wrow.get(text_key)
+                if isinstance(val, str) and "RECEIPT_JSON:" in val:
+                    receipt = parse_receipt_json(val)
+                    if receipt["parsed"] and order.get("receipt") != receipt:
+                        order["receipt"] = receipt
+                        changed = True
+                    break
+        else:
+            idle_ms = worker_idle_ms(order.get("launched_at"), now_ms)
+            if idle_ms is not None and idle_ms >= unknown_after_minutes * 60_000:
+                order["status"] = "unknown"
+                order["reconciled_at"] = now_iso
+                changed = True
+                summary["updated"] += 1
+
+    if changed:
+        payload = {"updated_at": now_iso, "orders": orders}
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(path.parent),
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as fh:
+                tmp_path = Path(fh.name)
+                fh.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, path)
+            tmp_path = None
+        except OSError as exc:
+            summary["warning"] = f"orders-live.json 回写失败: {type(exc).__name__}: {exc}"
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    return summary
 
 PROVIDER_FAMILY = {"gemini-neon": "gemini", "gpt-sol": "gpt"}
 PRESET_FAMILY = {"neon": "gemini", "sol": "gpt", "astra": "gpt", "carbon": "gemini"}
@@ -2199,6 +2346,11 @@ def scan_stalled_workers(
 
         agents = _payload_rows(agents_payload, "agents")
         workers = _payload_rows(workers_payload, "workers")
+        reconcile_summary = reconcile_orders_ledger(workers, now=now)
+        if reconcile_summary.get("warning"):
+            result["order_ledger_warning"] = reconcile_summary["warning"]
+            errors.append(reconcile_summary["warning"])
+        result["orders_reconciled"] = reconcile_summary.get("updated", 0)
         worker_session_ids: set[str] = set()
         for wrow in workers:
             if not isinstance(wrow, dict):
@@ -2323,13 +2475,16 @@ def scan_stalled_workers(
                     except (ValueError, TypeError):
                         pass
                 title = str((failure.get("subject") if isinstance(failure, dict) else "") or dispatch_id)
-                reason = str((failure.get("body") if isinstance(failure, dict) else failure) or "失败原因未提供")[:300]
+                raw_reason = str((failure.get("body") if isinstance(failure, dict) else failure) or "失败原因未提供")
+                receipt = parse_receipt_json(raw_reason)
+                reason = raw_reason[:300]
                 workspace_id = str(worker.get("worktreeId") or row.get("workspace") or "").strip()
                 bot = str(record.get("bot") or row.get("bot") or workspace_id or "全服")
                 item = {"bot": bot, "session_id": dispatch_id, "dispatch_id": dispatch_id,
                         "workspace_id": workspace_id,
                         "title": f"工作者失败待处理：{title}", "finished_at": finished,
                         "failed_minutes": round(idle_ms / 60_000, 1), "source": "worker_list",
+                        "receipt": receipt, "recoverable": receipt["recoverable"],
                         "reason": f"{bot} 的工作者「{title}」失败已 {round(idle_ms / 60_000, 1)} 分钟：{reason}"}
                 retry_of = dispatch.get("retryOfDispatchId") or dispatch.get("retry_of_dispatch_id")
                 follow_up = dispatch.get("followUpOf") or dispatch.get("follow_up_of")

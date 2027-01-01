@@ -2397,5 +2397,77 @@ class DualBaseVendorLockPatrolTests(unittest.TestCase):
         self.assertIn("vendor_locked_cross_switch_blocked", cats)
 
 
+class TestOrdersLedgerAndReceiptEnvelope(unittest.TestCase):
+    def test_parse_receipt_json_defaults_conservative(self):
+        parsed = auto_patrol_rescue.parse_receipt_json(
+            'done safely\nRECEIPT_JSON: {"delivery":"rolled_back","recoverable":false,"owner":"infra"}'
+        )
+        self.assertTrue(parsed["parsed"])
+        self.assertEqual(parsed["delivery"], "rolled_back")
+        self.assertFalse(parsed["recoverable"])
+        self.assertEqual(parsed["owner"], "infra")
+
+        missing = auto_patrol_rescue.parse_receipt_json("plain failure without envelope")
+        self.assertFalse(missing["parsed"])
+        self.assertFalse(missing["recoverable"])
+        self.assertEqual(missing["delivery"], "unknown")
+        self.assertEqual(missing["owner"], "unknown")
+
+        bad = auto_patrol_rescue.parse_receipt_json('RECEIPT_JSON: {not json}')
+        self.assertFalse(bad["parsed"])
+        self.assertFalse(bad["recoverable"])
+
+    def test_reconcile_orders_ledger_terminal_and_unknown(self):
+        now = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "orders-live.json"
+            ledger.write_text(
+                json.dumps(
+                    {
+                        "updated_at": now.isoformat(),
+                        "orders": [
+                            {"dispatch_id": "ctx_ok", "status": "dispatched", "launched_at": "2027-01-01T11:30:00+00:00"},
+                            {"dispatch_id": "ctx_fail", "status": "dispatched", "launched_at": "2027-01-01T11:30:00+00:00"},
+                            {"dispatch_id": "ctx_old_missing", "status": "dispatched", "launched_at": "2027-01-01T08:00:00+00:00"},
+                            {"dispatch_id": "ctx_recent_missing", "status": "dispatched", "launched_at": "2027-01-01T11:50:00+00:00"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            workers = [
+                {
+                    "dispatchId": "ctx_ok",
+                    "state": "succeeded",
+                    "outcome": "succeeded",
+                    "completedAt": "2027-01-01T11:45:00+00:00",
+                    "summary": 'all good\nRECEIPT_JSON: {"delivery":"completed","recoverable":false,"owner":"worker"}',
+                },
+                {
+                    "dispatchId": "ctx_fail",
+                    "state": "failed",
+                    "outcome": "failed",
+                    "completedAt": "2027-01-01T11:40:00+00:00",
+                },
+            ]
+            summary = auto_patrol_rescue.reconcile_orders_ledger(workers, ledger_path=ledger, now=now)
+            self.assertIsNone(summary["warning"])
+            self.assertEqual(summary["updated"], 3)
+            data = json.loads(ledger.read_text(encoding="utf-8"))
+            by_id = {row["dispatch_id"]: row for row in data["orders"]}
+            self.assertEqual(by_id["ctx_ok"]["status"], "succeeded")
+            self.assertEqual(by_id["ctx_ok"]["receipt"]["delivery"], "completed")
+            self.assertEqual(by_id["ctx_fail"]["status"], "failed")
+            self.assertEqual(by_id["ctx_old_missing"]["status"], "unknown")
+            self.assertEqual(by_id["ctx_recent_missing"]["status"], "dispatched")
+
+    def test_reconcile_orders_ledger_corrupt_json_warns_without_raising(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "orders-live.json"
+            ledger.write_text("{corrupt", encoding="utf-8")
+            summary = auto_patrol_rescue.reconcile_orders_ledger([], ledger_path=ledger)
+            self.assertIn("解析失败", summary["warning"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,6 +19,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -1403,10 +1404,12 @@ def resolve_routing_tags(
             effective_task_kind = mapped
 
     effective_critical_chain = bool(critical_chain) or is_critical_tag
-    if merge_mode is not None:
+    if is_critical_tag:
+        effective_merge_mode = "manual"
+    elif merge_mode is not None:
         effective_merge_mode = str(merge_mode).strip().lower()
     else:
-        effective_merge_mode = "manual" if is_critical_tag else "supervised"
+        effective_merge_mode = "supervised"
 
     return {
         "tags": tags,
@@ -1423,10 +1426,32 @@ def _extract_dispatch_id(worker: Any) -> str:
             val = worker.get(key)
             if isinstance(val, str) and val.strip():
                 return val.strip()
-        nested = worker.get("data")
-        if isinstance(nested, dict):
-            return _extract_dispatch_id(nested)
+        for nested_key in ("result", "data", "dispatch", "worker"):
+            nested = worker.get(nested_key)
+            if isinstance(nested, dict):
+                found = _extract_dispatch_id(nested)
+                if found:
+                    return found
     return ""
+
+
+def _acquire_ledger_lock(lock_path: Path, timeout: float = 2.0, stale_seconds: float = 10.0) -> int | None:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                if time.time() - lock_path.stat().st_mtime > stale_seconds:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.02)
+        except OSError:
+            return None
 
 
 def record_order_entry(
@@ -1435,30 +1460,82 @@ def record_order_entry(
     *,
     max_entries: int = MAX_ORDER_ENTRIES,
 ) -> Path:
-    """Atomically append an order record to `orders-live.json`, keeping the latest `max_entries`."""
+    """Atomically upsert an order record into `orders-live.json`, keeping the latest `max_entries`."""
     path = Path(ledger_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    orders: list[dict[str, Any]] = []
-    if path.is_file():
-        try:
-            existing = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(existing, dict) and isinstance(existing.get("orders"), list):
-                orders = [row for row in existing["orders"] if isinstance(row, dict)]
-            elif isinstance(existing, list):
-                orders = [row for row in existing if isinstance(row, dict)]
-        except (OSError, ValueError, TypeError):
-            orders = []
-    orders.append(entry)
-    if max_entries > 0 and len(orders) > max_entries:
-        orders = orders[-max_entries:]
-    payload = {
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        "orders": orders,
-    }
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp_path, path)
-    return path
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    lock_fd = _acquire_ledger_lock(lock_path)
+    tmp_path: Path | None = None
+    try:
+        orders: list[dict[str, Any]] = []
+        if path.is_file():
+            try:
+                existing = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(existing, dict) and isinstance(existing.get("orders"), list):
+                    orders = [row for row in existing["orders"] if isinstance(row, dict)]
+                elif isinstance(existing, list):
+                    orders = [row for row in existing if isinstance(row, dict)]
+            except (OSError, ValueError, TypeError):
+                orders = []
+        dispatch_id = str(entry.get("dispatch_id") or "").strip()
+        if dispatch_id:
+            merged = False
+            for idx, existing_row in enumerate(orders):
+                if str(existing_row.get("dispatch_id") or "").strip() == dispatch_id:
+                    updated_row = dict(existing_row)
+                    for k, v in entry.items():
+                        if v is not None or k not in updated_row:
+                            updated_row[k] = v
+                    orders[idx] = updated_row
+                    merged = True
+                    break
+            if not merged:
+                orders.append(dict(entry))
+        else:
+            orders.append(dict(entry))
+        if max_entries > 0 and len(orders) > max_entries:
+            orders = orders[-max_entries:]
+        payload = {
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "orders": orders,
+        }
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, path)
+                tmp_path = None
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.03 * (attempt + 1))
+        return path
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def normalize_dispatch_target(dispatch_id: str) -> str:
@@ -1495,12 +1572,28 @@ def build_continue_body(title: str, task: str, handoff: str, owner_verbatim: str
 """
 
 
-def build_worker_spec(title: str, task: str, handoff: str, choice: str, owner_verbatim: str | None = None) -> str:
+MERGE_MODE_INSTRUCTIONS: dict[str, str] = {
+    "manual": "当前合入模式 merge_mode=manual：严禁直接 push/merge 或改动外部生产服务，完成分析/本地验证后停在交付物并回报上层由 L1 建 `Needs you` 卡片请主人拍板。",
+    "supervised": "当前合入模式 merge_mode=supervised：常规改动完成后提供清晰 diff 与测试证据，由第二层主控验收后再合入/推送。",
+    "auto": "当前合入模式 merge_mode=auto：低风险只读/文档/单测可自验闭环。",
+}
+
+
+def build_worker_spec(
+    title: str,
+    task: str,
+    handoff: str,
+    choice: str,
+    owner_verbatim: str | None = None,
+    merge_mode: str = "supervised",
+) -> str:
     role_note = (
         f"你是主人明确授权的第三层自干 `[工作者]`（{choice}），负责在隔离工作会话里完成以下已批准工作。"
         if choice in OWNER_APPROVED_CHOICES
         else "你是第三层执行 `[工作者]`，只负责落地已批准的具体工作，完成后自动回报并关闭归档。"
     )
+    normalized_mode = str(merge_mode or "supervised").strip().lower()
+    merge_line = MERGE_MODE_INSTRUCTIONS.get(normalized_mode, MERGE_MODE_INSTRUCTIONS["supervised"])
     return dispatch_guard(owner_verbatim) + f"""任务名称：{title}
 
 {role_note}
@@ -1516,6 +1609,8 @@ def build_worker_spec(title: str, task: str, handoff: str, choice: str, owner_ve
 - Windows 下调用含中文、反引号或复杂引号的 CLI（如 orca bot memory forget、orca automations edit），一律通过 UTF-8 Python 脚本使用 subprocess.run([...])，严禁在 PowerShell 5.1 命令行硬拼转义。
 - 单条非破坏性命令报错（如参数转义或临时查询失败）时先自查换法重试 1 次；仅确认真正阻塞或触及安全红线时停止并汇报，不要碰壁一次就报 failed。
 - worker_done 交卷口径：按规完成核查、实验证伪并无损回退，或因外部环境、缺前置授权安全停手并给出完整报告，均以 outcome=succeeded 交卷；标题或首句写明阻塞、已回退或待确认。仅执行崩溃、改坏现场或未交付任何有效结论时，才允许 outcome=failed。
+- {merge_line}
+- 交卷末尾附一行结构化信封：RECEIPT_JSON: {{"delivery":"completed|blocked|rolled_back","recoverable":false,"owner":"worker|infra|owner"}}
 - 遇缺临时工具或非破坏性小障碍，先换路自查或合规获取临时工具 1 次，不碰壁一次就直接退场标失败。
 - 只完成交接中明确的具体工作，不偏题重做上层分析。
 - 单工人尽量精简工具调用与上下文，避免无意义长轮询；超 80 步的大任务应拆分为阶段性子任务汇报。
@@ -1843,7 +1938,14 @@ def main() -> int:
     if choice == "free" and effective_critical_chain:
         raise SystemExit("执行选项被拦截: --critical-chain 重要业务链禁止使用 `free` 免费池")
     title = args.title or args.task.splitlines()[0][:100]
-    spec = build_worker_spec(title, args.task, args.handoff, choice, args.owner_verbatim)
+    spec = build_worker_spec(
+        title,
+        args.task,
+        args.handoff,
+        choice,
+        args.owner_verbatim,
+        merge_mode=effective_merge_mode,
+    )
 
     command = [
         resolve_orca_bin(),
@@ -1911,50 +2013,51 @@ def main() -> int:
     )
     worker = json.loads(result.stdout)
     orders_path = Path(args.config).resolve().parent / "out" / "orders-live.json"
-    record_order_entry(
-        {
-            "dispatch_id": _extract_dispatch_id(worker),
-            "title": title,
-            "tags": effective_tags,
-            "merge_mode": effective_merge_mode,
-            "choice": choice,
-            "agent": agent,
-            "model": model,
-            "effort": effort,
-            "item": str(args.item) if args.item else None,
-            "launched_at": datetime.now(timezone.utc).isoformat(),
-            "status": "dispatched",
-        },
-        orders_path,
-    )
-    print(
-        json.dumps(
+    order_ledger_warning: str | None = None
+    try:
+        record_order_entry(
             {
-                "launched": True,
-                "surface": "supervised_worker",
-                "auto_close_after_done": not args.keep_open,
-                "choice": choice,
-                "complexity": args.complexity,
-                "task_kind": effective_task_kind,
+                "dispatch_id": _extract_dispatch_id(worker),
+                "title": title,
                 "tags": effective_tags,
                 "merge_mode": effective_merge_mode,
-                "critical_chain": effective_critical_chain,
-                "auto_resolution": auto_info,
-                "auto_routing": auto_info,
-                "redirected_from": redirected_from,
-                "redirect_reason": redirect_reason,
+                "choice": choice,
                 "agent": agent,
                 "model": model,
                 "effort": effort,
-                "effort_source": effort_source,
-                "title": title,
-                "quota_check": reason,
-                "worker": worker,
+                "item": str(args.item) if args.item else None,
+                "launched_at": datetime.now(timezone.utc).isoformat(),
+                "status": "dispatched",
             },
-            ensure_ascii=False,
-            indent=2,
+            orders_path,
         )
-    )
+    except Exception as exc:
+        order_ledger_warning = f"{type(exc).__name__}: {exc}"
+    output_payload: dict[str, Any] = {
+        "launched": True,
+        "surface": "supervised_worker",
+        "auto_close_after_done": not args.keep_open,
+        "choice": choice,
+        "complexity": args.complexity,
+        "task_kind": effective_task_kind,
+        "tags": effective_tags,
+        "merge_mode": effective_merge_mode,
+        "critical_chain": effective_critical_chain,
+        "auto_resolution": auto_info,
+        "auto_routing": auto_info,
+        "redirected_from": redirected_from,
+        "redirect_reason": redirect_reason,
+        "agent": agent,
+        "model": model,
+        "effort": effort,
+        "effort_source": effort_source,
+        "title": title,
+        "quota_check": reason,
+        "worker": worker,
+    }
+    if order_ledger_warning is not None:
+        output_payload["order_ledger_warning"] = order_ledger_warning
+    print(json.dumps(output_payload, ensure_ascii=False, indent=2))
     return 0
 
 

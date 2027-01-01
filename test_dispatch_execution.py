@@ -1311,10 +1311,16 @@ def test_resolve_routing_tags_defaults_and_custom():
     assert r4["critical_chain"] is True
     assert r4["merge_mode"] == "manual"
 
-    # Explicit merge_mode is respected
+    # Critical tags forbid downgrading merge_mode even when explicitly requested
     r5 = dispatch_execution.resolve_routing_tags("critical", merge_mode="supervised")
     assert r5["critical_chain"] is True
-    assert r5["merge_mode"] == "supervised"
+    assert r5["merge_mode"] == "manual"
+    r5b = dispatch_execution.resolve_routing_tags("live", merge_mode="auto")
+    assert r5b["critical_chain"] is True
+    assert r5b["merge_mode"] == "manual"
+    r5c = dispatch_execution.resolve_routing_tags("docs", merge_mode="auto")
+    assert r5c["critical_chain"] is False
+    assert r5c["merge_mode"] == "auto"
 
     # Custom config routing_tags mapping
     custom_cfg = {"execution_routing": {"routing_tags": {"landing": "ui", "money": "critical"}}}
@@ -1396,3 +1402,63 @@ def test_orders_ledger_truncation_and_cli_integration(tmp_path, monkeypatch, cap
     assert row["merge_mode"] == "manual"
     assert row["item"] == "77"
     assert row["status"] == "dispatched"
+
+
+def test_extract_dispatch_id_nested_result_and_upsert(tmp_path):
+    assert dispatch_execution._extract_dispatch_id({"ok": True, "result": {"dispatchId": "ctx_nested_1"}}) == "ctx_nested_1"
+    assert dispatch_execution._extract_dispatch_id({"result": {"data": {"dispatch_id": "ctx_nested_2"}}}) == "ctx_nested_2"
+    assert dispatch_execution._extract_dispatch_id({"dispatchId": "ctx_top_1"}) == "ctx_top_1"
+    assert dispatch_execution._extract_dispatch_id({"dispatch_id": "ctx_top_2"}) == "ctx_top_2"
+    assert dispatch_execution._extract_dispatch_id({}) == ""
+
+    ledger = tmp_path / "orders-live.json"
+    dispatch_execution.record_order_entry({"dispatch_id": "ctx_dup", "title": "v1", "status": "dispatched"}, ledger)
+    dispatch_execution.record_order_entry({"dispatch_id": "ctx_dup", "title": "v2", "status": "succeeded"}, ledger)
+    data = json.loads(ledger.read_text(encoding="utf-8"))
+    assert len(data["orders"]) == 1
+    assert data["orders"][0]["title"] == "v2"
+    assert data["orders"][0]["status"] == "succeeded"
+
+
+def test_worker_spec_injects_merge_mode_and_receipt_envelope():
+    manual_spec = dispatch_execution.build_worker_spec("t", "task", "h", "dsh", merge_mode="manual")
+    assert "merge_mode=manual" in manual_spec
+    assert "Needs you" in manual_spec
+    assert "RECEIPT_JSON:" in manual_spec
+    assert '"delivery":"completed|blocked|rolled_back"' in manual_spec
+
+    sup_spec = dispatch_execution.build_worker_spec("t", "task", "h", "dsh", merge_mode="supervised")
+    assert "merge_mode=supervised" in sup_spec
+
+    auto_spec = dispatch_execution.build_worker_spec("t", "task", "h", "dsh", merge_mode="auto")
+    assert "merge_mode=auto" in auto_spec
+
+
+def test_order_ledger_write_failure_does_not_abort_dispatch(tmp_path, monkeypatch, capsys):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(
+        json.dumps({"diy": {"layers": {"execution": {"default_choice": "dsh", "choices": {"dsh": {"agent": "dsh", "model": "nas/group/deepseek-v4-1-flash", "effort": "low"}}}}}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "out").mkdir(exist_ok=True)
+    (tmp_path / "out" / "unified-quota-live.json").write_text(json.dumps(_make_snapshot()), encoding="utf-8")
+
+    class _FakeNested:
+        stdout = json.dumps({"result": {"dispatchId": "ctx_safe_1"}})
+
+    monkeypatch.setattr(dispatch_execution.subprocess, "run", lambda *a, **kw: _FakeNested())
+
+    def _boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(dispatch_execution, "record_order_entry", _boom)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["dispatch_execution.py", "--config", str(cfg), "--choice", "dsh", "--task", "t", "--handoff", "h"],
+    )
+    assert dispatch_execution.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["launched"] is True
+    assert "disk full" in out["order_ledger_warning"]
+

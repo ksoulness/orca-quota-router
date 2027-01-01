@@ -187,7 +187,8 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
 
 - ① 派发第三层可用 `--tags`（`frontend/ui/docs`、`backend/fix/ops`、`bulk`、`critical/prod`）自动推导主力偏好（支持 `config.json -> execution_routing.routing_tags` 自定义映射），含 `critical`/`prod`/`trading`/`live` 时自动加禁 `free` 红线并升 `--merge-mode manual`。
 - ② 每次非 `--dry-run` 成功派发自动原子写入可读订单账本 `out/orders-live.json`（保留近 50 单，含 `dispatch_id`/`tags`/`merge_mode`/`choice`/`agent`/`model`/`effort`/`item`/`launched_at`/`status`），方便随时查在途与回溯。
-- ③ 落地合入分三级（`--merge-mode`）：`auto`（低风险只读/文档/自验闭环）、`supervised`（常规代码改动由第二层主控验收后合入推送，默认）、`manual`（高危/破坏性/实盘/生产服务须由第一层建 `Needs you` 经主人拍板）。
+- ③ 落地合入分三级（`--merge-mode`）：`auto`（低风险只读/文档/自验闭环）、`supervised`（常规代码改动由第二层主控验收后合入推送，默认）、`manual`（高危/破坏性/实盘/生产服务须由第一层建 `Needs you` 经主人拍板）。命中 `critical`/`prod`/`trading`/`live` 高危标签时强制锁定 `merge_mode=manual` 与 `critical_chain=True`，禁止显式 `--merge-mode auto|supervised` 降档。
+- ④ 交卷末尾附一行结构化信封 `RECEIPT_JSON: {"delivery":"completed|blocked|rolled_back","recoverable":false,"owner":"worker|infra|owner"}`，区分真正达成目标与按规安全停手/已回退；`out/orders-live.json` 由巡查复用 `worker-list` 自动回填终态（`succeeded`/`failed`/`unknown`）。
 
 ## 派单与跨 Bot 协作防添油加醋铁律
 
