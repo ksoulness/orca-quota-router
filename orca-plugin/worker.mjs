@@ -18,6 +18,7 @@ const FAILED_QUEUES_OUT = join(ROOT, 'out', 'failed-queues-live.json')
 const PATROL_OUT = join(ROOT, 'out', 'patrol-findings-live.json')
 const AUTO_ROLLOVER_OUT = join(ROOT, 'out', 'auto-rollover-state.json')
 const RESET_SIGNALS_OUT = join(ROOT, 'out', 'reset-signals.json')
+const ORDERS_OUT = join(ROOT, 'out', 'orders-live.json')
 
 function resolveOrcaBinDir() {
   const candidates = [
@@ -186,8 +187,92 @@ export function summarizeResetHistory(resetSignals, limitPerProvider = 5) {
   }
 }
 
+export function summarizeTemporaryBoostPool(config, quota, nowMs = Date.now()) {
+  const boost = config?.execution_routing?.temporary_boost_pool
+  if (!boost || typeof boost !== 'object') return null
+  const enabled = boost.enabled === true
+  const choice = typeof boost.choice === 'string' ? boost.choice.trim() : ''
+  const selected = choice ? config?.diy?.layers?.execution?.choices?.[choice] : null
+  const agent = selected && typeof selected.agent === 'string' ? selected.agent : ''
+  const model = selected && typeof selected.model === 'string' ? selected.model : ''
+  const display = selected && typeof selected.display === 'string' ? selected.display : ''
+  const expiresAt = typeof boost.expires_at === 'string' ? boost.expires_at.trim() : null
+  const hasTz = Boolean(expiresAt && /(?:Z|[+-]\d{2}:\d{2})$/i.test(expiresAt))
+  const expiryMs = hasTz ? Date.parse(expiresAt) : NaN
+  const validExpiry = Number.isFinite(expiryMs) && nowMs < expiryMs
+  const maxConcurrency = Number.isInteger(boost.max_concurrency) && boost.max_concurrency > 0
+    ? boost.max_concurrency
+    : null
+  const yieldToSingleSprint = boost.yield_to_single_sprint !== false
+  const decision = quota?.routing?.decision || {}
+  const db = quota?.routing?.dynamic_budget || {}
+  const sprintActive = Boolean(decision.sprint_active || db.sprint_active)
+  const simultaneous = Boolean(decision.simultaneous_reset || db.simultaneous_reset)
+  const sprintProvider = decision.sprint_provider || db.sprint_provider || ''
+  const yieldingNow = Boolean(
+    yieldToSingleSprint && sprintActive && !simultaneous &&
+    (sprintProvider === 'gemini-neon' || sprintProvider === 'gpt-sol')
+  )
+  const active = Boolean(enabled && choice && validExpiry && agent && model)
+  return {
+    enabled,
+    active,
+    choice,
+    agent,
+    model,
+    display,
+    expires_at: expiresAt,
+    max_concurrency: maxConcurrency,
+    yield_to_single_sprint: yieldToSingleSprint,
+    yielding_now: yieldingNow
+  }
+}
+
+export function summarizeOrders(ordersLive, limit = 3) {
+  const counts = { dispatched: 0, succeeded: 0, failed: 0, unknown: 0 }
+  const rawList = Array.isArray(ordersLive?.orders) ? ordersLive.orders : null
+  if (!rawList) {
+    return { total: 0, counts, recent: [], updated_at: ordersLive?.updated_at || null }
+  }
+  const normalized = rawList
+    .filter((o) => o && typeof o === 'object')
+    .map((o, idx) => {
+      const rawStatus = typeof o.status === 'string' ? o.status.trim().toLowerCase() : ''
+      const status = rawStatus === 'dispatched' || rawStatus === 'succeeded' || rawStatus === 'failed'
+        ? rawStatus
+        : 'unknown'
+      counts[status] += 1
+      return {
+        idx,
+        dispatch_id: typeof o.dispatch_id === 'string' ? o.dispatch_id : '',
+        title: typeof o.title === 'string' ? o.title : '',
+        choice: typeof o.choice === 'string' ? o.choice : '',
+        model: typeof o.model === 'string' ? o.model : '',
+        merge_mode: typeof o.merge_mode === 'string' ? o.merge_mode : '',
+        status,
+        launched_at: typeof o.launched_at === 'string' ? o.launched_at : null
+      }
+    })
+  const recent = [...normalized]
+    .sort((a, b) => {
+      const ta = a.launched_at ? Date.parse(a.launched_at) : NaN
+      const tb = b.launched_at ? Date.parse(b.launched_at) : NaN
+      if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) return tb - ta
+      if (a.launched_at !== b.launched_at) return String(b.launched_at || '').localeCompare(String(a.launched_at || ''))
+      return b.idx - a.idx
+    })
+    .slice(0, Math.max(0, limit))
+    .map(({ idx, ...rest }) => rest)
+  return {
+    total: normalized.length,
+    counts,
+    recent,
+    updated_at: typeof ordersLive?.updated_at === 'string' ? ordersLive.updated_at : null
+  }
+}
+
 export async function loadState() {
-  const [config, quotaLive, quotaSnapshot, supervise, modelChats, failedQueues, patrol, autoRollover, resetSignals] = await Promise.all([
+  const [config, quotaLive, quotaSnapshot, supervise, modelChats, failedQueues, patrol, autoRollover, resetSignals, ordersLive] = await Promise.all([
     readJsonSafe(CONFIG_FILE),
     readJsonSafe(QUOTA_OUT),
     readJsonSafe(QUOTA_SNAPSHOT_FILE),
@@ -196,7 +281,8 @@ export async function loadState() {
     readJsonSafe(FAILED_QUEUES_OUT),
     readJsonSafe(PATROL_OUT),
     readJsonSafe(AUTO_ROLLOVER_OUT),
-    readJsonSafe(RESET_SIGNALS_OUT)
+    readJsonSafe(RESET_SIGNALS_OUT),
+    readJsonSafe(ORDERS_OUT)
   ])
   const picked = resolveQuota({ live: quotaLive, memory: lastValidQuota, snapshot: quotaSnapshot })
   if (picked.origin === 'live') lastValidQuota = picked.quota
@@ -210,6 +296,8 @@ export async function loadState() {
   const dynamicBudget = quota?.routing?.dynamic_budget || null
   const quotaSurges = Array.isArray(quota?.quota_surges) ? quota.quota_surges : []
   const resetHistory = summarizeResetHistory(resetSignals, 5)
+  const temporary_boost_pool = summarizeTemporaryBoostPool(config, quota)
+  const orders_summary = summarizeOrders(ordersLive, 3)
   return {
     root: ROOT,
     config,
@@ -219,6 +307,8 @@ export async function loadState() {
     quotaSurges,
     resetSignals,
     resetHistory,
+    temporary_boost_pool,
+    orders_summary,
     supervise,
     modelChats,
     failedQueues,

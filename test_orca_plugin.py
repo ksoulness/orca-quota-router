@@ -27,7 +27,7 @@ def _run_panel_logic(body: str) -> dict:
         f"const src = {json.dumps(_panel_pure_source())};\n"
         "const ctx = {};\n"
         "vm.createContext(ctx);\n"
-        "vm.runInContext(src + '\\n;globalThis.__qr = { planQuotaCards, buildArchitecture, buildHealth, buildHeadline, buildAlerts, isTwentyXTier, resolveGptSource };', ctx);\n"
+        "vm.runInContext(src + '\\n;globalThis.__qr = { planQuotaCards, buildArchitecture, buildHealth, buildHeadline, buildAlerts, buildBoostBadge, buildOrdersSummary, isTwentyXTier, resolveGptSource };', ctx);\n"
         "const qr = ctx.__qr;\n"
         f"{body}\n"
     )
@@ -410,6 +410,143 @@ import({json.dumps(worker_url)}).then((m) => {{
         self.assertEqual(len(res["all"]), 10)
         self.assertEqual(data["empty"], {"gpt": [], "gemini": [], "all": []})
         self.assertNotIn("⚡", data["bar"]["text"])
+
+    def test_worker_summarize_temporary_boost_pool_and_orders(self):
+        worker_url = WORKER_MJS.resolve().as_uri()
+        script = f"""
+import({json.dumps(worker_url)}).then((m) => {{
+  const cfg = {{
+    execution_routing: {{
+      temporary_boost_pool: {{
+        enabled: true,
+        choice: 'pi-ultra',
+        expires_at: '2027-01-09T00:00:00Z',
+        max_concurrency: 2,
+        yield_to_single_sprint: true
+      }}
+    }},
+    diy: {{
+      layers: {{
+        execution: {{
+          choices: {{
+            'pi-ultra': {{ agent: 'pi', model: 'google-ai-ultra/gemini-helium', display: 'Pi Ultra Helium' }}
+          }}
+        }}
+      }}
+    }}
+  }};
+  const nowActive = Date.parse('2027-01-01T06:00:00Z');
+  const nowExpired = Date.parse('2027-01-10T00:00:00Z');
+  const singleSprint = {{ routing: {{ dynamic_budget: {{ sprint_active: true, sprint_provider: 'gpt-sol', simultaneous_reset: false }} }} }};
+  const bothSprint = {{ routing: {{ dynamic_budget: {{ sprint_active: true, sprint_provider: 'gpt-sol', simultaneous_reset: true }} }} }};
+
+  const active = m.summarizeTemporaryBoostPool(cfg, null, nowActive);
+  const yielding = m.summarizeTemporaryBoostPool(cfg, singleSprint, nowActive);
+  const notYieldingBoth = m.summarizeTemporaryBoostPool(cfg, bothSprint, nowActive);
+  const expired = m.summarizeTemporaryBoostPool(cfg, null, nowExpired);
+  const missing = m.summarizeTemporaryBoostPool({{}}, null, nowActive);
+  const disabledCfg = JSON.parse(JSON.stringify(cfg));
+  disabledCfg.execution_routing.temporary_boost_pool.enabled = false;
+  const disabled = m.summarizeTemporaryBoostPool(disabledCfg, null, nowActive);
+
+  const orders = m.summarizeOrders({{
+    updated_at: '2027-01-01T05:39:11Z',
+    orders: [
+      {{ dispatch_id: 'd1', title: 'one', choice: 'dsh', model: 'm1', merge_mode: 'supervised', status: 'succeeded', launched_at: '2027-01-01T01:00:00Z' }},
+      {{ dispatch_id: 'd2', title: 'two', choice: 'pi-ultra', model: 'm2', merge_mode: 'supervised', status: 'dispatched', launched_at: '2027-01-01T04:00:00Z' }},
+      {{ dispatch_id: 'd3', title: 'three', choice: 'terra', model: 'm3', merge_mode: 'auto', status: 'failed', launched_at: '2027-01-01T03:00:00Z' }},
+      {{ dispatch_id: 'd4', title: 'four', choice: 'pi-ultra', model: 'm4', merge_mode: 'supervised', status: 'weird', launched_at: '2027-01-01T05:00:00Z' }}
+    ]
+  }}, 3);
+  const emptyOrders = m.summarizeOrders(null, 3);
+  const badOrders = m.summarizeOrders({{ orders: 'not-an-array' }}, 3);
+  console.log(JSON.stringify({{ active, yielding, notYieldingBoth, expired, missing, disabled, orders, emptyOrders, badOrders }}));
+}});
+"""
+        proc = subprocess.run(
+            ["node", "-e", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=True,
+        )
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["active"]["active"])
+        self.assertEqual(data["active"]["choice"], "pi-ultra")
+        self.assertEqual(data["active"]["model"], "google-ai-ultra/gemini-helium")
+        self.assertEqual(data["active"]["display"], "Pi Ultra Helium")
+        self.assertEqual(data["active"]["max_concurrency"], 2)
+        self.assertFalse(data["active"]["yielding_now"])
+        self.assertTrue(data["yielding"]["active"])
+        self.assertTrue(data["yielding"]["yielding_now"])
+        self.assertFalse(data["notYieldingBoth"]["yielding_now"])
+        self.assertFalse(data["expired"]["active"])
+        self.assertFalse(data["disabled"]["active"])
+        self.assertIsNone(data["missing"])
+
+        orders = data["orders"]
+        self.assertEqual(orders["total"], 4)
+        self.assertEqual(orders["counts"], {"dispatched": 1, "succeeded": 1, "failed": 1, "unknown": 1})
+        self.assertEqual([r["dispatch_id"] for r in orders["recent"]], ["d4", "d2", "d3"])
+        self.assertEqual(orders["recent"][0]["status"], "unknown")
+        self.assertEqual(data["emptyOrders"], {"total": 0, "counts": {"dispatched": 0, "succeeded": 0, "failed": 0, "unknown": 0}, "recent": [], "updated_at": None})
+        self.assertEqual(data["badOrders"]["total"], 0)
+        self.assertEqual(data["badOrders"]["recent"], [])
+
+    def test_panel_boost_badge_and_orders_summary_rendering(self):
+        html = PANEL_HTML.read_text(encoding="utf-8")
+        for token in ('id="ordersSection"', "boost-strip", "renderOrders(state)", "buildBoostBadge(state)", "buildOrdersSummary(state)"):
+            self.assertIn(token, html, f"missing boost/orders token: {token}")
+
+        body = """
+const active = qr.buildBoostBadge({
+  temporary_boost_pool: {
+    enabled: true, active: true, choice: 'pi-ultra',
+    model: 'google-ai-ultra/gemini-helium', expires_at: '2027-01-09T00:00:00Z',
+    max_concurrency: 2, yielding_now: false
+  }
+});
+const yielding = qr.buildBoostBadge({
+  temporary_boost_pool: {
+    enabled: true, active: true, choice: 'pi-ultra',
+    model: 'google-ai-ultra/gemini-helium', expires_at: '2027-01-09T00:00:00Z',
+    max_concurrency: 2, yielding_now: true
+  }
+});
+const inactive = qr.buildBoostBadge({ temporary_boost_pool: { enabled: true, active: false } });
+const absent = qr.buildBoostBadge({});
+const summary = qr.buildOrdersSummary({
+  orders_summary: {
+    total: 32,
+    counts: { dispatched: 19, succeeded: 12, failed: 0, unknown: 1 },
+    recent: [
+      { dispatch_id: 'ctx_1', title: '任务一', choice: 'pi-ultra', model: 'google-ai-ultra/gemini-helium', merge_mode: 'supervised', status: 'dispatched' },
+      { dispatch_id: 'ctx_2', title: '任务二', choice: 'dsh', model: 'nas/group/deepseek-v4-1-flash', merge_mode: 'supervised', status: 'succeeded' }
+    ]
+  }
+});
+const emptySummary = qr.buildOrdersSummary({ orders_summary: { total: 0, counts: {}, recent: [] } });
+console.log(JSON.stringify({ active, yielding, inactive, absent, summary, emptySummary }));
+"""
+        data = _run_panel_logic(body)
+        self.assertIn("pi-ultra", data["active"]["text"])
+        self.assertIn("google-ai-ultra/gemini-helium", data["active"]["text"])
+        self.assertIn("截止 01-09", data["active"]["text"])
+        self.assertIn("并发 ≤2", data["active"]["text"])
+        self.assertFalse(data["active"]["yielding"])
+        self.assertEqual(data["active"]["statusText"], "")
+        self.assertTrue(data["yielding"]["yielding"])
+        self.assertEqual(data["yielding"]["statusText"], "冲刺让位中")
+        self.assertIsNone(data["inactive"])
+        self.assertIsNone(data["absent"])
+        self.assertIn("近 32 单", data["summary"]["headline"])
+        self.assertIn("进行中 19", data["summary"]["headline"])
+        self.assertIn("完成 12", data["summary"]["headline"])
+        self.assertIn("失败 0", data["summary"]["headline"])
+        self.assertIn("未知 1", data["summary"]["headline"])
+        self.assertEqual([r["dotCls"] for r in data["summary"]["recent"]], ["warn", "ok"])
+        self.assertIsNone(data["emptySummary"])
 
 
 if __name__ == "__main__":
