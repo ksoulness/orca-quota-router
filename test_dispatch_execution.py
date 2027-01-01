@@ -1290,3 +1290,109 @@ def test_pi_ultra_explicit_approval_gates():
         assert not dispatch_execution.execution_choice_allowed(choice, None)[0]
         assert dispatch_execution.execution_choice_allowed(choice, None, owner_approved=True)[0]
         assert choice in dispatch_execution.EXECUTION_CHOICES
+
+
+def test_resolve_routing_tags_defaults_and_custom():
+    r1 = dispatch_execution.resolve_routing_tags("frontend, UI")
+    assert r1["tags"] == ["frontend", "ui"]
+    assert r1["task_kind"] == "frontend"
+    assert r1["critical_chain"] is False
+    assert r1["merge_mode"] == "supervised"
+
+    r2 = dispatch_execution.resolve_routing_tags("batch", task_kind="auto")
+    assert r2["task_kind"] == "bulk"
+
+    # Explicit --task-kind is preserved
+    r3 = dispatch_execution.resolve_routing_tags("frontend", task_kind="ops")
+    assert r3["task_kind"] == "ops"
+
+    # Critical tags auto-enable critical_chain and promote merge_mode to manual
+    r4 = dispatch_execution.resolve_routing_tags("prod,trading")
+    assert r4["critical_chain"] is True
+    assert r4["merge_mode"] == "manual"
+
+    # Explicit merge_mode is respected
+    r5 = dispatch_execution.resolve_routing_tags("critical", merge_mode="supervised")
+    assert r5["critical_chain"] is True
+    assert r5["merge_mode"] == "supervised"
+
+    # Custom config routing_tags mapping
+    custom_cfg = {"execution_routing": {"routing_tags": {"landing": "ui", "money": "critical"}}}
+    r6 = dispatch_execution.resolve_routing_tags("landing,money", config=custom_cfg)
+    assert r6["task_kind"] == "ui"
+    assert r6["critical_chain"] is True
+    assert r6["merge_mode"] == "manual"
+
+
+def test_orders_ledger_truncation_and_cli_integration(tmp_path, monkeypatch, capsys):
+    ledger = tmp_path / "out" / "orders-live.json"
+    for i in range(55):
+        dispatch_execution.record_order_entry(
+            {"dispatch_id": f"ctx_{i}", "title": f"t{i}", "status": "dispatched"},
+            ledger,
+        )
+    data = json.loads(ledger.read_text(encoding="utf-8"))
+    assert len(data["orders"]) == 50
+    assert data["orders"][0]["dispatch_id"] == "ctx_5"
+    assert data["orders"][-1]["dispatch_id"] == "ctx_54"
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps({"diy": {"layers": {"execution": {"default_choice": "dsh", "choices": {"dsh": {"agent": "dsh", "model": "nas/group/deepseek-v4-1-flash", "effort": "low"}}}}}}),
+        encoding="utf-8",
+    )
+    snap_path = tmp_path / "out" / "unified-quota-live.json"
+    snap_path.write_text(json.dumps(_make_snapshot()), encoding="utf-8")
+
+    # critical tag forbids free
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["dispatch_execution.py", "--config", str(cfg_path), "--choice", "free", "--tags", "critical,prod", "--task", "t", "--handoff", "h", "--dry-run"],
+    )
+    with pytest.raises(SystemExit) as exc:
+        dispatch_execution.main()
+    assert "free" in str(exc.value)
+
+    # dry-run includes tags/merge_mode and does not write orders-live.json
+    dry_ledger = tmp_path / "dry" / "out" / "orders-live.json"
+    dry_cfg = tmp_path / "dry" / "config.json"
+    dry_cfg.parent.mkdir(parents=True, exist_ok=True)
+    dry_cfg.write_text(cfg_path.read_text(encoding="utf-8"), encoding="utf-8")
+    (dry_cfg.parent / "out").mkdir(exist_ok=True)
+    (dry_cfg.parent / "out" / "unified-quota-live.json").write_text(json.dumps(_make_snapshot()), encoding="utf-8")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["dispatch_execution.py", "--config", str(dry_cfg), "--choice", "auto", "--complexity", "medium", "--tags", "backend,fix", "--task", "fix bug", "--handoff", "do it", "--dry-run"],
+    )
+    assert dispatch_execution.main() == 0
+    out_dry = json.loads(capsys.readouterr().out)
+    assert out_dry["tags"] == ["backend", "fix"]
+    assert out_dry["merge_mode"] == "supervised"
+    assert out_dry["task_kind"] == "backend"
+    assert not dry_ledger.exists()
+
+    # non-dry-run writes orders-live.json
+    class _FakeCompleted:
+        stdout = json.dumps({"dispatch_id": "ctx_live_1"})
+
+    monkeypatch.setattr(dispatch_execution.subprocess, "run", lambda *a, **kw: _FakeCompleted())
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["dispatch_execution.py", "--config", str(dry_cfg), "--choice", "dsh", "--tags", "prod", "--item", "77", "--task", "prod task", "--handoff", "run"],
+    )
+    assert dispatch_execution.main() == 0
+    out_live = json.loads(capsys.readouterr().out)
+    assert out_live["launched"] is True
+    assert out_live["tags"] == ["prod"]
+    assert out_live["merge_mode"] == "manual"
+    recorded = json.loads(dry_ledger.read_text(encoding="utf-8"))
+    assert len(recorded["orders"]) == 1
+    row = recorded["orders"][0]
+    assert row["dispatch_id"] == "ctx_live_1"
+    assert row["tags"] == ["prod"]
+    assert row["merge_mode"] == "manual"
+    assert row["item"] == "77"
+    assert row["status"] == "dispatched"

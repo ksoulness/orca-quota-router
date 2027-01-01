@@ -204,6 +204,12 @@ python <QUOTA_ROUTER_DIR>\reset_signals.py prune --keep-days 7
 - **可选专项底座**：常规 `pi`（如 armor / purge）与 `opencode` 仅主人显式指定，不进入常驻自动主力池。主人显式启用带 `expires_at` 的 `execution_routing.temporary_boost_pool` 时，指定池可在有效期内临时参与第三层自动优先分流；到期或关闭自动退回常规三主力，单边重置冲刺优先、并发上限生效。
 
 
+## 标签路由、订单账本与三级合入门禁（routing.tags）
+
+- ① 派发第三层可用 `--tags`（`frontend/ui/docs`、`backend/fix/ops`、`bulk`、`critical/prod`）自动推导主力偏好（支持 `config.json -> execution_routing.routing_tags` 自定义映射），含 `critical`/`prod`/`trading`/`live` 时自动加禁 `free` 红线并升 `--merge-mode manual`。
+- ② 每次非 `--dry-run` 成功派发自动原子写入可读订单账本 `out/orders-live.json`（保留近 50 单，含 `dispatch_id`/`tags`/`merge_mode`/`choice`/`agent`/`model`/`effort`/`item`/`launched_at`/`status`），方便随时查在途与回溯。
+- ③ 落地合入分三级（`--merge-mode`）：`auto`（低风险只读/文档/自验闭环）、`supervised`（常规代码改动由第二层主控验收后合入推送，默认）、`manual`（高危/破坏性/实盘/生产服务须由第一层建 `Needs you` 经主人拍板）。
+
 ## 派单与跨 Bot 协作防添油加醋铁律
 
 向上、向下及跨 Bot 派单时，原样转达主人原话、适用 SKILL.md 路径与硬边界；使用 `--owner-verbatim` 传递原文，不得添油加醋或放大解读。适用工作区/Bot 的 SKILL.md 优先于派单口头转述；禁止把局部 Case 或与 Skill 重叠的规则写入 MEMORY.md。

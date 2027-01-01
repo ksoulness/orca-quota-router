@@ -35,6 +35,20 @@ MAIN_POOLS = ("helium", "terra", "dsh")
 PAID_MAIN_CHOICES = frozenset(MAIN_POOLS)
 COMPLEXITY_LEVELS = ("low", "medium", "high")
 TASK_KINDS = ("auto", "frontend", "ui", "docs", "backend", "fix", "ops", "bulk", "review")
+MERGE_MODES = ("auto", "supervised", "manual")
+CRITICAL_TAGS = frozenset({"critical", "prod", "trading", "live"})
+DEFAULT_ROUTING_TAGS: dict[str, str] = {
+    "frontend": "frontend",
+    "ui": "ui",
+    "docs": "docs",
+    "backend": "backend",
+    "fix": "fix",
+    "ops": "ops",
+    "review": "review",
+    "bulk": "bulk",
+    "batch": "bulk",
+}
+MAX_ORDER_ENTRIES = 50
 TASK_KIND_PREFERENCES = {
     "frontend": "helium", "ui": "helium", "docs": "helium",
     "backend": "terra", "fix": "terra", "ops": "terra", "review": "terra",
@@ -1355,6 +1369,98 @@ def load_quota_snapshot_cached(
 _DISPATCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
+def resolve_routing_tags(
+    raw_tags: str | None,
+    task_kind: str = "auto",
+    critical_chain: bool = False,
+    merge_mode: str | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Parse `--tags`, derive task_kind/critical_chain/merge_mode with optional config overrides."""
+    tags: list[str] = []
+    if raw_tags:
+        for item in str(raw_tags).split(","):
+            tok = item.strip().lower()
+            if tok and tok not in tags:
+                tags.append(tok)
+
+    mapping = dict(DEFAULT_ROUTING_TAGS)
+    custom_raw = (config or {}).get("execution_routing", {}).get("routing_tags")
+    if isinstance(custom_raw, dict):
+        for k, v in custom_raw.items():
+            key = str(k or "").strip().lower()
+            val = str(v or "").strip().lower()
+            if key and val:
+                mapping[key] = val
+
+    effective_task_kind = str(task_kind or "auto").strip().lower() or "auto"
+    is_critical_tag = False
+    for tag in tags:
+        mapped = mapping.get(tag, "")
+        if tag in CRITICAL_TAGS or mapped == "critical" or mapped in CRITICAL_TAGS:
+            is_critical_tag = True
+        elif effective_task_kind == "auto" and mapped in TASK_KINDS and mapped != "auto":
+            effective_task_kind = mapped
+
+    effective_critical_chain = bool(critical_chain) or is_critical_tag
+    if merge_mode is not None:
+        effective_merge_mode = str(merge_mode).strip().lower()
+    else:
+        effective_merge_mode = "manual" if is_critical_tag else "supervised"
+
+    return {
+        "tags": tags,
+        "task_kind": effective_task_kind,
+        "critical_chain": effective_critical_chain,
+        "merge_mode": effective_merge_mode,
+        "critical_from_tags": is_critical_tag,
+    }
+
+
+def _extract_dispatch_id(worker: Any) -> str:
+    if isinstance(worker, dict):
+        for key in ("dispatch_id", "dispatchId", "id"):
+            val = worker.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        nested = worker.get("data")
+        if isinstance(nested, dict):
+            return _extract_dispatch_id(nested)
+    return ""
+
+
+def record_order_entry(
+    entry: dict[str, Any],
+    ledger_path: str | Path,
+    *,
+    max_entries: int = MAX_ORDER_ENTRIES,
+) -> Path:
+    """Atomically append an order record to `orders-live.json`, keeping the latest `max_entries`."""
+    path = Path(ledger_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    orders: list[dict[str, Any]] = []
+    if path.is_file():
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict) and isinstance(existing.get("orders"), list):
+                orders = [row for row in existing["orders"] if isinstance(row, dict)]
+            elif isinstance(existing, list):
+                orders = [row for row in existing if isinstance(row, dict)]
+        except (OSError, ValueError, TypeError):
+            orders = []
+    orders.append(entry)
+    if max_entries > 0 and len(orders) > max_entries:
+        orders = orders[-max_entries:]
+    payload = {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "orders": orders,
+    }
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp_path, path)
+    return path
+
+
 def normalize_dispatch_target(dispatch_id: str) -> str:
     """Normalize a worker dispatch ID (`ctx_xxx` or `dispatch:ctx_xxx`) to `dispatch:<id>`."""
     raw = str(dispatch_id or "").strip()
@@ -1455,6 +1561,17 @@ def main() -> int:
         action="store_true",
         help="Mark task as a critical business chain; forbids falling back to `free` when main pools are unavailable.",
     )
+    parser.add_argument(
+        "--tags",
+        default=None,
+        help="Comma-separated routing tags (e.g. frontend,ui, backend,fix, bulk, critical,prod).",
+    )
+    parser.add_argument(
+        "--merge-mode",
+        choices=MERGE_MODES,
+        default=None,
+        help="Merge gate mode (default: supervised; auto-promoted to manual when tags include critical/prod/trading/live).",
+    )
     parser.add_argument("--owner-approved", action="store_true", help="Required for self-neon / self-sol.")
     parser.add_argument(
         "--strict-choice",
@@ -1541,6 +1658,18 @@ def main() -> int:
         return 0
 
     config = load_config(args.config)
+    tag_resolution = resolve_routing_tags(
+        args.tags,
+        task_kind=args.task_kind,
+        critical_chain=args.critical_chain,
+        merge_mode=args.merge_mode,
+        config=config,
+    )
+    effective_tags: list[str] = tag_resolution["tags"]
+    effective_task_kind: str = tag_resolution["task_kind"]
+    effective_critical_chain: bool = tag_resolution["critical_chain"]
+    effective_merge_mode: str = tag_resolution["merge_mode"]
+
     execution = config.get("diy", {}).get("layers", {}).get("execution", {})
     policy_cfg = _get_execution_routing_policy(config)
     choice = args.choice or execution.get("default_choice") or "auto"
@@ -1570,7 +1699,7 @@ def main() -> int:
 
     if choice == "auto":
         freecode_first = (
-            args.task_kind == "auto" and _get_freecode_config(config)["enabled"] and policy_cfg["prefer_freecode_first"]
+            effective_task_kind == "auto" and _get_freecode_config(config)["enabled"] and policy_cfg["prefer_freecode_first"]
         )
         boost_policy = policy_cfg.get("temporary_boost_pool")
         boost_enabled = isinstance(boost_policy, dict) and boost_policy.get("enabled") is True
@@ -1578,11 +1707,11 @@ def main() -> int:
         choice, auto_info = resolve_auto_choice(
             snapshot,
             complexity=args.complexity,
-            task_kind=args.task_kind,
+            task_kind=effective_task_kind,
             config=config,
             freecode_status=fc_status_override,
             concurrency=concurrency,
-            critical_chain=args.critical_chain,
+            critical_chain=effective_critical_chain,
         )
         if choice == "pause_and_ask_owner":
             print(
@@ -1592,8 +1721,10 @@ def main() -> int:
                         "action": "pause_and_ask_owner",
                         "status": "owner_decision_required",
                         "complexity": args.complexity,
-                        "task_kind": args.task_kind,
-                        "critical_chain": bool(args.critical_chain),
+                        "task_kind": effective_task_kind,
+                        "tags": effective_tags,
+                        "merge_mode": effective_merge_mode,
+                        "critical_chain": effective_critical_chain,
                         "auto_resolution": auto_info,
                         "auto_routing": auto_info,
                         "message": "三主力池（Helium / Terra / DeepSeek）当前均不可用，且本任务禁止静默兜底 free；请暂停并由第一层汇总建 Needs you 请主人拍板。",
@@ -1709,7 +1840,7 @@ def main() -> int:
             )
             if not override_ok:
                 raise SystemExit(f"执行选项不可用（最终模型校验）: {override_reason}")
-    if choice == "free" and args.critical_chain:
+    if choice == "free" and effective_critical_chain:
         raise SystemExit("执行选项被拦截: --critical-chain 重要业务链禁止使用 `free` 免费池")
     title = args.title or args.task.splitlines()[0][:100]
     spec = build_worker_spec(title, args.task, args.handoff, choice, args.owner_verbatim)
@@ -1747,7 +1878,10 @@ def main() -> int:
                     "auto_close_after_done": not args.keep_open,
                     "choice": choice,
                     "complexity": args.complexity,
-                    "task_kind": args.task_kind,
+                    "task_kind": effective_task_kind,
+                    "tags": effective_tags,
+                    "merge_mode": effective_merge_mode,
+                    "critical_chain": effective_critical_chain,
                     "auto_resolution": auto_info,
                     "auto_routing": auto_info,
                     "redirected_from": redirected_from,
@@ -1776,6 +1910,23 @@ def main() -> int:
         timeout=90,
     )
     worker = json.loads(result.stdout)
+    orders_path = Path(args.config).resolve().parent / "out" / "orders-live.json"
+    record_order_entry(
+        {
+            "dispatch_id": _extract_dispatch_id(worker),
+            "title": title,
+            "tags": effective_tags,
+            "merge_mode": effective_merge_mode,
+            "choice": choice,
+            "agent": agent,
+            "model": model,
+            "effort": effort,
+            "item": str(args.item) if args.item else None,
+            "launched_at": datetime.now(timezone.utc).isoformat(),
+            "status": "dispatched",
+        },
+        orders_path,
+    )
     print(
         json.dumps(
             {
@@ -1784,6 +1935,10 @@ def main() -> int:
                 "auto_close_after_done": not args.keep_open,
                 "choice": choice,
                 "complexity": args.complexity,
+                "task_kind": effective_task_kind,
+                "tags": effective_tags,
+                "merge_mode": effective_merge_mode,
+                "critical_chain": effective_critical_chain,
                 "auto_resolution": auto_info,
                 "auto_routing": auto_info,
                 "redirected_from": redirected_from,

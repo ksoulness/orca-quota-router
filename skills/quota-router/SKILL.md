@@ -183,6 +183,12 @@ One-chat in-place inspect / switch / rescue. Layer 1 owns model switching; alway
 
 技术故障、脚本 Bug、工作者归属错配和失败救援先按现有三层职责调查、修复、复核。L1/L2 负责派发与验收，工作者执行授权范围内的修复。仅涉及花钱、破坏性操作或经排查仍确需主人介入的真实外部阻塞，才请主人拍板。
 
+## 标签路由、订单账本与三级合入门禁（routing.tags）
+
+- ① 派发第三层可用 `--tags`（`frontend/ui/docs`、`backend/fix/ops`、`bulk`、`critical/prod`）自动推导主力偏好（支持 `config.json -> execution_routing.routing_tags` 自定义映射），含 `critical`/`prod`/`trading`/`live` 时自动加禁 `free` 红线并升 `--merge-mode manual`。
+- ② 每次非 `--dry-run` 成功派发自动原子写入可读订单账本 `out/orders-live.json`（保留近 50 单，含 `dispatch_id`/`tags`/`merge_mode`/`choice`/`agent`/`model`/`effort`/`item`/`launched_at`/`status`），方便随时查在途与回溯。
+- ③ 落地合入分三级（`--merge-mode`）：`auto`（低风险只读/文档/自验闭环）、`supervised`（常规代码改动由第二层主控验收后合入推送，默认）、`manual`（高危/破坏性/实盘/生产服务须由第一层建 `Needs you` 经主人拍板）。
+
 ## 派单与跨 Bot 协作防添油加醋铁律
 
 向上、向下及跨 Bot 派单时，原样转达主人原话、适用 SKILL.md 路径与硬边界；使用 `--owner-verbatim` 传递原文，不得添油加醋或放大解读。适用工作区/Bot 的 SKILL.md 优先于派单口头转述；禁止把局部 Case 或与 Skill 重叠的规则写入 MEMORY.md。
