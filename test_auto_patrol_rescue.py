@@ -327,6 +327,8 @@ class TrailingErrorPatrolTests(unittest.TestCase):
                 auto_patrol_rescue, "RESET_SIGNALS_PATH", tmpdir / "reset-signals.json"
             ), mock.patch.object(
                 auto_patrol_rescue, "scan_stalled_workers", return_value=_clean_worker_monitor()
+            ), mock.patch.object(
+                auto_patrol_rescue, "scan_new_bot_provisions", return_value=[]
             ):
                 findings = auto_patrol_rescue.run_patrol_scan()
             out = io.StringIO()
@@ -828,6 +830,8 @@ class MuseResetStatusPatrolTests(unittest.TestCase):
                 auto_patrol_rescue, "RESET_SIGNALS_PATH", tmpdir / "reset-signals.json"
             ), mock.patch.object(
                 auto_patrol_rescue, "scan_stalled_workers", return_value=_clean_worker_monitor()
+            ), mock.patch.object(
+                auto_patrol_rescue, "scan_new_bot_provisions", return_value=[]
             ):
                 findings = auto_patrol_rescue.run_patrol_scan()
             saved = json.loads((tmpdir / "patrol-findings-live.json").read_text(encoding="utf-8"))
@@ -1508,6 +1512,8 @@ class WorkerMonitorTests(unittest.TestCase):
                 auto_patrol_rescue, "load_state", return_value={"rescued": {}}
             ), mock.patch.object(
                 auto_patrol_rescue, "scan_stalled_workers", return_value=monitor
+            ), mock.patch.object(
+                auto_patrol_rescue, "scan_new_bot_provisions", return_value=[]
             ), mock.patch.object(
                 auto_patrol_rescue, "OUT_DIR", tmpdir
             ), mock.patch.object(

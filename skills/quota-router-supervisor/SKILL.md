@@ -5,6 +5,8 @@ description: 监督所有 Orca Bot 的 v4 三层额度路由、双常驻底座�
 
 # Quota Router Supervisor (v4)
 
+15m 巡查自动发现非豁免且未暂停的新 Bot，补齐受管技能及本机启用的 `💎agy主控` / `🧭gpt主控`；失败冷却并交 Router 自修。
+
 ## AI 零提醒一键接入 / 升级施工单（Zero-Nudge Bootstrap Protocol）
 
 新装或升级须补齐：建立 1.🛡️ 与 2.🧹 两条自动化；首次对全部超 3KB/40 行或与 Skill 重叠的 Bot 先按字节归档并核验 SHA256，再无损瘦身；确认套餐后运行 `python configure_router.py apply-onboarding --neon-tier <tier>` 与 `python configure_router.py doctor --fix-safe`。完工硬门禁：`python configure_router.py doctor --strict` 返回 exit 0 且 `needs_action_count == 0` 才允许向主人报完工。

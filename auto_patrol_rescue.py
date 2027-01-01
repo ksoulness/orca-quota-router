@@ -30,6 +30,7 @@ import reset_signals as reset_signal_engine
 import scan_model_chats
 import supervise_bots
 import switch_chat
+import install_orca_integration
 
 HERE = Path(__file__).resolve().parent
 OUT_DIR = HERE / "out"
@@ -2406,6 +2407,110 @@ def _separate_patrol_alerts(findings: dict[str, Any]) -> None:
     findings["needs_owner_items"] = owner_items
 
 
+def _provision_rows(args: list[str], key: str) -> list[dict[str, Any]]:
+    payload, error = _worker_orca_json(args)
+    if error or not isinstance(payload, dict) or payload.get("ok") is not True:
+        raise RuntimeError(error or f"无法读取 {key}")
+    result = payload.get("result")
+    rows = result.get(key) if isinstance(result, dict) else None
+    if not isinstance(rows, list):
+        raise RuntimeError(f"无效的 {key} 清单")
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def scan_new_bot_provisions(config: dict[str, Any], state: dict[str, Any]) -> list[dict[str, Any]]:
+    if config.get("auto_provision_new_bots", True) is False:
+        return []
+    bots = _provision_rows(["bot", "list", "--environment", "local"], "bots")
+    agents = _provision_rows(["agent", "list"], "agents")
+    installed = _provision_rows(["agent", "installed"], "agents")
+    available = {str(row.get("id") or row.get("agent") or "").lower() for row in installed if row.get("installed", True) is not False and row.get("enabled", True) is not False}
+    vendors = [v for v, agent in (("agy", "antigravity"), ("codex", "codex")) if agent in available]
+    live = {str(row.get("orcaSessionId") or ""): row for row in agents if row.get("kind") == "chat" and str(row.get("state") or "").lower() not in PROVISION_TERMINAL_STATES}
+    exempt = install_orca_integration.load_exempt_bots(config)
+    roots = Path.home() / ".orca" / "bots"
+    directories: dict[str, list[Path]] = {}
+    for path in roots.glob("*/bot.json"):
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        key = str(meta.get("id") or "")
+        directories.setdefault(key, []).append(path.parent)
+    records = config.get("analysis_chats_by_vendor") or {}
+    retries = state.get("new_bot_provision_retries") or {}
+    found = []
+    for bot in bots:
+        name, bot_id = str(bot.get("name") or ""), str(bot.get("id") or "")
+        if not name or not bot_id or bot.get("paused") is True or name.lower() in exempt:
+            continue
+        retry = retries.get(bot_id) or {}
+        last = parse_reset_time(retry.get("at")) if isinstance(retry, dict) else None
+        if last and utc_now() - last < timedelta(hours=COOLDOWN_HOURS):
+            continue
+        paths = directories.get(bot_id, [])
+        if len(paths) != 1:
+            found.append({"bot": name, "bot_id": bot_id, "error": "Bot 目录缺失或不唯一"})
+            continue
+        bot_dir = paths[0]
+        meta = json.loads((bot_dir / "bot.json").read_text(encoding="utf-8"))
+        if str(meta.get("name") or "") != name:
+            found.append({"bot": name, "bot_id": bot_id, "error": "Bot 名称与目录元数据不一致"})
+            continue
+        chats = _provision_rows(["bot", "chats", "--bot", name], "chats")
+        chat_map = {str(row.get("id") or ""): row for row in chats if not row.get("closed")}
+        registry = records.get(name) or {}
+        missing = []
+        for vendor in vendors:
+            rec = registry.get(vendor) if isinstance(registry, dict) else None
+            sid = str(rec.get("session_id") or "") if isinstance(rec, dict) else ""
+            title = "💎agy主控" if vendor == "agy" else "🧭gpt主控"
+            if not (sid and sid in live and sid in chat_map and chat_map[sid].get("title") == title and (not rec.get("bot_id") or rec.get("bot_id") == bot_id)):
+                missing.append(vendor)
+        missing_skill = not (bot_dir / ".agents" / "skills" / "quota-router" / "SKILL.md").is_file()
+        if missing or missing_skill:
+            found.append({"bot": name, "bot_id": bot_id, "bot_dir": str(bot_dir), "missing_skill": missing_skill, "missing_vendors": missing})
+    return found
+
+
+PROVISION_TERMINAL_STATES = frozenset({"failed", "stopped", "cancelled", "canceled", "abandoned", "exited"})
+
+
+def execute_new_bot_provisions(items: list[dict[str, Any]], state: dict[str, Any], config_path: str | Path | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    done, faults = [], []
+    for item in items:
+        name, bot_id = item["bot"], item["bot_id"]
+        state.setdefault("new_bot_provision_retries", {})[bot_id] = {"at": utc_now_iso()}
+        save_state(state)  # 防止进程中断或启动后超时造成重复创建
+        try:
+            if item.get("error"):
+                raise RuntimeError(item["error"])
+            bot_dir = Path(item["bot_dir"])
+            meta = json.loads((bot_dir / "bot.json").read_text(encoding="utf-8"))
+            if meta.get("id") != bot_id or meta.get("name") != name:
+                raise RuntimeError("目标 Bot 身份已变更")
+            if item.get("missing_skill"):
+                subprocess.run([sys.executable, str(HERE / "install_orca_integration.py"), "--skip-config-reconcile", "--skip-doctor"], check=True, capture_output=True, text=True, encoding="utf-8", timeout=180)
+                if not (bot_dir / ".agents" / "skills" / "quota-router" / "SKILL.md").is_file():
+                    raise RuntimeError("技能安装后仍缺失")
+            for vendor in item.get("missing_vendors") or []:
+                title = "💎agy主控" if vendor == "agy" else "🧭gpt主控"
+                prompt = f"初始化注册 {name} 的常驻第二层 {title}：只回复「就绪」，严禁派发任何工作者或修改任何文件。"
+                cmd = [sys.executable, str(HERE / "dispatch_branch.py"), "--bot", name, "--vendor", vendor, "--workspace", f"path:{bot_dir}", "--new-chat", "--effort", "medium", "--task", prompt]
+                if config_path is not None:
+                    cmd.extend(["--config", str(config_path)])
+                result = subprocess.run(cmd, check=True, capture_output=True, text=True, encoding="utf-8", timeout=240)
+                result_data = json.loads(result.stdout)
+                sid = result_data.get("sessionId")
+                latest = load_config(config_path)
+                rec = ((latest.get("analysis_chats_by_vendor") or {}).get(name) or {}).get(vendor) or {}
+                if result_data.get("launched") is not True or not sid or rec.get("session_id") != sid or rec.get("bot_id") != bot_id:
+                    raise RuntimeError(f"{vendor} 启动或目标 Bot 注册未确认")
+            state["new_bot_provision_retries"].pop(bot_id, None)
+            done.append({"bot": name, "bot_id": bot_id, "vendors": item.get("missing_vendors") or [], "skill_installed": bool(item.get("missing_skill"))})
+        except Exception as exc:
+            faults.append({"category": "new_bot_provision_failed", "bot": name, "session_id": bot_id, "title": "新 Bot 自动配齐失败", "reason": f"{type(exc).__name__}: {str(exc)[:300]}"})
+        save_state(state)
+    return done, faults
+
+
 def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
     t0 = time.monotonic()
     config = load_config(config_path)
@@ -2492,6 +2597,8 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
         findings["has_action"] = True
 
     findings["auto_failed_worker_handoffs"] = worker_monitor.get("auto_failed_worker_handoffs") or []
+    findings["auto_new_bot_provisions"] = scan_new_bot_provisions(config, state)
+    findings["summary"]["auto_new_bot_provisions"] = len(findings["auto_new_bot_provisions"])
     findings["summary"]["auto_failed_worker_handoffs"] = len(findings["auto_failed_worker_handoffs"])
     _separate_patrol_alerts(findings)
     findings["summary"]["needs_owner_items"] = len(findings["needs_owner_items"])
@@ -2499,7 +2606,7 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
     findings["summary"]["internal_faults"] = len(pending_internal)
     findings["has_action"] = bool(pending_internal or any(findings.get(key) for key in (
         "auto_switchable", "auto_retryable", "auto_clearable_queues", "auto_resend_queue",
-        "auto_failed_worker_handoffs", "stalled_workers", "needs_owner_items", "advisories",
+        "auto_failed_worker_handoffs", "auto_new_bot_provisions", "stalled_workers", "needs_owner_items", "advisories",
     )))
     findings["should_wake"] = findings["has_action"]
     findings["duration_ms"] = int((time.monotonic() - t0) * 1000)
@@ -2520,6 +2627,15 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
 
     state = load_state()
     _separate_patrol_alerts(findings)
+    provisioned_bots = []
+    if config.get("auto_provision_new_bots", True) is not False and findings.get("auto_new_bot_provisions"):
+        # 执行前重新读取 Bot、存活和注册，避免过期预检重复创建。
+        requested = {item.get("bot_id") for item in findings["auto_new_bot_provisions"]}
+        current = [item for item in scan_new_bot_provisions(load_config(config_path), state) if item.get("bot_id") in requested]
+        provisioned_bots, provision_faults = execute_new_bot_provisions(current, state, config_path)
+        findings.setdefault("internal_faults", []).extend(provision_faults)
+        if provision_faults:
+            FINDINGS_PATH.write_text(json.dumps(findings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     cli_info = switch_chat.resolve_chat_model_cli(config)
     switched: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -2728,6 +2844,7 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
         "muse_reset_status": findings.get("muse_reset_status"),
         "worker_monitor_summary": findings.get("worker_monitor_summary"),
         "worker_handoffs": handoffs,
+        "provisioned_bots": provisioned_bots,
         "stalled_workers": findings.get("stalled_workers") or [],
         "advisories": findings.get("advisories") or [],
         "internal_faults": internal_faults,
