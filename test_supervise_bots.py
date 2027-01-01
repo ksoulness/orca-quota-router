@@ -498,6 +498,93 @@ class SuperviseBotsTests(unittest.TestCase):
         self.assertIsNone(clean["error_source"])
         self.assertIsNone(clean["failure_subtype"])
 
+    # ---- 量化大管家 Home 真实误报回归：正文/Markdown 链接含 ratelimit/429/quota 讨论词 ----
+
+    def test_ignores_chinese_factcheck_report_with_ratelimit_markdown_link(self):
+        now_ms = int(time.time() * 1000)
+        report = (
+            "老大，**完全真实（4/4 核心宣称全部官方实锤）**，已交叉核对官方公告 **`@PolymarketDevs`** "
+            "与 `docs.polymarket.com` 官方文档（完整核查笔记："
+            "[2027-01-01-polymarket-jan14-ratelimit-factcheck.md]"
+            "(file:///E:/Code/trading/polymarket/poly/docs/strategy-research/research/"
+            "2027-01-01-polymarket-jan14-ratelimit-factcheck.md)）：\n\n"
+            "- Public 档 40/s 下单、80/s 撤单。"
+        )
+        result = _scan(
+            {
+                "量化大管家": [
+                    {
+                        "id": "280143a6-a064-45c5-8909-a8d4ce3f13be",
+                        "title": "Home",
+                        "lastActivityAt": now_ms,
+                        "lastAsked": "Subject: 已完成：Polymarket 2027-01-14 新限速规则核查",
+                        "lastSaid": report,
+                    }
+                ]
+            },
+            tails={
+                "280143a6-a064-45c5-8909-a8d4ce3f13be": {
+                    "state": "done",
+                    "entries": [{"kind": "message", "role": "assistant", "text": report}],
+                }
+            },
+        )
+        self.assertEqual(result["summary"]["model_or_quota_failures"], 0)
+        self.assertEqual(result["summary"]["trailing_error_failures"], 0)
+
+    def test_ignores_prose_links_and_filenames_without_boss_prefix(self):
+        now_ms = int(time.time() * 1000)
+        samples = [
+            "完整核查笔记：[2027-01-01-polymarket-jan14-ratelimit-factcheck.md](file:///E:/docs/2027-01-01-polymarket-jan14-ratelimit-factcheck.md)",
+            "详见 docs/api-429-quota-exceeded.md 与 https://example.com/rate_limit_error 说明。",
+            "老大，核查结论：Polymarket 调整了 rate limit 与 quota 门槛，超过会有 HTTP 429 限流提示。",
+        ]
+        for text in samples:
+            self.assertFalse(
+                supervise_bots.is_real_failure_chat(
+                    {"id": "p", "lastActivityAt": now_ms, "lastAsked": "核查", "lastSaid": text},
+                    now_ms=now_ms,
+                ),
+                text,
+            )
+
+    def test_still_detects_real_error_signals_and_warning_tails(self):
+        now_ms = int(time.time() * 1000)
+        self.assertTrue(
+            supervise_bots.is_real_failure_chat(
+                {"id": "e1", "lastActivityAt": now_ms, "error": "boom", "lastSaid": "老大，正常文本"},
+                now_ms=now_ms,
+            )
+        )
+        self.assertTrue(
+            supervise_bots.is_real_failure_chat(
+                {"id": "e2", "lastActivityAt": now_ms, "kind": "error", "lastSaid": "老大，正常文本"},
+                now_ms=now_ms,
+            )
+        )
+        self.assertTrue(
+            supervise_bots.is_real_failure_chat(
+                {"id": "e3", "lastActivityAt": now_ms, "outcome": "error", "lastSaid": "老大，正常文本"},
+                now_ms=now_ms,
+            )
+        )
+        for text in (
+            "⚠ HTTP 403 Forbidden",
+            "⚠ 429: rate_limit_error",
+            self.AGY_503,
+            "Codex stopped this response after a safety check. Review your request and send again.",
+        ):
+            verdict = supervise_bots.analyze_tail_entries(
+                [{"kind": "message", "role": "assistant", "text": text}],
+                "done",
+            )
+            self.assertTrue(verdict["trailing_error"], text)
+            self.assertEqual(verdict["error_source"], "trailing_hard_error_message", text)
+        self.assertIsNotNone(supervise_bots.FAILURE_RE.search("HTTP 403 Forbidden"))
+        self.assertIsNotNone(supervise_bots.FAILURE_RE.search("HTTP 429, rate_limit_error"))
+        self.assertIsNotNone(supervise_bots.FAILURE_RE.search("503 UNAVAILABLE"))
+        self.assertIsNone(supervise_bots.FAILURE_RE.search("2027-01-01-polymarket-jan14-ratelimit-factcheck.md"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,7 +28,7 @@ GENERIC_TITLE_RE = re.compile(r"^你是(?:任务续接分支|第三层执行分�
 FAILURE_RE = re.compile(
     r"usage\s*limit|"
     r"quota\s*(?:exceeded|exhausted|limit|depleted|reached)|"
-    r"rate[\s_-]*limit(?:ed|s|_error)?|"
+    r"(?<![A-Za-z0-9_-])rate[\s_-]*limit(?:ed|s|_error)?(?![A-Za-z0-9_-])|"
     r"soft[_ -]?rate|"
     r"额度耗尽|配额耗尽|用量上限|超出频率限制|"
     r"gemini-4-neon-high|"
@@ -40,7 +40,7 @@ FAILURE_RE = re.compile(
     r"ENOENT:\s*no such file|"
     r"code\\?\"?\s*:\s*6004\b|"
     r"503\s*(?:UNAVAILABLE|Service\s+Unavailable)|"
-    r"(?:HTTP|status|error|code)\s*:?\s*(?:429|503)\b",
+    r"(?:HTTP|status|error|code)\s*:?\s*(?:403|429|503)\b",
     re.IGNORECASE,
 )
 
@@ -50,9 +50,25 @@ HARD_SYSTEM_ERROR_RE = re.compile(
     # Antigravity Cloud Code 瞬时 503：AGY 把它写成一条普通 assistant 消息，Orca 记为
     # `completed (error: null)` 且不生成 `kind == "error"`，此前 30m 巡查连续漏报。
     r"(?:⚠\s*)?failed to construct executor\b|"
-    r"(?:⚠\s*)?unknown model key\s+MODEL_PLACEHOLDER_[A-Za-z0-9_]+)",
+    r"(?:⚠\s*)?unknown model key\s+MODEL_PLACEHOLDER_[A-Za-z0-9_]+|"
+    r"Codex stopped this response after a safety check\.)",
     re.IGNORECASE,
 )
+
+# Conversational assistant reply addressed to the user (never a raw provider/harness error).
+NORMAL_REPLY_PREFIX_RE = re.compile(r"^\s*老大[，,：:\s]")
+
+# Non-error prose references (Markdown links, URLs, doc/code filenames) stripped before FAILURE_RE.
+_MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\([^)]+\)")
+_URL_RE = re.compile(r"(?:https?|file)://\S+", re.IGNORECASE)
+_FILENAME_RE = re.compile(r"[A-Za-z0-9_./\\-]+\.(?:md|py|json|txt|log|csv|ts|tsx|js|jsx|yaml|yml)\b", re.IGNORECASE)
+
+
+def _strip_prose_references(text: str) -> str:
+    cleaned = _MARKDOWN_LINK_RE.sub(" ", text)
+    cleaned = _URL_RE.sub(" ", cleaned)
+    cleaned = _FILENAME_RE.sub(" ", cleaned)
+    return cleaned
 
 # Antigravity Cloud Code 瞬时 503 的固定特征串（AGY 原样写进一条普通 assistant 消息）：
 # `⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found`
@@ -172,11 +188,18 @@ def is_real_failure_chat(
         if (ref_ms - int(last_at)) > int(max_age_hours * 3600 * 1000):
             return False
 
+    if (
+        chat.get("error")
+        or str(chat.get("kind") or "").strip().lower() == "error"
+        or str(chat.get("outcome") or "").strip().lower() == "error"
+    ):
+        return True
+
     asked = (chat.get("lastAsked") or "").strip()
     said = (chat.get("lastSaid") or "").strip()
 
     if said:
-        if HARD_SYSTEM_ERROR_RE.search(said):
+        if HARD_SYSTEM_ERROR_RE.search(said) or is_codex_safety_check(said):
             return True
         if COMPLETED_REPORT_RE.search(said):
             return False
@@ -185,7 +208,11 @@ def is_real_failure_chat(
             # 汇报/复盘正文里顺带提及 unknown model key / MODEL_PLACEHOLDER_* 时，
             # 即使没带 已修复 / — 执行端： 之类的关键词，也绝不误报。
             return False
-        return bool(FAILURE_RE.search(said))
+        if said.startswith("⚠") and FAILURE_RE.search(said):
+            return True
+        if NORMAL_REPLY_PREFIX_RE.search(said):
+            return False
+        return bool(FAILURE_RE.search(_strip_prose_references(said)))
 
     # Empty lastSaid: only flag when lastAsked is an actual Orca failure notice, never normal instructions.
     return bool(ASKED_SYSTEM_FAILURE_RE.search(asked))
@@ -262,9 +289,12 @@ def analyze_tail_entries(entries: list[Any] | None, state: str | None = None) ->
                 continue
             if role == "assistant":
                 # AGY 瞬时 503 会写成一条普通 assistant 消息（Orca 记 completed，不生成 kind=error）。
-                # 只有「正文直接以硬系统错误开头」才算尾部失败；Alpha Home 之类复盘/汇报正文
-                # 引用该字符串（含 已修复 / — 执行端： 等 COMPLETED_REPORT_RE）绝不误报。
-                if HARD_SYSTEM_ERROR_RE.search(text) and not COMPLETED_REPORT_RE.search(text):
+                # 只有「正文直接以硬系统错误开头」或「以 ⚠ 开头且命中明确错误特征」才算尾部失败；
+                # 复盘/汇报/核查笔记正文引用该字符串或文件名（ratelimit/429/quota/限流）绝不误报。
+                is_hard_error_msg = bool(HARD_SYSTEM_ERROR_RE.search(text)) or (
+                    text.startswith("⚠") and bool(FAILURE_RE.search(text))
+                )
+                if is_hard_error_msg and not COMPLETED_REPORT_RE.search(text):
                     snippet = text[:TAIL_SNIPPET_CHARS]
                     result = {
                         "trailing_error": True,
@@ -276,6 +306,8 @@ def analyze_tail_entries(entries: list[Any] | None, state: str | None = None) ->
                     }
                     if is_agy_transient_model_key_error(text):
                         result["failure_subtype"] = "agy_transient_model_key"
+                    elif is_codex_safety_check(text):
+                        result["failure_subtype"] = "codex_safety_check"
                     return result
                 break
             continue
