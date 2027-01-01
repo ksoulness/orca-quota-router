@@ -1727,6 +1727,117 @@ class GroupSessionPatrolTests(unittest.TestCase):
                               if x["category"] == "group_session_cross_agent_needs_owner"]), 1)
         self.assertNotIn(key, surge_state.get("group_cross_agent_alerts") or {})
 
+    def test_runs_in_new_stranded_alert_dedup_24h(self):
+        auto_id = "7e4a841d-3df2-4882-920c-42d7c992abd5"
+        auto_row = {
+            "id": auto_id,
+            "name": "DSH 会话池定期清理（每4天）",
+            "enabled": True,
+            "agentId": "antigravity",
+            "bot": {"runsIn": "new", "agentSetup": {"agent": "antigravity", "launch": {}}},
+        }
+        now = datetime(2027, 1, 1, 14, 0, 0, tzinfo=timezone.utc)
+        quota_exhausted_gemini = {
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 5.0, "status": "ok"},
+                {"provider": "gpt-sol", "window": "weekly", "remaining_percent": 63.0, "status": "ok", "plan": "pro"},
+            ],
+            "quota_surges": [],
+        }
+        state = {"rescued": {}}
+
+        with mock.patch.object(auto_patrol_rescue, "_load_automations", return_value=[auto_row]):
+            # 1. 首次命中正常输出
+            first = auto_patrol_rescue._scan_runs_in_new_automations(
+                quota_exhausted_gemini, self.cfg, state=state, now=now
+            )
+            self.assertEqual(len(first), 1)
+            self.assertEqual(first[0]["category"], "runs_in_new_automation_stranded")
+            self.assertEqual(first[0]["automation_id"], auto_id)
+            self.assertEqual(first[0]["to_preset"], "sol")
+            self.assertEqual(first[0]["current_agent"], "antigravity")
+
+            # 2. execute 阶段落盘 runs_in_new_stranded_alerts
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                findings_p = tmp / "findings.json"
+                state_p = tmp / "state.json"
+                findings_p.write_text(json.dumps({
+                    "checked_at": auto_patrol_rescue.utc_now_iso(),
+                    "auto_switchable": [], "auto_retryable": [],
+                    "auto_clearable_queues": [], "auto_resend_queue": [],
+                    "needs_owner_items": first,
+                }, ensure_ascii=False), encoding="utf-8")
+                with mock.patch.object(auto_patrol_rescue, "FINDINGS_PATH", findings_p), \
+                     mock.patch.object(auto_patrol_rescue, "load_state", return_value={"rescued": {}}), \
+                     mock.patch.object(auto_patrol_rescue, "utc_now", return_value=now), \
+                     mock.patch.object(auto_patrol_rescue, "save_state", side_effect=lambda value: state_p.write_text(json.dumps(value), encoding="utf-8")), \
+                     mock.patch.object(auto_patrol_rescue, "_handoff_internal_faults", return_value=[]):
+                    auto_patrol_rescue.execute_patrol(fresh=False)
+                saved_state = json.loads(state_p.read_text(encoding="utf-8"))
+            key = f"{auto_id}:sol"
+            self.assertIn(key, saved_state.get("runs_in_new_stranded_alerts") or {})
+            self.assertEqual(saved_state["runs_in_new_stranded_alerts"][key]["current_agent"], "antigravity")
+            self.assertEqual(saved_state["runs_in_new_stranded_alerts"][key]["to_preset"], "sol")
+
+            # 3. 24h 内相同 (automation_id, to_preset, current_agent) 去重不再唤醒
+            within = auto_patrol_rescue._scan_runs_in_new_automations(
+                quota_exhausted_gemini, self.cfg,
+                state=json.loads(json.dumps(saved_state)), now=now + timedelta(hours=2),
+            )
+            self.assertEqual(within, [])
+
+            # 4. 超过 24h 后重新放行
+            after = auto_patrol_rescue._scan_runs_in_new_automations(
+                quota_exhausted_gemini, self.cfg,
+                state=json.loads(json.dumps(saved_state)), now=now + timedelta(hours=24, minutes=1),
+            )
+            self.assertEqual(len(after), 1)
+
+            # 5. current_agent 变化后重新放行
+            changed_agent_state = json.loads(json.dumps(saved_state))
+            changed_agent_state["runs_in_new_stranded_alerts"][key]["current_agent"] = "other-agent"
+            changed_agent = auto_patrol_rescue._scan_runs_in_new_automations(
+                quota_exhausted_gemini, self.cfg,
+                state=changed_agent_state, now=now + timedelta(hours=1),
+            )
+            self.assertEqual(len(changed_agent), 1)
+
+            # 6. to_preset 变化后重新放行
+            changed_preset_state = json.loads(json.dumps(saved_state))
+            changed_preset_state["runs_in_new_stranded_alerts"] = {
+                f"{auto_id}:other": {
+                    "automation_id": auto_id,
+                    "to_preset": "other",
+                    "current_agent": "antigravity",
+                    "alerted_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "expires_at": (now + timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+            }
+            changed_preset = auto_patrol_rescue._scan_runs_in_new_automations(
+                quota_exhausted_gemini, self.cfg,
+                state=changed_preset_state, now=now + timedelta(hours=1),
+            )
+            self.assertEqual(len(changed_preset), 1)
+
+            # 7. 周余量突增清冷却后重新放行
+            surge_state = json.loads(json.dumps(saved_state))
+            surge_quota = dict(quota_exhausted_gemini, quota_surges=[{"provider": "gemini-neon", "delta_percent": 30.0}])
+            auto_patrol_rescue.classify_patrol(
+                quota=surge_quota,
+                supervise={"issues": []},
+                model_chats={"chats": []},
+                failed_queues={"chats": []},
+                state=surge_state,
+                config=self.cfg,
+                now=now + timedelta(hours=1),
+            )
+            self.assertNotIn(key, surge_state.get("runs_in_new_stranded_alerts") or {})
+            after_surge = auto_patrol_rescue._scan_runs_in_new_automations(
+                quota_exhausted_gemini, self.cfg, state=surge_state, now=now + timedelta(hours=1)
+            )
+            self.assertEqual(len(after_surge), 1)
+
 
 class MultiHostPatrolPolicyTests(unittest.TestCase):
     def test_sol_plan_allowed_respects_plus_disabled_and_opt_in(self):

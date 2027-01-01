@@ -46,6 +46,7 @@ ROLLOVER_STATE_PATH = OUT_DIR / "auto-rollover-state.json"
 ROLLOVER_STALL_HOURS = 6.0
 COOLDOWN_HOURS = 2.0
 GROUP_CROSS_AGENT_ALERT_COOLDOWN_HOURS = 24.0
+RUNS_IN_NEW_STRANDED_ALERT_COOLDOWN_HOURS = 24.0
 INTERNAL_PATROL_CATEGORIES = frozenset({
     "worker_failed_handoff_failed", "worker_failed_unhandled", "worker_monitor_error", "patrol_precheck_error",
     "patrol_execution_error", "switch_execution_failed",
@@ -379,6 +380,62 @@ def record_group_cross_agent_alert(
     alerts = state.setdefault("group_cross_agent_alerts", {})
     if isinstance(alerts, dict):
         alerts[_group_cross_agent_alert_key(session_id, to_preset)] = rec
+    return rec
+
+
+def _runs_in_new_stranded_alert_key(automation_id: str, to_preset: str) -> str:
+    return f"{automation_id}:{to_preset}"
+
+
+def _is_runs_in_new_stranded_alert_active(
+    state: dict[str, Any],
+    automation_id: str,
+    to_preset: str,
+    current_agent: str,
+    now: datetime | None = None,
+) -> bool:
+    alerts = state.get("runs_in_new_stranded_alerts")
+    if not isinstance(alerts, dict):
+        return False
+    rec = alerts.get(_runs_in_new_stranded_alert_key(automation_id, to_preset))
+    if not isinstance(rec, dict):
+        return False
+    if (
+        str(rec.get("automation_id") or "") != automation_id
+        or str(rec.get("to_preset") or "") != to_preset
+        or str(rec.get("current_agent") or "") != current_agent
+    ):
+        return False
+    ref = now or utc_now()
+    expires_at = parse_reset_time(rec.get("expires_at"))
+    if expires_at is not None:
+        return ref < expires_at
+    alerted_at = parse_reset_time(rec.get("alerted_at"))
+    if alerted_at is None:
+        return False
+    return (ref - alerted_at) < timedelta(hours=RUNS_IN_NEW_STRANDED_ALERT_COOLDOWN_HOURS)
+
+
+def record_runs_in_new_stranded_alert(
+    state: dict[str, Any],
+    automation_id: str,
+    to_preset: str,
+    current_agent: str,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    ref = now or utc_now()
+    alerted_at = ref.strftime("%Y-%m-%dT%H:%M:%SZ")
+    expires_at = (ref + timedelta(hours=RUNS_IN_NEW_STRANDED_ALERT_COOLDOWN_HOURS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rec = {
+        "automation_id": automation_id,
+        "to_preset": to_preset,
+        "current_agent": current_agent,
+        "alerted_at": alerted_at,
+        "expires_at": expires_at,
+    }
+    alerts = state.setdefault("runs_in_new_stranded_alerts", {})
+    if isinstance(alerts, dict):
+        alerts[_runs_in_new_stranded_alert_key(automation_id, to_preset)] = rec
     return rec
 
 
@@ -1295,6 +1352,22 @@ def classify_patrol(
                     if k == sid or (isinstance(v, dict) and v.get("session_id") == sid) or str(k).startswith(f"{sid}:")
                 ]:
                     group_alerts.pop(k, None)
+        stranded_alerts = (
+            state.get("runs_in_new_stranded_alerts")
+            if isinstance(state.get("runs_in_new_stranded_alerts"), dict)
+            else {}
+        )
+        for k in list(stranded_alerts.keys()):
+            v = stranded_alerts.get(k)
+            if not isinstance(v, dict):
+                stranded_alerts.pop(k, None)
+                continue
+            cur_ag = str(v.get("current_agent") or "").lower()
+            to_p = str(v.get("to_preset") or "").lower()
+            fam = scan_model_chats.classify_family(cur_ag, "")
+            target_fam = "gemini" if to_p == "neon" else ("gpt" if to_p == "sol" else "")
+            if fam in surged_families or target_fam in surged_families:
+                stranded_alerts.pop(k, None)
         state["last_surge_cleared_at"] = ref_iso
 
     # 1. Process supervise_bots failures (model/quota failures)
@@ -1934,7 +2007,13 @@ def classify_patrol(
     }
 
 
-def _scan_runs_in_new_automations(quota: dict[str, Any], config: dict[str, Any]) -> list[dict[str, Any]]:
+def _scan_runs_in_new_automations(
+    quota: dict[str, Any],
+    config: dict[str, Any],
+    *,
+    state: dict[str, Any] | None = None,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
     """Find enabled `runsIn: new` automations bound to an exhausted Gemini/GPT provider."""
     entries = quota.get("entries") or []
     qf = (config.get("diy") or {}).get("quota_fields") or {}
@@ -1983,14 +2062,25 @@ def _scan_runs_in_new_automations(quota: dict[str, Any], config: dict[str, Any])
         fam = scan_model_chats.classify_family(ag, mod)
         if (fam == "gemini" and neon_bad) or (fam == "gpt" and gpt_bad):
             target = "sol" if (fam == "gemini" and not gpt_bad) else ("neon" if (fam == "gpt" and not neon_bad) else None)
+            automation_id = str(a.get("id") or "")
+            to_preset = target or ""
+            if state is not None:
+                if _is_runs_in_new_stranded_alert_active(state, automation_id, to_preset, ag, now):
+                    continue
+                stranded_alerts = state.get("runs_in_new_stranded_alerts")
+                if isinstance(stranded_alerts, dict):
+                    stranded_alerts.pop(_runs_in_new_stranded_alert_key(automation_id, to_preset), None)
             cmd_hint = ""
             if target:
                 res = switch_chat.resolve_preset(target, config)
-                cmd_hint = f"orca automations edit {a.get('id')} --agent {res['agent']} --model {res['model']} --effort {res.get('effort') or 'medium'}"
+                cmd_hint = f"orca automations edit {automation_id} --agent {res['agent']} --model {res['model']} --effort {res.get('effort') or 'medium'}"
             hits.append({
                 "category": "runs_in_new_automation_stranded",
-                "bot": str(a.get("name") or a.get("id") or "")[:40],
-                "session_id": str(a.get("id") or ""),
+                "bot": str(a.get("name") or automation_id or "")[:40],
+                "session_id": automation_id,
+                "automation_id": automation_id,
+                "to_preset": to_preset,
+                "current_agent": ag,
                 "title": str(a.get("name") or ""),
                 "model": mod or ag,
                 "suggested_command": cmd_hint,
@@ -2791,10 +2881,10 @@ def run_patrol_scan(config_path: str | Path | None = None) -> dict[str, Any]:
     )
     findings["muse_reset_status"] = reset_signal_engine.muse_reset_status(reset_store, muse_sync)
     if any(findings.get(key) for key in (
-        "cleared_cooldown_sessions", "premium_notified_keys", "cleared_sprint_sessions", "observed_reset_sessions",
+        "quota_surges", "cleared_cooldown_sessions", "premium_notified_keys", "cleared_sprint_sessions", "observed_reset_sessions",
     )):
         save_state(state)
-    extra_autos = _scan_runs_in_new_automations(quota, config)
+    extra_autos = _scan_runs_in_new_automations(quota, config, state=state)
     if extra_autos:
         findings["needs_owner_items"].extend(extra_autos)
         findings["summary"]["needs_owner_items"] = len(findings["needs_owner_items"])
@@ -3082,6 +3172,13 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                 str(item["session_id"]),
                 str(item.get("to_preset") or ""),
                 str(item.get("model") or ""),
+            )
+        elif item.get("category") == "runs_in_new_automation_stranded" and item.get("session_id"):
+            record_runs_in_new_stranded_alert(
+                state,
+                str(item.get("automation_id") or item["session_id"]),
+                str(item.get("to_preset") or ""),
+                str(item.get("current_agent") or item.get("model") or ""),
             )
     _separate_patrol_alerts(findings)
     internal_faults = findings.get("internal_faults") or []
