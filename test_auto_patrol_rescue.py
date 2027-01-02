@@ -2762,3 +2762,117 @@ class HomeSwitchExemptionTests(unittest.TestCase):
         result = auto_patrol_rescue.classify_patrol(quota=quota, supervise={"issues": [issue]},
             model_chats={"chats": [chat]}, failed_queues={"chats": []}, state={"rescued": {}}, config=cfg)
         self.assertEqual(result["auto_switchable"], [])
+
+
+class UnknownFailureAlertDedupTests(unittest.TestCase):
+    def _make_inputs(self, snippet: str, last_activity_at: int):
+        cfg = copy.deepcopy(quota_router.load_config())
+        cfg["analysis_chats"] = {"Prism": {"session_id": "4b8aac4c-0f62-4d35-9b1d-d6c47b8f9e68"}}
+        cfg["analysis_chats_by_vendor"] = {}
+        cfg["premium_upgrade_policy"] = {"mode": "off"}
+        quota = {
+            "routing": {"decision": {"status": "ok", "provider": "gemini-neon"}},
+            "entries": [
+                {"provider": "gemini-neon", "window": "weekly", "remaining_percent": 95.5, "status": "ok"},
+                {"provider": "gemini-neon", "window": "5h", "remaining_percent": 81.6, "status": "ok"},
+                {"provider": "gpt-sol", "window": "weekly", "remaining_percent": 80.0, "plan": "pro", "status": "ok"},
+            ],
+        }
+        chat = {
+            "bot": "Prism",
+            "session_id": "4b8aac4c-0f62-4d35-9b1d-d6c47b8f9e68",
+            "title": "Home",
+            "is_home": True,
+            "family": "gemini",
+            "agent": "antigravity",
+            "model": "gemini-helium",
+            "model_short": "gemini-helium (medium)",
+            "busy": False,
+        }
+        issue = {
+            "kind": "model_or_quota_failure",
+            "bot": "Prism",
+            "chat_id": "4b8aac4c-0f62-4d35-9b1d-d6c47b8f9e68",
+            "title": "Home",
+            "error_source": "trailing_error_entry",
+            "snippet": snippet,
+            "last_activity_at": last_activity_at,
+        }
+        return cfg, quota, {"chats": [chat]}, {"issues": [issue]}
+
+    def test_first_alert_execute_persists_then_dedups_and_realerts_on_change(self):
+        sid = "4b8aac4c-0f62-4d35-9b1d-d6c47b8f9e68"
+        snippet = "⚠ There was a network issue connecting to the server, please try again."
+        ts = 1798857002854
+        cfg, quota, model_chats, supervise = self._make_inputs(snippet, ts)
+        state = {"rescued": {}}
+
+        first = auto_patrol_rescue.classify_patrol(
+            quota=quota, supervise=supervise, model_chats=model_chats,
+            failed_queues={"chats": []}, state=state, config=cfg,
+        )
+        items = [x for x in first["needs_owner_items"] if x["category"] == "same_provider_unknown_failure"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["session_id"], sid)
+        self.assertEqual(items[0]["last_activity_at"], ts)
+        self.assertTrue(items[0]["fingerprint"])
+
+        # Simulate execute_patrol persistence
+        saved_state = copy.deepcopy(state)
+        with tempfile.TemporaryDirectory() as tmp:
+            findings_path = Path(tmp) / "findings.json"
+            findings_path.write_text(json.dumps(first, ensure_ascii=False), encoding="utf-8")
+            with (
+                mock.patch.object(auto_patrol_rescue, "FINDINGS_PATH", findings_path),
+                mock.patch.object(auto_patrol_rescue, "load_state", return_value=saved_state),
+                mock.patch.object(auto_patrol_rescue, "save_state", side_effect=lambda s: saved_state.update(s)),
+                mock.patch.object(auto_patrol_rescue, "_handoff_internal_faults", return_value={"status": "ok"}),
+            ):
+                auto_patrol_rescue.execute_patrol(fresh=False)
+
+        self.assertIn(sid, saved_state.get("unknown_failure_alerts") or {})
+
+        # Same snippet (with whitespace variance) + same last_activity_at -> suppressed
+        _, _, _, supervise_ws = self._make_inputs("  ⚠ There was a network issue  connecting to the server, please try again. ", ts)
+        second = auto_patrol_rescue.classify_patrol(
+            quota=quota, supervise=supervise_ws, model_chats=model_chats,
+            failed_queues={"chats": []}, state=saved_state, config=cfg,
+        )
+        self.assertEqual(
+            [x for x in second["needs_owner_items"] if x["category"] == "same_provider_unknown_failure"],
+            [],
+        )
+
+        # New last_activity_at -> re-alerts immediately
+        _, _, _, supervise_new_ts = self._make_inputs(snippet, ts + 1000)
+        third = auto_patrol_rescue.classify_patrol(
+            quota=quota, supervise=supervise_new_ts, model_chats=model_chats,
+            failed_queues={"chats": []}, state=saved_state, config=cfg,
+        )
+        self.assertEqual(
+            len([x for x in third["needs_owner_items"] if x["category"] == "same_provider_unknown_failure"]),
+            1,
+        )
+
+        # New snippet with same last_activity_at -> re-alerts immediately
+        _, _, _, supervise_new_snip = self._make_inputs("502 Bad Gateway from upstream", ts)
+        fourth = auto_patrol_rescue.classify_patrol(
+            quota=quota, supervise=supervise_new_snip, model_chats=model_chats,
+            failed_queues={"chats": []}, state=saved_state, config=cfg,
+        )
+        self.assertEqual(
+            len([x for x in fourth["needs_owner_items"] if x["category"] == "same_provider_unknown_failure"]),
+            1,
+        )
+
+    def test_non_dict_unknown_failure_alerts_handled_gracefully(self):
+        cfg, quota, model_chats, supervise = self._make_inputs("timeout error", 123456)
+        state = {"rescued": {}, "unknown_failure_alerts": None}
+        res = auto_patrol_rescue.classify_patrol(
+            quota=quota, supervise=supervise, model_chats=model_chats,
+            failed_queues={"chats": []}, state=state, config=cfg,
+        )
+        self.assertEqual(
+            len([x for x in res["needs_owner_items"] if x["category"] == "same_provider_unknown_failure"]),
+            1,
+        )

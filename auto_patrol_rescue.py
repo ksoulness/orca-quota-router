@@ -439,6 +439,71 @@ def record_runs_in_new_stranded_alert(
     return rec
 
 
+def _normalize_error_snippet(snippet: Any) -> str:
+    return " ".join(str(snippet or "").strip().split())[:260]
+
+
+def _unknown_failure_fingerprint(
+    session_id: str,
+    snippet: str,
+    last_activity_at: Any,
+) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            [str(session_id or ""), _normalize_error_snippet(snippet), last_activity_at],
+            ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _is_unknown_failure_alert_active(
+    state: dict[str, Any],
+    session_id: str,
+    snippet: str,
+    last_activity_at: Any,
+) -> bool:
+    alerts = state.get("unknown_failure_alerts")
+    if not isinstance(alerts, dict):
+        return False
+    rec = alerts.get(session_id)
+    if not isinstance(rec, dict):
+        return False
+    norm_snippet = _normalize_error_snippet(snippet)
+    fp = _unknown_failure_fingerprint(session_id, norm_snippet, last_activity_at)
+    if rec.get("fingerprint") == fp:
+        return True
+    return (
+        _normalize_error_snippet(rec.get("error_snippet") or rec.get("snippet")) == norm_snippet
+        and rec.get("last_activity_at") == last_activity_at
+    )
+
+
+def record_unknown_failure_alert(
+    state: dict[str, Any],
+    session_id: str,
+    snippet: str,
+    last_activity_at: Any,
+    *,
+    reason: str = "",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    ref = now or utc_now()
+    norm_snippet = _normalize_error_snippet(snippet)
+    rec: dict[str, Any] = {
+        "session_id": session_id,
+        "error_snippet": norm_snippet,
+        "fingerprint": _unknown_failure_fingerprint(session_id, norm_snippet, last_activity_at),
+        "last_activity_at": last_activity_at,
+        "alerted_at": ref.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if reason:
+        rec["reason"] = str(reason)[:260]
+    alerts = state.setdefault("unknown_failure_alerts", {})
+    if isinstance(alerts, dict):
+        alerts[session_id] = rec
+    return rec
+
+
 def recent_rescue_count_24h(state: dict[str, Any], session_id: str, now: datetime | None = None) -> int:
     rec = (state.get("rescued") or {}).get(session_id)
     if not isinstance(rec, dict):
@@ -1567,6 +1632,11 @@ def classify_patrol(
             target_agent = "antigravity" if target_preset == "neon" else "codex"
             if agent_l == target_agent:
                 # Same provider failed despite quota ok -> likely auth/network/unknown error -> ask owner
+                last_activity_at = issue.get("last_activity_at")
+                norm_snippet = _normalize_error_snippet(snippet)
+                if _is_unknown_failure_alert_active(state, sid, norm_snippet, last_activity_at):
+                    continue
+                fp = _unknown_failure_fingerprint(sid, norm_snippet, last_activity_at)
                 needs_owner_items.append({
                     "category": "same_provider_unknown_failure",
                     "bot": bot,
@@ -1574,6 +1644,9 @@ def classify_patrol(
                     "title": title,
                     "model": (chat or {}).get("model_short") or agent_l,
                     "reason": f"当前可用主力通道（{target_preset}）自身报错且并非跨通道额度枯竭，需核查：{snippet[:140]}",
+                    "fingerprint": fp,
+                    "last_activity_at": last_activity_at,
+                    "error_snippet": norm_snippet,
                     **issue_extra,
                 })
                 continue
@@ -3179,6 +3252,14 @@ def execute_patrol(config_path: str | Path | None = None, *, fresh: bool = False
                 str(item.get("automation_id") or item["session_id"]),
                 str(item.get("to_preset") or ""),
                 str(item.get("current_agent") or item.get("model") or ""),
+            )
+        elif item.get("category") == "same_provider_unknown_failure" and item.get("session_id"):
+            record_unknown_failure_alert(
+                state,
+                str(item["session_id"]),
+                str(item.get("error_snippet") or item.get("snippet") or item.get("reason") or ""),
+                item.get("last_activity_at"),
+                reason=str(item.get("reason") or ""),
             )
     _separate_patrol_alerts(findings)
     internal_faults = findings.get("internal_faults") or []
